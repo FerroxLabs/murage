@@ -6,8 +6,12 @@ import { readFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { join } from "node:path";
-import { expect, it } from "vitest";
-import { BASE, DESKTOP_HEADERS, desktopApi, home } from "./testing/index-harness.ts";
+import { beforeAll, expect, it } from "vitest";
+import { BASE, DESKTOP_HEADERS, desktopApi, fakeClaudeDump, home } from "./testing/index-harness.ts";
+
+beforeAll(async () => {
+  expect((await desktopApi("POST", "/api/memory/action", { action: "configure", mode: "off" })).status).toBe(200);
+});
 
 const dbPath = () => join(home, ".murage", "messages.db");
 function holdLock() {
@@ -124,15 +128,20 @@ it("a quick message the owner took back in the chat is said to be taken back; an
   expect(accepted(bot.threadId)).toBe(3);
 }, 60_000);
 
-for (const [how, words] of [["failed", "__fixture_fail_turn__ fixture work"], ["was stopped", "__fixture_hold_authority__ fixture work"]] as const) it(`a draft whose turn ${how} is never run a second time by pressing Send again`, async () => {
+for (const [how, fixtureMarker] of [["failed", "__fixture_fail_turn__"], ["was stopped", "__fixture_hold_authority__"]] as const) it(`a draft whose turn ${how} is never run a second time by pressing Send again`, async () => {
   const bot = await newBot(), draft = randomUUID();
+  const words = `${fixtureMarker} fixture work ${draft}`;
   const settled = () => {
     const reader = new DatabaseSync(dbPath(), { readOnly: true });
-    try { return reader.prepare("SELECT phase, delivery, terminal_outcome AS outcome FROM send_attempts WHERE thread_id=? ORDER BY created_at LIMIT 1").get(bot.threadId) as { phase: string; delivery: string; outcome: string | null } | undefined; }
+    try { return reader.prepare("SELECT phase, delivery, terminal_outcome AS outcome FROM send_attempts WHERE thread_id=? AND send_id=?").get(bot.threadId, draft) as { phase: string; delivery: string; outcome: string | null } | undefined; }
     finally { reader.close(); }
   };
   const send = desktop(bot.id, losing());
-  expect((await send("pinned", words, draft)).ok).toBe(false);
+  expect(await send("pinned", words, draft)).toEqual(UNKNOWN);
+  // Other turns can replace the last-prompt dump before this draft's receipt is read.
+  await expect.poll(() => readFileSync(fakeClaudeDump + ".jsonl", "utf8").includes(words), {
+    timeout: 60_000, message: "the engine received this draft",
+  }).toBe(true);
   if (how === "was stopped") {
     await expect.poll(() => settled()?.phase, { timeout: 30_000 }).toBe("running");
     expect((await desktopApi("POST", `/api/bots/${bot.id}/interrupt`, { threadId: bot.threadId })).status).toBe(200);

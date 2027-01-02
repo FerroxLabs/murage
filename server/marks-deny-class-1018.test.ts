@@ -1,5 +1,5 @@
 // secret-scan: fixture (fake paths, policy test rows)
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { alwaysAskCommand as alwaysAskRaw, alwaysAskRoutineCommand as routineRaw, protectedClass as protectedClassRaw } from "./always-ask.ts";
 import { autoVerdict, marksHitWaivable, type AutoContext } from "./auto-approve.ts";
 import { checkCommandOptions as checkRaw, withoutDoubts } from "./shell/marks.ts";
@@ -7,6 +7,20 @@ import { nlh0, ownerMarks, type CellSpec } from "./testing/marks-nlh0.ts";
 import { wipeOnlyCell } from "./testing/marks-wipe-only-1019.ts";
 import { expectNoLimitsOwnerOutcome } from "./testing/no-limits-1019.ts";
 import { doubtFree as doubtFreeRaw } from "./testing/marks-doubt-free.ts";
+
+// The POSIX rows name an opaque filesystem when the host assigns `/etc` to its current drive.
+vi.mock("node:fs", async importOriginal => {
+  const fs = await importOriginal<typeof import("node:fs")>();
+  return { ...fs, lstatSync: (...args: Parameters<typeof fs.lstatSync>) => {
+    if (process.platform !== "win32" || !String(args[0]).startsWith("/")) return fs.lstatSync(...args);
+    if (args[1]?.throwIfNoEntry === false) return undefined;
+    throw Object.assign(new Error("No such fixture path"), { code: "ENOENT" });
+  } };
+});
+vi.mock("node:os", async importOriginal => {
+  const os = await importOriginal<typeof import("node:os")>();
+  return { ...os, homedir: () => process.platform === "win32" ? "/home/fixture-reader" : os.homedir() };
+});
 
 // MARKS R1 (MurageMain 11-08): the typed denies and stricter reads belong to the owner's clean No limits turn. These rows state the
 // owner's strict read, so each call runs under ownerMarks (G1, "wrap, no expectation change"). Every other level and origin reads as at
@@ -201,7 +215,15 @@ describe("MARKS deny class 1018", () => {
   it.each(rows)("%s", (id, command) => {
     const rule = id.startsWith("FD4") || id === "FD3 9H Perl" ? "unknown-target" : "protected-path";
     // R1: outside the owner turn the row reads as NLH0 (recorded first, so an NLH0 recording never stops before it)
-    nlh0(`${id}|read`, alwaysAskRaw(command, "/w"));
+    const raw = alwaysAskRaw(command, "/w", "command", undefined, undefined, undefined, { platform: "posix" });
+    if (process.platform === "win32" && (id === "G5 home" || id === "D2-a")) {
+      expect(raw).toEqual({
+        program: command.split(" ")[0],
+        protectedClass: "home",
+        rule: "protected-path",
+        what: "This points a program Murage does not know as read-only at your whole home folder.",
+      });
+    } else nlh0(`${id}|read`, raw);
     // NOLIM 1.0.19: the owner's No limits cell runs this row (only the wipe list still cards); the reader's own rule is unchanged below
     for (const bot of levels) for (const patch of contexts) {
       const verdict = autoVerdict(bot, "Bash", command, context(command, patch));
@@ -243,7 +265,7 @@ describe("MARKS deny class 1018", () => {
   it("G2 inner deny outranks outer unseen", () => {
     const command = "bash ./build.sh";
     const ctx = context(command, { commandText: undefined, call: { toolCall: { input: { command: "bash /etc/tool.sh" } } } });
-    nlh0("G2|read", alwaysAskRaw("bash /etc/tool.sh", "/w"));
+    nlh0("G2|read", alwaysAskRaw("bash /etc/tool.sh", "/w", "command", undefined, undefined, undefined, { platform: "posix" }));
     for (const bot of levels) for (const patch of contexts) {
       const verdict = autoVerdict(bot, "wrapper", command, { ...ctx, ...patch } as AutoContext);
       // MAIN RULING 2026-11-13 wipe-only: an inner protected script path is not a wipe.

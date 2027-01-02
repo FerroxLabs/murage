@@ -1,5 +1,13 @@
+const workAwakeNoticeCopy = Object.freeze({
+  "workAwakeLow": "Battery below 20%",
+  "workAwakeLowBody": "Murage no longer keeps this computer awake for your bots. If it goes to sleep, their work waits.",
+});
+
 export const updateRecoveryCopy = Object.freeze({
   "retry-backup": "Try again",
+  "remoteUnconfirmed": "Off-site copy not confirmed",
+  "remoteWaiting": "Murage could not confirm the off-site copy. It will try again while open.",
+  "autoPaused": "Automatic uploads paused for review.",
   "update-without-backup": "Update without a backup",
   "backup-confirm": "Update without a new backup?",
   "backup-cancel": "Cancel",
@@ -12,7 +20,7 @@ export const updateRecoveryCopy = Object.freeze({
   "BACKUP_UPGRADE_ACTION_UNAVAILABLE": "This update is paused. Choose Return to workspace or open diagnostics. Your backup is kept.",
   "return-revoked": "Try Quit again, then open Murage. Your backup is kept.",
   "installer-wait": "Murage is installing the update. Please wait. Your backup is kept.",
-  "update-not-applied": "The update did not install, so Murage opened the version you already had. Your data is unchanged. Choose Return to workspace, then Settings, About & help, Check for updates to try the update again. If it stops here again, choose Open diagnostics folder. Code: UPDATE_NOT_APPLIED.",
+  "update-not-applied": "The update did not install, so Murage opened the version you already had. Your data is unchanged. Choose Return to workspace, then Settings, About and updates, Check for updates to try the update again. If it stops here again, choose Open diagnostics folder. Code: UPDATE_NOT_APPLIED.",
     "quit": "Quit",
     "update-wait": "Please wait while Murage finishes this step. Your backup is kept.",
   "cleanup-stopped": "Your backup is kept. Murage needs another try to close some background work.",
@@ -20,12 +28,24 @@ export const updateRecoveryCopy = Object.freeze({
   "set-aside-foreign": "This is my computer, continue",
   "set-aside-foreign-note": "If Murage is used only on this computer, and this folder isn't shared with or synced from another computer, choose This is my computer, continue. Murage renames the old lock files beside the folder (it doesn't delete them) and opens again. Your data isn't changed.",
   "LEASE_TAKEOVER_REFUSED": "Murage couldn't confirm that nothing else is using this data folder, so it left the lock files as they are. Quit Murage on any other computer that uses this folder, restart this computer, then try again.",
+  "restore-setup": "Set up this computer from the backup",
+  "restore-setup-detail": "Only what’s in the backup will return. Items you forgot after the backup may come back. Bots and schedules stay paused until you review the copy.",
+  "restore-setup-done": "Restored. Review the restored copy before opening it.",
+  "RESTORE_DATA_FOLDER_MISSING": "Murage can't find your data folder. Reconnect the drive and try again. If the drive is lost, open Backup mode on a new computer and choose the ZIP file.",
+  "restore-missing-cli": "Murage can't find your data folder. Reconnect the drive and try again. If the drive is lost, use --target new with a different, unused path for --data-dir. Items forgotten since the backup may return.",
+  "INTERRUPTED_RESTORE_REQUIRES_ROLLBACK": "An earlier restore didn't finish. Choose Undo a restore first, then restore again.",
+  "restore-undo-cli": "An earlier restore didn't finish. Run rollback first, then restore again.",
   "lease-busy": "Another copy of Murage may still be open. Quit every other Murage window, then choose Retry startup.",
-  "lease-invalid": "Murage can't read the lock on its data folder, so it can't tell whether another copy of Murage is using your data, and it won't start. Your data is kept as it is. Retrying or restoring a backup won't change this. The details are in {log file}."
+  "lease-invalid": "Murage can't read the lock on its data folder, so it can't tell whether another copy of Murage is using your data, and it won't start. Your data is kept as it is. Quit Murage everywhere this folder is used, restart this computer and open Murage again. If this page comes back, add .old to the name of the file {lock file}, don't delete it, and open Murage again. The details are in {log file}."
 });
 const translations = {
   "de": {
     "retry-backup": "Erneut versuchen",
+    "remoteUnconfirmed": "Externe Kopie nicht bestätigt",
+    "remoteWaiting": "Murage konnte die externe Kopie nicht bestätigen. Solange Murage geöffnet ist, versucht es das erneut.",
+    "autoPaused": "Automatische Uploads pausieren bis zur Prüfung.",
+    "workAwakeLow": "Akku unter 20 %",
+    "workAwakeLowBody": "Murage hält diesen Computer nicht mehr für deine Bots wach. Wenn er einschläft, wartet ihre Arbeit.",
     "update-without-backup": "Ohne Sicherung aktualisieren",
     "backup-confirm": "Ohne neue Sicherung aktualisieren?",
     "backup-cancel": "Abbrechen",
@@ -38,7 +58,7 @@ const translations = {
     "BACKUP_UPGRADE_ACTION_UNAVAILABLE": "Dieses Update ist pausiert. Wähle Zurück zum Arbeitsbereich oder öffne die Diagnose. Dein Backup bleibt erhalten.",
     "return-revoked": "Versuche erneut, Murage zu beenden, und öffne es danach wieder. Dein Backup bleibt erhalten.",
     "installer-wait": "Murage installiert das Update. Bitte warte. Dein Backup bleibt erhalten.",
-    "update-not-applied": "Das Update wurde nicht installiert, daher hat Murage die Version geöffnet, die du schon hattest. Deine Daten sind unverändert. Wähle „Return to workspace“, dann Einstellungen, Info & Hilfe, Nach Updates suchen, um das Update erneut zu versuchen. Wenn es hier wieder anhält, wähle „Open diagnostics folder“. Code: UPDATE_NOT_APPLIED.",
+    "update-not-applied": "Das Update wurde nicht installiert, daher hat Murage die Version geöffnet, die du schon hattest. Deine Daten sind unverändert. Wähle „Return to workspace“, dann Einstellungen, Über Murage und Updates, Nach Updates suchen, um das Update erneut zu versuchen. Wenn es hier wieder anhält, wähle „Open diagnostics folder“. Code: UPDATE_NOT_APPLIED.",
     "quit": "Beenden",
     "update-wait": "Bitte warte, während Murage diesen Schritt abschließt. Dein Backup bleibt erhalten.",
     "cleanup-stopped": "Dein Backup bleibt erhalten. Murage braucht einen weiteren Versuch, um einige Hintergrundaufgaben zu schließen.",
@@ -46,11 +66,23 @@ const translations = {
     "set-aside-foreign": "Das ist mein Computer, weiter",
     "set-aside-foreign-note": "Wenn Murage nur auf diesem Computer verwendet wird und dieser Ordner nicht mit einem anderen Computer geteilt oder von dort synchronisiert wird, wähle Das ist mein Computer, weiter. Murage benennt die alten Sperrdateien neben dem Ordner um (es löscht sie nicht) und öffnet sich erneut. Deine Daten bleiben unverändert.",
     "LEASE_TAKEOVER_REFUSED": "Murage konnte nicht bestätigen, dass nichts anderes diesen Datenordner verwendet, und hat die Sperrdateien deshalb unverändert gelassen. Beende Murage auf jedem anderen Computer, der diesen Ordner verwendet, starte diesen Computer neu und versuche es dann erneut.",
+    "restore-setup": "Diesen Computer aus der Sicherung einrichten",
+    "restore-setup-detail": "Nur der Inhalt der Sicherung wird wiederhergestellt. Einträge, die du nach der Sicherung aus dem Gedächtnis entfernt hast, können wieder auftauchen. Bots und Zeitpläne bleiben pausiert, bis du die Kopie überprüft hast.",
+    "restore-setup-done": "Wiederhergestellt. Überprüfe die Kopie, bevor du sie öffnest.",
+    "RESTORE_DATA_FOLDER_MISSING": "Murage findet deinen Datenordner nicht. Schließe das Laufwerk wieder an und versuche es erneut. Ist es verloren, öffne auf einem neuen Computer den Sicherungsmodus und wähle die ZIP-Datei aus.",
+    "restore-missing-cli": "Murage findet deinen Datenordner nicht. Schließe das Laufwerk wieder an und versuche es erneut. Falls du das Laufwerk verloren hast, verwende --target new und gib für --data-dir einen anderen, ungenutzten Pfad an. Einträge, die du seit der Sicherung aus dem Gedächtnis entfernt hast, können wieder auftauchen.",
+    "INTERRUPTED_RESTORE_REQUIRES_ROLLBACK": "Eine frühere Wiederherstellung wurde unterbrochen. Wähle zuerst „Undo a restore“ und stelle die Sicherung dann erneut wieder her.",
+    "restore-undo-cli": "Eine frühere Wiederherstellung wurde unterbrochen. Führe zuerst rollback aus und stelle die Sicherung dann erneut wieder her.",
     "lease-busy": "Möglicherweise ist noch eine andere Kopie von Murage geöffnet. Schließe alle anderen Murage-Fenster und wähle dann Start erneut versuchen.",
-    "lease-invalid": "Murage kann die Sperre seines Datenordners nicht lesen und kann daher nicht erkennen, ob eine andere Kopie von Murage deine Daten verwendet, deshalb startet es nicht. Deine Daten bleiben unverändert. Erneut versuchen oder ein Backup wiederherstellen ändert daran nichts. Die Details stehen in {log file}."
+    "lease-invalid": "Murage kann die Sperre seines Datenordners nicht lesen und kann daher nicht erkennen, ob eine andere Kopie von Murage deine Daten verwendet, deshalb startet es nicht. Deine Daten bleiben unverändert. Beende Murage überall, wo dieser Ordner verwendet wird, starte diesen Computer neu und öffne Murage wieder. Wenn diese Seite wieder erscheint, hänge .old an den Namen der Datei {lock file} an, lösche sie nicht, und öffne Murage noch einmal. Die Details stehen in {log file}."
   },
   "es": {
     "retry-backup": "Reintentar",
+    "remoteUnconfirmed": "Copia externa sin confirmar",
+    "remoteWaiting": "Murage no pudo confirmar la copia externa. Volverá a intentarlo mientras siga abierto.",
+    "autoPaused": "Subidas automáticas en pausa hasta que las revises.",
+    "workAwakeLow": "Batería por debajo del 20 %",
+    "workAwakeLowBody": "Murage ya no mantiene este ordenador activo para tus bots. Si se suspende, su trabajo espera.",
     "update-without-backup": "Actualizar sin copia de seguridad",
     "backup-confirm": "¿Actualizar sin una copia nueva?",
     "backup-cancel": "Cancelar",
@@ -63,7 +95,7 @@ const translations = {
     "BACKUP_UPGRADE_ACTION_UNAVAILABLE": "Esta actualización está en pausa. Elige Volver al espacio de trabajo o abre los diagnósticos. Tu copia de seguridad se conserva.",
     "return-revoked": "Intenta salir de nuevo y luego abre Murage. Tu copia de seguridad se conserva.",
     "installer-wait": "Murage está instalando la actualización. Espera un momento. Tu copia de seguridad se conserva.",
-    "update-not-applied": "La actualización no se instaló, así que Murage abrió la versión que ya tenías. Tus datos no han cambiado. Elige “Return to workspace” y luego Ajustes, Acerca de y ayuda, Buscar actualizaciones para intentar la actualización de nuevo. Si vuelve a detenerse aquí, elige “Open diagnostics folder”. Código: UPDATE_NOT_APPLIED.",
+    "update-not-applied": "La actualización no se instaló, así que Murage abrió la versión que ya tenías. Tus datos no han cambiado. Elige “Return to workspace” y luego Ajustes, Información y actualizaciones, Buscar actualizaciones para intentar la actualización de nuevo. Si vuelve a detenerse aquí, elige “Open diagnostics folder”. Código: UPDATE_NOT_APPLIED.",
     "quit": "Salir",
     "update-wait": "Espera mientras Murage termina este paso. Tu copia de seguridad se conserva.",
     "cleanup-stopped": "Tu copia de seguridad se conserva. Murage necesita otro intento para cerrar algunas tareas en segundo plano.",
@@ -71,11 +103,23 @@ const translations = {
     "set-aside-foreign": "Este es mi ordenador, continuar",
     "set-aside-foreign-note": "Si Murage solo se usa en este ordenador y esta carpeta no se comparte ni se sincroniza con otro ordenador, elige Este es mi ordenador, continuar. Murage cambia el nombre de los archivos de bloqueo antiguos junto a la carpeta (no los elimina) y vuelve a abrirse. Tus datos no cambian.",
     "LEASE_TAKEOVER_REFUSED": "Murage no pudo confirmar que nada más esté usando esta carpeta de datos, así que dejó los archivos de bloqueo como estaban. Cierra Murage en cualquier otro ordenador que use esta carpeta, reinicia este ordenador y vuelve a intentarlo.",
+    "restore-setup": "Configurar este equipo desde la copia de seguridad",
+    "restore-setup-detail": "Solo se recuperará el contenido de la copia. Lo que pediste olvidar después puede reaparecer. Los bots y las tareas programadas seguirán en pausa hasta que revises la copia.",
+    "restore-setup-done": "Copia restaurada. Revísala antes de abrirla.",
+    "RESTORE_DATA_FOLDER_MISSING": "Murage no encuentra tu carpeta de datos. Vuelve a conectar la unidad e inténtalo de nuevo. Si la perdiste, abre el modo de copia de seguridad en un equipo nuevo y elige el archivo ZIP.",
+    "restore-missing-cli": "Murage no encuentra tu carpeta de datos. Vuelve a conectar la unidad e inténtalo de nuevo. Si la perdiste, usa --target new con otra ruta sin usar en --data-dir. Lo que pediste olvidar después de la copia puede reaparecer.",
+    "INTERRUPTED_RESTORE_REQUIRES_ROLLBACK": "Una restauración anterior se interrumpió. Elige «Undo a restore» antes de volver a restaurar la copia.",
+    "restore-undo-cli": "Una restauración anterior se interrumpió. Ejecuta rollback antes de volver a restaurar la copia.",
     "lease-busy": "Puede que otra copia de Murage siga abierta. Cierra todas las demás ventanas de Murage y elige Reintentar inicio.",
-    "lease-invalid": "Murage no puede leer el bloqueo de su carpeta de datos, así que no puede saber si otra copia de Murage está usando tus datos, y no se iniciará. Tus datos se conservan tal como están. Reintentar o restaurar una copia de seguridad no cambiará esto. Los detalles están en {log file}."
+    "lease-invalid": "Murage no puede leer el bloqueo de su carpeta de datos, así que no puede saber si otra copia de Murage está usando tus datos, y no se iniciará. Tus datos se conservan tal como están. Cierra Murage en todos los lugares donde se use esta carpeta, reinicia este ordenador y vuelve a abrir Murage. Si esta página vuelve a aparecer, añade .old al nombre del archivo {lock file}, no lo elimines, y abre Murage otra vez. Los detalles están en {log file}."
   },
   "fr": {
     "retry-backup": "Réessayer",
+    "remoteUnconfirmed": "Copie distante non confirmée",
+    "remoteWaiting": "Murage n’a pas pu confirmer la copie distante. Il réessaiera tant qu’il reste ouvert.",
+    "autoPaused": "Envois automatiques suspendus pour vérification.",
+    "workAwakeLow": "Batterie sous 20 %",
+    "workAwakeLowBody": "Murage ne garde plus cet ordinateur éveillé pour tes bots. S’il se met en veille, leur travail attend.",
     "update-without-backup": "Mettre à jour sans sauvegarde",
     "backup-confirm": "Installer la mise à jour sans nouvelle sauvegarde ?",
     "backup-cancel": "Annuler",
@@ -88,7 +132,7 @@ const translations = {
     "BACKUP_UPGRADE_ACTION_UNAVAILABLE": "Cette mise à jour est en pause. Choisis Retour à l’espace de travail ou ouvre les diagnostics. Ta sauvegarde est conservée.",
     "return-revoked": "Essaie de quitter à nouveau, puis ouvre Murage. Ta sauvegarde est conservée.",
     "installer-wait": "Murage installe la mise à jour. Patiente un instant. Ta sauvegarde est conservée.",
-    "update-not-applied": "La mise à jour ne s’est pas installée, donc Murage a ouvert la version que tu avais déjà. Tes données sont inchangées. Choisis « Return to workspace », puis Réglages, À propos et aide, Rechercher des mises à jour pour réessayer la mise à jour. Si elle s’arrête encore ici, choisis « Open diagnostics folder ». Code : UPDATE_NOT_APPLIED.",
+    "update-not-applied": "La mise à jour ne s’est pas installée, donc Murage a ouvert la version que tu avais déjà. Tes données sont inchangées. Choisis « Return to workspace », puis Réglages, À propos et mises à jour, Rechercher des mises à jour pour réessayer la mise à jour. Si elle s’arrête encore ici, choisis « Open diagnostics folder ». Code : UPDATE_NOT_APPLIED.",
     "quit": "Quitter",
     "update-wait": "Patiente pendant que Murage termine cette étape. Ta sauvegarde est conservée.",
     "cleanup-stopped": "Ta sauvegarde est conservée. Murage a besoin d’un nouvel essai pour fermer certaines tâches en arrière-plan.",
@@ -96,11 +140,23 @@ const translations = {
     "set-aside-foreign": "C’est mon ordinateur, continuer",
     "set-aside-foreign-note": "Si Murage n’est utilisé que sur cet ordinateur et que ce dossier n’est ni partagé avec un autre ordinateur ni synchronisé depuis un autre, choisis C’est mon ordinateur, continuer. Murage renomme les anciens fichiers de verrou à côté du dossier (il ne les supprime pas) et se rouvre. Tes données ne changent pas.",
     "LEASE_TAKEOVER_REFUSED": "Murage n’a pas pu confirmer que rien d’autre n’utilise ce dossier de données, il a donc laissé les fichiers de verrou tels quels. Quitte Murage sur tout autre ordinateur qui utilise ce dossier, redémarre cet ordinateur, puis réessaie.",
+    "restore-setup": "Configurer cet ordinateur à partir de la sauvegarde",
+    "restore-setup-detail": "Seul le contenu de la sauvegarde sera restauré. Ce que tu as demandé d’oublier depuis peut réapparaître. Les bots et les tâches planifiées restent en pause jusqu’à ce que tu vérifies la copie.",
+    "restore-setup-done": "Restauration terminée. Vérifie la copie avant de l’ouvrir.",
+    "RESTORE_DATA_FOLDER_MISSING": "Murage ne trouve pas ton dossier de données. Rebranche le disque et réessaie. Si le disque est perdu, ouvre le mode de sauvegarde sur un nouvel ordinateur et choisis le fichier ZIP.",
+    "restore-missing-cli": "Murage ne trouve pas ton dossier de données. Rebranche le disque et réessaie. Si le disque est perdu, utilise --target new avec un autre chemin inutilisé pour --data-dir. Ce que tu as demandé d’oublier depuis la sauvegarde peut réapparaître.",
+    "INTERRUPTED_RESTORE_REQUIRES_ROLLBACK": "Une restauration précédente a été interrompue. Choisis d’abord « Undo a restore », puis relance la restauration.",
+    "restore-undo-cli": "Une restauration précédente a été interrompue. Exécute d’abord rollback, puis relance la restauration.",
     "lease-busy": "Une autre copie de Murage est peut-être encore ouverte. Ferme toutes les autres fenêtres de Murage, puis choisis Réessayer le démarrage.",
-    "lease-invalid": "Murage ne peut pas lire le verrou de son dossier de données, il ne peut donc pas savoir si une autre copie de Murage utilise tes données, et il ne démarrera pas. Tes données sont conservées telles quelles. Réessayer ou restaurer une sauvegarde n’y changera rien. Les détails se trouvent dans {log file}."
+    "lease-invalid": "Murage ne peut pas lire le verrou de son dossier de données, il ne peut donc pas savoir si une autre copie de Murage utilise tes données, et il ne démarrera pas. Tes données sont conservées telles quelles. Quitte Murage partout où ce dossier est utilisé, redémarre cet ordinateur et rouvre Murage. Si cette page revient, ajoute .old au nom du fichier {lock file}, ne le supprime pas, et rouvre Murage encore une fois. Les détails se trouvent dans {log file}."
   },
   "pt-br": {
     "retry-backup": "Tentar novamente",
+    "remoteUnconfirmed": "Cópia externa não confirmada",
+    "remoteWaiting": "O Murage não conseguiu confirmar a cópia externa. Ele tentará de novo enquanto estiver aberto.",
+    "autoPaused": "Envios automáticos pausados para revisão.",
+    "workAwakeLow": "Bateria abaixo de 20%",
+    "workAwakeLowBody": "O Murage não mantém mais este computador ativo para seus bots. Se ele entrar em suspensão, o trabalho deles espera.",
     "update-without-backup": "Atualizar sem backup",
     "backup-confirm": "Atualizar sem um novo backup?",
     "backup-cancel": "Cancelar",
@@ -113,7 +169,7 @@ const translations = {
     "BACKUP_UPGRADE_ACTION_UNAVAILABLE": "Esta atualização está pausada. Escolha Voltar ao espaço de trabalho ou abra os diagnósticos. Seu backup será mantido.",
     "return-revoked": "Tente encerrar novamente e depois abra o Murage. Seu backup será mantido.",
     "installer-wait": "O Murage está instalando a atualização. Aguarde. Seu backup será mantido.",
-    "update-not-applied": "A atualização não foi instalada, então o Murage abriu a versão que você já tinha. Seus dados não foram alterados. Escolha “Return to workspace” e depois Configurações, Sobre e ajuda, Verificar atualizações para tentar a atualização de novo. Se parar aqui de novo, escolha “Open diagnostics folder”. Código: UPDATE_NOT_APPLIED.",
+    "update-not-applied": "A atualização não foi instalada, então o Murage abriu a versão que você já tinha. Seus dados não foram alterados. Escolha “Return to workspace” e depois Configurações, Sobre e atualizações, Verificar atualizações para tentar a atualização de novo. Se parar aqui de novo, escolha “Open diagnostics folder”. Código: UPDATE_NOT_APPLIED.",
     "quit": "Sair",
     "update-wait": "Aguarde enquanto o Murage conclui esta etapa. Seu backup está preservado.",
     "cleanup-stopped": "Seu backup será mantido. O Murage precisa de mais uma tentativa para encerrar algumas tarefas em segundo plano.",
@@ -121,11 +177,23 @@ const translations = {
     "set-aside-foreign": "Este é o meu computador, continuar",
     "set-aside-foreign-note": "Se o Murage é usado só neste computador e esta pasta não é compartilhada com outro computador nem sincronizada a partir dele, escolha Este é o meu computador, continuar. O Murage renomeia os arquivos de bloqueio antigos ao lado da pasta (não os apaga) e abre de novo. Seus dados não mudam.",
     "LEASE_TAKEOVER_REFUSED": "O Murage não conseguiu confirmar que nada mais está usando esta pasta de dados, então deixou os arquivos de bloqueio como estavam. Feche o Murage em qualquer outro computador que use esta pasta, reinicie este computador e tente de novo.",
+    "restore-setup": "Configurar este computador a partir do backup",
+    "restore-setup-detail": "Só o conteúdo do backup será restaurado. O que você pediu para esquecer depois pode reaparecer. Os bots e agendamentos ficam em pausa até você revisar a cópia.",
+    "restore-setup-done": "Restauração concluída. Revise a cópia antes de abri-la.",
+    "RESTORE_DATA_FOLDER_MISSING": "O Murage não encontra sua pasta de dados. Reconecte a unidade e tente de novo. Se perdeu a unidade, abra o modo de backup em um computador novo e escolha o arquivo ZIP.",
+    "restore-missing-cli": "O Murage não encontra sua pasta de dados. Reconecte a unidade e tente de novo. Se perdeu a unidade, use --target new com outro caminho ainda não usado em --data-dir. O que você pediu para esquecer depois do backup pode reaparecer.",
+    "INTERRUPTED_RESTORE_REQUIRES_ROLLBACK": "Uma restauração anterior foi interrompida. Escolha primeiro “Undo a restore” e depois restaure de novo.",
+    "restore-undo-cli": "Uma restauração anterior foi interrompida. Execute rollback antes de restaurar de novo.",
     "lease-busy": "Outra cópia do Murage pode ainda estar aberta. Feche todas as outras janelas do Murage e escolha Tentar iniciar novamente.",
-    "lease-invalid": "O Murage não consegue ler o bloqueio da sua pasta de dados, então não consegue saber se outra cópia do Murage está usando seus dados, e não vai iniciar. Seus dados são mantidos como estão. Tentar novamente ou restaurar um backup não vai mudar isso. Os detalhes estão em {log file}."
+    "lease-invalid": "O Murage não consegue ler o bloqueio da sua pasta de dados, então não consegue saber se outra cópia do Murage está usando seus dados, e não vai iniciar. Seus dados são mantidos como estão. Feche o Murage em todos os lugares onde esta pasta é usada, reinicie este computador e abra o Murage novamente. Se esta página voltar, acrescente .old ao nome do arquivo {lock file}, não o exclua, e abra o Murage mais uma vez. Os detalhes estão em {log file}."
   },
   "ja": {
     "retry-backup": "再試行",
+    "remoteUnconfirmed": "外部コピーを確認できません",
+    "remoteWaiting": "Murage は外部コピーを確認できませんでした。開いている間に再試行します。",
+    "autoPaused": "確認のため自動アップロードを一時停止しています。",
+    "workAwakeLow": "バッテリー残量が20%未満です",
+    "workAwakeLowBody": "Murageはボットのためにこのコンピューターのスリープを防ぐのをやめました。スリープすると、ボットの作業は中断して待機します。",
     "update-without-backup": "バックアップせずに更新",
     "backup-confirm": "新しいバックアップなしで更新しますか？",
     "backup-cancel": "キャンセル",
@@ -138,7 +206,7 @@ const translations = {
     "BACKUP_UPGRADE_ACTION_UNAVAILABLE": "このアップデートは一時停止しています。「ワークスペースに戻る」を選ぶか、診断を開いてください。バックアップは保持されます。",
     "return-revoked": "もう一度終了を試してから Murage を開いてください。バックアップは保持されます。",
     "installer-wait": "Murage はアップデートをインストールしています。お待ちください。バックアップは保持されます。",
-    "update-not-applied": "アップデートがインストールされなかったため、Murage は以前のバージョンを開きました。データは変更されていません。「Return to workspace」を選び、設定、概要とヘルプ、「アップデートを確認」からもう一度アップデートしてください。ここでまた止まる場合は「Open diagnostics folder」を選んでください。コード: UPDATE_NOT_APPLIED。",
+    "update-not-applied": "アップデートがインストールされなかったため、Murage は以前のバージョンを開きました。データは変更されていません。「Return to workspace」を選び、設定、アプリ情報と更新、「アップデートを確認」からもう一度アップデートしてください。ここでまた止まる場合は「Open diagnostics folder」を選んでください。コード: UPDATE_NOT_APPLIED。",
     "quit": "終了",
     "update-wait": "Murage がこの手順を完了するまでお待ちください。バックアップは保持されています。",
     "cleanup-stopped": "バックアップは保持されます。一部のバックグラウンド処理を終了するには、Murage がもう一度試す必要があります。",
@@ -146,11 +214,23 @@ const translations = {
     "set-aside-foreign": "これは自分のコンピュータです。続行",
     "set-aside-foreign-note": "Murage をこのコンピュータだけで使っていて、このフォルダを他のコンピュータと共有・同期していない場合は、「これは自分のコンピュータです。続行」を選んでください。Murage はフォルダの横にある古いロックファイルの名前を変更し（削除はしません）、もう一度開きます。データは変更されません。",
     "LEASE_TAKEOVER_REFUSED": "このデータフォルダを他に使っているものがないことを Murage が確認できなかったため、ロックファイルはそのままにしました。このフォルダを使っている他のコンピュータで Murage を終了し、このコンピュータを再起動してから、もう一度お試しください。",
+    "restore-setup": "バックアップからこのパソコンをセットアップ",
+    "restore-setup-detail": "バックアップの内容だけが復元されます。その後に忘れるように頼んだ内容が再び表示されることがあります。コピーを確認するまで、ボットとスケジュールは一時停止したままです。",
+    "restore-setup-done": "復元しました。開く前に復元したコピーを確認してください。",
+    "RESTORE_DATA_FOLDER_MISSING": "Murage のデータフォルダが見つかりません。ドライブを接続し直して再試行してください。ドライブを紛失した場合は、新しいパソコンでバックアップモードを開き、ZIP ファイルを選んでください。",
+    "restore-missing-cli": "Murage のデータフォルダが見つかりません。ドライブを接続し直して再試行してください。ドライブを紛失した場合は、--target new を使い、--data-dir に別の未使用のパスを指定してください。バックアップ後に忘れるように頼んだ内容が再び表示されることがあります。",
+    "INTERRUPTED_RESTORE_REQUIRES_ROLLBACK": "前の復元が完了していません。先に「Undo a restore」を選び、もう一度復元してください。",
+    "restore-undo-cli": "前の復元が完了していません。先に rollback を実行し、もう一度復元してください。",
     "lease-busy": "Murage の別のコピーがまだ開いている可能性があります。他の Murage のウィンドウをすべて閉じてから、「起動を再試行」を選んでください。",
-    "lease-invalid": "Murage はデータフォルダーのロックを読み取れないため、Murage の別のコピーがデータを使用しているかどうかを判断できず、起動しません。データはそのまま保持されます。再試行やバックアップの復元では解決しません。詳細は {log file} にあります。"
+    "lease-invalid": "Murage はデータフォルダーのロックを読み取れないため、Murage の別のコピーがデータを使用しているかどうかを判断できず、起動しません。データはそのまま保持されます。このフォルダーを使用しているすべての Murage を終了し、このコンピューターを再起動してから、もう一度 Murage を開いてください。このページが再び表示される場合は、ファイル {lock file} を削除せずに、名前の末尾に .old を付けてから、もう一度 Murage を開いてください。詳細は {log file} にあります。"
   },
   "zh": {
     "retry-backup": "重试",
+    "remoteUnconfirmed": "未确认异地副本",
+    "remoteWaiting": "Murage 无法确认异地副本。保持应用打开，Murage 会重试。",
+    "autoPaused": "自动上传已暂停，等待检查。",
+    "workAwakeLow": "电池电量低于 20%",
+    "workAwakeLowBody": "Murage 不再为你的机器人让这台电脑保持唤醒。如果电脑休眠，它们的工作会等待。",
     "update-without-backup": "不备份直接更新",
     "backup-confirm": "要在没有新备份的情况下更新吗？",
     "backup-cancel": "取消",
@@ -163,7 +243,7 @@ const translations = {
     "BACKUP_UPGRADE_ACTION_UNAVAILABLE": "此更新已暂停。请选择“返回工作区”或打开诊断。你的备份会保留。",
     "return-revoked": "请再次尝试退出，然后打开 Murage。你的备份会保留。",
     "installer-wait": "Murage 正在安装更新。请稍候。你的备份会保留。",
-    "update-not-applied": "更新没有安装，因此 Murage 打开了你原来的版本。你的数据没有改变。请选择“Return to workspace”，然后在设置、关于与帮助中选择“检查更新”再次尝试更新。如果再次停在这里，请选择“Open diagnostics folder”。代码：UPDATE_NOT_APPLIED。",
+    "update-not-applied": "更新没有安装，因此 Murage 打开了你原来的版本。你的数据没有改变。请选择“Return to workspace”，然后在设置、关于和更新中选择“检查更新”再次尝试更新。如果再次停在这里，请选择“Open diagnostics folder”。代码：UPDATE_NOT_APPLIED。",
     "quit": "退出",
     "update-wait": "请等待 Murage 完成此步骤。你的备份会保留。",
     "cleanup-stopped": "你的备份会保留。Murage 需要再试一次，才能关闭部分后台任务。",
@@ -171,11 +251,23 @@ const translations = {
     "set-aside-foreign": "这是我的电脑，继续",
     "set-aside-foreign-note": "如果 Murage 只在这台电脑上使用，而且这个文件夹没有与其他电脑共享或从其他电脑同步，请选择“这是我的电脑，继续”。Murage 会给文件夹旁边的旧锁文件改名（不会删除它们），然后重新打开。你的数据不会改变。",
     "LEASE_TAKEOVER_REFUSED": "Murage 无法确认没有其他程序或电脑在使用这个数据文件夹，所以锁文件保持原样。请在使用这个文件夹的其他电脑上退出 Murage，重启这台电脑，然后再试一次。",
+    "restore-setup": "从备份设置这台电脑",
+    "restore-setup-detail": "只会恢复备份中的内容。备份后你要求忘记的内容可能会再次出现。在你检查副本之前，机器人和定时任务会保持暂停。",
+    "restore-setup-done": "已恢复。请先检查恢复的副本，再打开它。",
+    "RESTORE_DATA_FOLDER_MISSING": "Murage 找不到你的数据文件夹。请重新连接存储设备后再试。如果存储设备已丢失，请在新电脑上打开备份模式，选择 ZIP 文件。",
+    "restore-missing-cli": "Murage 找不到你的数据文件夹。请重新连接存储设备后再试。如果存储设备已丢失，请使用 --target new，并为 --data-dir 指定另一个未使用的路径。备份后你要求忘记的内容可能会再次出现。",
+    "INTERRUPTED_RESTORE_REQUIRES_ROLLBACK": "上次恢复未完成。请先选择“Undo a restore”，再重新恢复。",
+    "restore-undo-cli": "上次恢复未完成。请先运行 rollback，再重新恢复。",
     "lease-busy": "可能还有另一个 Murage 副本处于打开状态。请关闭其他所有 Murage 窗口，然后选择“重试启动”。",
-    "lease-invalid": "Murage 无法读取其数据文件夹上的锁，因此无法判断是否有另一个 Murage 副本正在使用你的数据，所以不会启动。你的数据保持原样。重试或恢复备份都无法改变这一点。详细信息在 {log file} 中。"
+    "lease-invalid": "Murage 无法读取其数据文件夹上的锁，因此无法判断是否有另一个 Murage 副本正在使用你的数据，所以不会启动。你的数据保持原样。请在所有使用此文件夹的地方退出 Murage，重启这台电脑，然后再次打开 Murage。如果此页面再次出现，请在文件 {lock file} 的名称末尾加上 .old（不要删除该文件），然后再次打开 Murage。详细信息在 {log file} 中。"
   },
   "hi": {
     "retry-backup": "फिर से कोशिश करें",
+    "remoteUnconfirmed": "बाहरी कॉपी की पुष्टि नहीं हुई",
+    "remoteWaiting": "Murage बाहरी कॉपी की पुष्टि नहीं कर सका। खुले रहने पर यह फिर कोशिश करेगा।",
+    "autoPaused": "जाँच के लिए अपने आप अपलोड रुका हुआ है।",
+    "workAwakeLow": "बैटरी 20% से नीचे",
+    "workAwakeLowBody": "Murage अब आपके बॉट के लिए इस कंप्यूटर को जगाए नहीं रखता। अगर यह स्लीप में जाता है, तो उनका काम रुका रहता है।",
     "update-without-backup": "बिना बैकअप अपडेट करें",
     "backup-confirm": "नए बैकअप के बिना अपडेट करें?",
     "backup-cancel": "रद्द करें",
@@ -188,7 +280,7 @@ const translations = {
     "BACKUP_UPGRADE_ACTION_UNAVAILABLE": "यह अपडेट रुका हुआ है। कार्यक्षेत्र पर वापस जाएँ चुनें या डायग्नोस्टिक्स खोलें। आपका बैकअप रखा गया है।",
     "return-revoked": "फिर से बंद करने की कोशिश करें, फिर Murage खोलें। आपका बैकअप रखा गया है।",
     "installer-wait": "Murage अपडेट इंस्टॉल कर रहा है। कृपया इंतज़ार करें। आपका बैकअप रखा गया है।",
-    "update-not-applied": "अपडेट इंस्टॉल नहीं हुआ, इसलिए Murage ने वही संस्करण खोला जो आपके पास पहले से था। आपका डेटा नहीं बदला है। “Return to workspace” चुनें, फिर सेटिंग, परिचय और सहायता, अपडेट जाँचें से अपडेट दोबारा आज़माएँ। अगर यह फिर यहीं रुके, तो “Open diagnostics folder” चुनें। कोड: UPDATE_NOT_APPLIED.",
+    "update-not-applied": "अपडेट इंस्टॉल नहीं हुआ, इसलिए Murage ने वही संस्करण खोला जो आपके पास पहले से था। आपका डेटा नहीं बदला है। “Return to workspace” चुनें, फिर सेटिंग, जानकारी और अपडेट, अपडेट जाँचें से अपडेट दोबारा आज़माएँ। अगर यह फिर यहीं रुके, तो “Open diagnostics folder” चुनें। कोड: UPDATE_NOT_APPLIED.",
     "quit": "बंद करें",
     "update-wait": "कृपया Murage के इस चरण को पूरा करने तक इंतज़ार करें। आपका बैकअप रखा गया है।",
     "cleanup-stopped": "आपका बैकअप रखा गया है। कुछ बैकग्राउंड काम बंद करने के लिए Murage को एक और कोशिश करनी होगी।",
@@ -196,8 +288,15 @@ const translations = {
     "set-aside-foreign": "यह मेरा कंप्यूटर है, जारी रखें",
     "set-aside-foreign-note": "अगर Murage सिर्फ़ इसी कंप्यूटर पर इस्तेमाल होता है, और यह फ़ोल्डर किसी दूसरे कंप्यूटर के साथ शेयर या उससे सिंक नहीं होता, तो यह मेरा कंप्यूटर है, जारी रखें चुनें। Murage फ़ोल्डर के पास की पुरानी लॉक फ़ाइलों का नाम बदल देता है (उन्हें मिटाता नहीं) और फिर से खुलता है। आपका डेटा नहीं बदलता।",
     "LEASE_TAKEOVER_REFUSED": "Murage पक्का नहीं कर सका कि इस डेटा फ़ोल्डर को कोई और इस्तेमाल नहीं कर रहा, इसलिए उसने लॉक फ़ाइलें वैसी ही छोड़ दीं। इस फ़ोल्डर को इस्तेमाल करने वाले किसी भी दूसरे कंप्यूटर पर Murage बंद करें, इस कंप्यूटर को रीस्टार्ट करें, फिर दोबारा कोशिश करें।",
+    "restore-setup": "बैकअप से यह कंप्यूटर सेट अप करें",
+    "restore-setup-detail": "सिर्फ़ बैकअप में मौजूद चीज़ें वापस आएँगी। इसके बाद आपने जो भुलाने को कहा था, वह फिर दिख सकता है। जब तक आप कॉपी की जाँच नहीं करते, बॉट और शेड्यूल रुके रहेंगे।",
+    "restore-setup-done": "डेटा वापस आ गया है। कॉपी खोलने से पहले उसकी जाँच करें।",
+    "RESTORE_DATA_FOLDER_MISSING": "Murage को आपका डेटा फ़ोल्डर नहीं मिल रहा। ड्राइव फिर से जोड़कर दोबारा कोशिश करें। अगर ड्राइव खो गई है, तो नए कंप्यूटर पर बैकअप मोड खोलें और ZIP फ़ाइल चुनें।",
+    "restore-missing-cli": "Murage को आपका डेटा फ़ोल्डर नहीं मिल रहा। ड्राइव फिर से जोड़कर दोबारा कोशिश करें। अगर ड्राइव खो गई है, तो --target new के साथ --data-dir में कोई दूसरा, अब तक इस्तेमाल न हुआ पाथ दें। बैकअप के बाद आपने जो भुलाने को कहा था, वह फिर दिख सकता है।",
+    "INTERRUPTED_RESTORE_REQUIRES_ROLLBACK": "पिछली बार डेटा वापस लाने का काम पूरा नहीं हुआ। पहले “Undo a restore” चुनें, फिर डेटा दोबारा वापस लाएँ।",
+    "restore-undo-cli": "पिछली बार डेटा वापस लाने का काम पूरा नहीं हुआ। पहले rollback चलाएँ, फिर डेटा दोबारा वापस लाएँ।",
     "lease-busy": "Murage की कोई दूसरी कॉपी शायद अब भी खुली है। Murage की बाकी सभी विंडो बंद करें, फिर स्टार्टअप फिर से आज़माएँ चुनें।",
-    "lease-invalid": "Murage अपने डेटा फ़ोल्डर का लॉक नहीं पढ़ पा रहा है, इसलिए यह नहीं बता सकता कि Murage की कोई दूसरी कॉपी आपका डेटा इस्तेमाल कर रही है या नहीं, और यह शुरू नहीं होगा। आपका डेटा जैसा है वैसा ही रखा गया है। फिर से कोशिश करने या बैकअप बहाल करने से यह नहीं बदलेगा। विवरण {log file} में हैं।"
+    "lease-invalid": "Murage अपने डेटा फ़ोल्डर का लॉक नहीं पढ़ पा रहा है, इसलिए यह नहीं बता सकता कि Murage की कोई दूसरी कॉपी आपका डेटा इस्तेमाल कर रही है या नहीं, और यह शुरू नहीं होगा। आपका डेटा जैसा है वैसा ही रखा गया है। जहाँ भी यह फ़ोल्डर इस्तेमाल हो रहा है, वहाँ Murage बंद करें, इस कंप्यूटर को रीस्टार्ट करें और Murage फिर से खोलें। अगर यह पेज फिर दिखे, तो फ़ाइल {lock file} के नाम के अंत में .old जोड़ें, उसे मिटाएँ नहीं, और Murage एक बार फिर खोलें। विवरण {log file} में हैं।"
   }
 };
 /** WIN-BACKUP-RT-1018: the whole-sentence backup codes the recovery window and the desktop notification show in the
@@ -223,5 +322,27 @@ function recoveryLocale(locale) {
 export function backupSentenceWords(locale="en") { return backupSentenceMirror[recoveryLocale(locale)]; }
 export function updateRecoveryWords(locale="en") {
   const lang=String(locale ?? "en").toLowerCase().replace("_","-");
-  return Object.freeze({ ...(translations[lang] ?? translations[lang.split("-")[0]] ?? updateRecoveryCopy), ...backupSentenceWords(locale) });
+  return Object.freeze({ ...workAwakeNoticeCopy, ...(translations[lang] ?? translations[lang.split("-")[0]] ?? updateRecoveryCopy), ...backupSentenceWords(locale) });
+}
+
+const restoreStopped = {
+  en: ["The restore was interrupted. Check that your previous data folder is connected before trying again.",
+    "The restore was interrupted. Your previous data is still in place. To try again, open Backup mode."],
+  de: ["Die Wiederherstellung wurde unterbrochen. Prüfe vor einem neuen Versuch, ob dein bisheriger Datenordner erreichbar ist.",
+    "Die Wiederherstellung wurde unterbrochen. Deine bisherigen Daten sind noch da. Öffne den Sicherungsmodus, um es erneut zu versuchen."],
+  es: ["La restauración se interrumpió. Antes de volver a intentarlo, comprueba que la carpeta de datos anterior esté disponible.",
+    "La restauración se interrumpió. Tus datos anteriores siguen en su sitio. Para volver a intentarlo, abre el modo de copia de seguridad."],
+  fr: ["La restauration a été interrompue. Vérifiez que votre ancien dossier de données est accessible avant de réessayer.",
+    "La restauration a été interrompue. Vos données précédentes sont toujours en place. Pour réessayer, ouvrez le mode sauvegarde."],
+  hi: ["डेटा बहाल करने की प्रक्रिया बीच में रुक गई। फिर से कोशिश करने से पहले जाँचें कि पुराने डेटा का फ़ोल्डर उपलब्ध है।",
+    "डेटा बहाल करने की प्रक्रिया बीच में रुक गई। आपका पुराना डेटा अपनी जगह पर है। फिर से कोशिश करने के लिए बैकअप मोड खोलें।"],
+  ja: ["復元が中断されました。再試行する前に、元のデータフォルダにアクセスできるか確認してください。",
+    "復元が中断されました。元のデータはそのまま残っています。再試行するにはバックアップモードを開いてください。"],
+  "pt-br": ["A restauração foi interrompida. Antes de tentar de novo, verifique se a pasta de dados anterior está acessível.",
+    "A restauração foi interrompida. Seus dados anteriores continuam no lugar. Para tentar de novo, abra o modo de backup."],
+  zh: ["恢复已中断。请先确认原来的数据文件夹可以访问，再重试。",
+    "恢复已中断。原来的数据仍在原处。如需重试，请打开备份模式。"],
+};
+export function interruptedRestoreWords(locale, kept) {
+  return restoreStopped[recoveryLocale(locale)][kept ? 1 : 0];
 }

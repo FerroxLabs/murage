@@ -10,7 +10,7 @@
 //
 // Source assertions, because the panel is a 900-line component with no render
 // harness and the thing worth pinning is the copy itself.
-import { readdirSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { act, createElement, isValidElement, type ReactElement, type ReactNode } from "react";
@@ -18,9 +18,8 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import {
   connectedAppsLockState,
-    FLUX_KEY_FIELD_SELECTOR,
+  FLUX_KEY_FIELD_SELECTOR,
   focusSettingsField,
-  SHOWCASE_APPS,
 } from "./ConnectedAppsLock";
 import {
   connectedAppsNotices,
@@ -122,23 +121,8 @@ describe("pending OAuth recovery", () => {
     expect(confirmedConnectLabel("x".repeat(65))).toBeNull();
   });
 
-  it("makes a confirmed label only from the label form", () => {
-    // The one producer of a ConfirmedConnectLabel in the app is the form; a
-    // button that minted one, or a cast, would be a sign-in nobody confirmed.
-    const offenders: string[] = [];
-    const walk = (dir: string) => {
-      for (const entry of readdirSync(dir, { withFileTypes: true })) {
-        const file = join(dir, entry.name);
-        if (entry.isDirectory()) { walk(file); continue; }
-        if (!/\.(ts|tsx)$/.test(entry.name) || /\.test\.tsx?$/.test(entry.name)) continue;
-        const text = source(file);
-        const mints = /\bconfirmedConnectLabel\(/.test(text) || /as ConfirmedConnectLabel\b/.test(text);
-        if (mints && !/[\\/](components[\\/]ConnectLabelForm\.tsx|lib[\\/]connect-app\.ts)$/.test(file)) offenders.push(file);
-      }
-    };
-    walk(join(here, ".."));
-    expect(offenders).toEqual([]);
-  });
+  // Who may make that label is pressed, not read: Connect here in PluginsPanel.catalog.dom.test.ts, on a job and in the
+  // first-run chat in FirstRunFluxSignin.dom.test.ts ("Connect on a job") and FirstRunComposer.dom.test.ts ("requires a Flux calendar").
 
   it("the shared label form confirms only a non-empty label, and Escape closes only the form", () => {
     const confirmed: string[] = [];
@@ -517,11 +501,7 @@ describe("reading what the server sent", () => {
 });
 
 // ── the lock ──────────────────────────────────────────────────────────
-// Sean 2026-09-11: the connected-apps screen is greyed out until a FluxRouter
-// key or a Composio key of the person's own exists, and the grey is the
-// offer. What is pinned: the three key states, the exact copy, the static
-// showcase, and that the locked panel sends nothing anywhere.
-
+// The key protects account actions. Saved descriptions remain searchable.
 const noKeys = { composio: { configured: false, mode: "unavailable" as const }, flux: { configured: false } };
 const fluxKey = { composio: { configured: false, mode: "unavailable" as const }, flux: { configured: true } };
 // Someone who once saved a key of their own: it is kept, unused, so they look like no key at all.
@@ -542,8 +522,8 @@ describe("the connected-apps lock", () => {
     // A FluxRouter key whose broker is not ready yet is still a key: the
     // panel's own "not reachable" line owns that case, not the lock.
     expect(connectedAppsLockState({ composio: { configured: false, mode: "unavailable" }, flux: { configured: true } })).toBe("unlocked");
-    // The Murage Worker still holding the apps counts as configured.
-    expect(connectedAppsLockState({ composio: { configured: true, mode: "managed" } })).toBe("unlocked");
+    // A previous connection does not authorize requests before Flux sign-in.
+    expect(connectedAppsLockState({ composio: { configured: true, mode: "managed" } })).toBe("locked");
   });
 
   it("does not guess before GET /api/config has answered", () => {
@@ -551,20 +531,16 @@ describe("the connected-apps lock", () => {
     expect(connectedAppsLockState(undefined)).toBe("unknown");
   });
 
-  it("stands down when the credential store could not be read, so a remembered inventory stays visible", () => {
-    expect(connectedAppsLockState(noKeys, { stale: true })).toBe("unlocked");
-    expect(connectedAppsLockState(noKeys, { stale: false })).toBe("locked");
-  });
-
   it("says exactly what unlocking buys, in English, under connectedApps.lock.*", () => {
     expect(en["connectedApps.lock.title"]).toBe("Connect your apps");
     expect(en["connectedApps.lock.body"]).toBe(
       "Connect 2,600+ apps, like Gmail, Slack and Notion. Add your Flux Router key to unlock them.",
     );
-    expect(render(noKeys)).toContain(en["connectedApps.lock.body"]);
     expect(Object.entries(en).filter(([, value]) => /\d+\+ (?:more |)apps|and \d+\+ more/.test(value))).toEqual([
       ["connectedApps.lock.body", en["connectedApps.lock.body"]],
       ["connectedApps.flux.ctaBody", en["connectedApps.lock.body"]],
+      ["jobConnect.fxL2", "Connect 2,600+ apps, like Gmail, Slack and Notion"],
+      ["jobConnect.appB", "Flux Router is what connects Murage to it, and to 2,600+ apps. Your {a} stays the AI that does the work."],
     ]);
     expect(en["connectedApps.lock.body"]).not.toMatch(/daily allowance/i);
     expect(en["connectedApps.lock.button"]).toBe("Add Flux Router key");
@@ -575,53 +551,34 @@ describe("the connected-apps lock", () => {
     // regeneration lane prunes them; the "flux-cta" notice kind itself is gone (see above).
   });
 
-  it("paints the offer over a dimmed, inert showcase when there is no key", () => {
+  it("offers one Flux sign-in alongside local browsing without account controls", () => {
     const html = render(noKeys);
     expect(html).toContain('data-connected-apps-lock=""');
-    expect(html).toContain("Connect your apps");
-    expect(html).toContain("Add Flux Router key");
+    expect(html).toContain(en["plugins.catalog.need"]);
+    expect(html).toContain(en["plugins.catalog.why"]);
+    expect(html).toContain("Connect Flux Router");
     expect(html).not.toMatch(/own key/i);
-    // One headline, one line, one primary action.
     expect(html.match(/data-connected-apps-lock-primary/g)).toHaveLength(1);
     expect(html.match(/<h3 /g)).toHaveLength(1);
-    // The showcase is scenery: hidden from assistive tech, out of the tab
-    // order, and it takes no pointer.
-    expect(html).toMatch(/aria-hidden="true" inert="" class="pointer-events-none select-none opacity-35 blur-\[1\.5px\]"/);
-    for (const app of SHOWCASE_APPS) expect(html).toContain(`>${app}<`);
-    // Nothing of the live panel is behind the glass: no catalog loading
-    // line, no search, no marketplace tabs, no refresh button.
-    expect(html).not.toContain("Loading catalog");
-    expect(html).not.toContain("Search apps");
-    expect(html).not.toContain("Marketplace");
-    expect(html).not.toContain("Refresh connections");
-  });
-
-  it("leaves the inert app tiles blank instead of inventing coloured initials", async () => {
-    const { createRequire } = await import("node:module");
-    const { JSDOM } = createRequire(import.meta.url)("jsdom");
-    const panel: DocumentFragment = JSDOM.fragment(render(noKeys));
-    const tiles = panel.querySelectorAll<HTMLElement>("[inert] .grid > div > :first-child");
-    expect(tiles).toHaveLength(SHOWCASE_APPS.length);
-    for (const tile of tiles) {
-      expect(tile.textContent).toBe("");
-      expect(tile.style.background).toBe("");
-      expect(tile.classList.contains("bg-hairline")).toBe(true);
-    }
+    expect(html).toContain("2,600+ apps");
+    expect(html).toContain("Search 2,600+ apps");
+    expect(html).toContain('role="tablist"');
+    expect(html).not.toMatch(/<img |href=|authorize|Check all now/);
   });
 
   it("is the normal panel once a Flux key exists", () => {
     for (const config of [fluxKey]) {
       const html = render(config);
       expect(html).not.toContain("data-connected-apps-lock");
-      expect(html).toContain("Search apps");
-      expect(html).toContain("Refresh connections");
+      expect(html).toContain("Search 2,600+ apps");
+      expect(html).toContain("Check all now");
     }
   });
 
   it("shows a person with an old own key the Flux flow and exactly one quiet line", () => {
     const html = render(oldOwnKey);
     expect(html).toContain('data-connected-apps-lock=""');
-    expect(html).toContain("Add Flux Router key");
+    expect(html).toContain("Connect Flux Router");
     expect(html.split("data-own-key-retired").length - 1).toBe(1);
     expect(html).toContain("Connected apps now run through Flux Router. Reconnect your apps here.");
     // No own-key way in, no dialog, no mention of the service behind the catalog.
@@ -643,30 +600,17 @@ describe("the connected-apps lock", () => {
     const html = render(null);
     expect(html).not.toContain("data-connected-apps-lock");
     expect(html).toContain(en["connectedApps.lock.loading"]);
-    expect(html).not.toContain("Search apps");
+    expect(html).not.toContain("Search 2,600+ apps");
   });
 
-  it("never fetches the catalog or the inventory while locked", () => {
-    // The showcase is a static list: no request of any kind leaves the lock.
-    expect(SHOWCASE_APPS).toHaveLength(24);
-    expect(SHOWCASE_APPS).toEqual([
-      "Gmail", "Google Calendar", "Google Drive", "Slack", "Notion", "GitHub", "Linear", "Jira", "Trello", "HubSpot",
-      "Salesforce", "Stripe", "Shopify", "Airtable", "Discord", "Telegram", "X", "LinkedIn", "YouTube", "Dropbox",
-      "Zoom", "Calendly", "Asana", "Todoist",
-    ]);
+  it("keeps live catalog and inventory calls behind the key gate", () => {
     expect(lockSource).not.toMatch(/\bfetch\(|\bapi\(|https?:\/\/|<img/);
-    // The panel's two requests — the catalog and the inventory — sit behind
-    // the one gate, in the one effect, and that effect re-runs when a key
-    // is saved (the config frame flips `lockState`).
-    // 0.1.61: the catalog is the cached first paint plus the checked answer
-    // (loadCatalog), both started from the same gated effect.
-    expect(panel).toMatch(
-      /useEffect\(\(\) => \{\n\s+if \(lockState !== "unlocked"\) return;\n\s+let alive = true;\n\s+void loadConnectionInventory\(\);[\s\S]*?api\("\/api\/connectors\/catalog\/cached"\)[\s\S]*?void loadCatalog\(\);[\s\S]*?\}, \[lockState, loadConnectionInventory, loadCatalog\]\);/,
-    );
+    // The mounted panel test exercises both entries and records every request while typing.
+    expect(panel).toMatch(/if \(lockState === "unlocked"\) \{\s+void loadConnectionInventory\(\);\s+void loadCatalog\(\);/);
     expect(panel.match(/api\(`\/api\/connectors\/catalog\$\{/g)).toHaveLength(1);
     expect(panel.match(/loadCatalog\(\)/g)?.length).toBeGreaterThanOrEqual(1);
     // search as you type is behind the same gate
-    expect(panel).toMatch(/if \(lockState !== "unlocked" \|\| tab !== "marketplace" \|\| !query\)/);
+    expect(panel).toMatch(/if \(lockState !== "unlocked" \|\| tab === "connected" \|\| tab === "attention" \|\| !query\)/);
     // The locked panel listens for the app's own warm-up request; it never
     // starts one. `pendingConnectedApps` only returns what is in flight.
     expect(panel).toMatch(/if \(lockState === "unlocked"\) return;[\s\S]{0,200}pendingConnectedApps\(\)\?\.then/);
@@ -727,12 +671,12 @@ describe("when Murage's original connected-apps service has retired", () => {
     expect(html).toContain(en["connectedApps.lock.retiredBody"]);
     expect(html).not.toContain(en["connectedApps.lock.title"]);
     // Still one way forward: the FluxRouter key.
-    expect(html).toContain("Add Flux Router key");
+    expect(html).toContain("Connect Flux Router");
     expect(html.match(/data-connected-apps-lock-primary/g)).toHaveLength(1);
   });
 
   it("keeps the ordinary offer on the lock for everyone else", () => {
-    expect(render(noKeys)).toContain(en["connectedApps.lock.title"]);
+    expect(render(noKeys)).toContain(en["plugins.catalog.need"]);
   });
 
   it("says it in one or two plain sentences that name Flux Router", () => {
@@ -827,8 +771,8 @@ describe("audit round 1, renderer", () => {
   it("A8: a width change measures every row again", () => {
     expect(rows).toMatch(/if \(next\.width !== current\.width\) heights\.current\.clear\(\);/);
   });
-  it("A10: the Browse all count is the count label, not a split claim", () => {
-    expect(panel).toContain("const browseAllParts = appCountParts(catalog?.total);");
+  it("A10: the headline keeps the full count before the saved list loads", () => {
+    expect(render(noKeys)).toContain("2,600+ apps");
     expect(panel).not.toMatch(/\.split\(","\)\[0\]/);
   });
 });

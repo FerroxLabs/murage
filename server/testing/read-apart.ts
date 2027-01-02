@@ -5,9 +5,19 @@
 import { execFileSync } from "node:child_process";
 
 const READ = `const fs = require("node:fs");
+const idle = new Int32Array(new SharedArrayBuffer(4));
 for (const file of process.argv.slice(1)) {
   let bytes = null;
-  try { bytes = fs.readFileSync(file); } catch (error) { if (error.code !== "ENOENT") throw error; }
+  // A Windows checkpoint can briefly hold an exclusive byte-range lock.
+  const until = performance.now() + 250;
+  for (;;) {
+    try { bytes = fs.readFileSync(file); break; }
+    catch (error) {
+      if (error.code === "ENOENT") break;
+      if (error.code !== "EBUSY" || performance.now() >= until) throw error;
+      Atomics.wait(idle, 0, 0, 10);
+    }
+  }
   const head = Buffer.alloc(8); head.writeDoubleLE(bytes ? bytes.length : -1);
   fs.writeSync(1, head); for (let at = 0; bytes && at < bytes.length;) at += fs.writeSync(1, bytes, at);
 }`;

@@ -2,7 +2,7 @@
 // real owner-presence clock, wired the way server/index.ts wires them (setPresence, onAway -> ownerAway). The clock is injected.
 // Each `// <ID>` comment names the assertion its mutant targets (receipts.tsv).
 import { describe, expect, it } from "vitest";
-import { createPrewarmGate, createWarmPool, type WarmEngine } from "./warm-pool.ts";
+import { admitAndPrewarm, createPrewarmGate, createWarmPool, type WarmEngine } from "./warm-pool.ts";
 
 // The same file runs on the pre-fix base for the BASE-RED receipts: there the pool has no presence hooks and there is no presence
 // clock, which is exactly the base behaviour (always "present", no away edge), so every cell reaches its behavioural assertion.
@@ -117,7 +117,7 @@ describe("MAIN-RULING warm1022-driver-D2: an asleep bot's hold is 120 s, an acti
   });
 });
 
-describe("P-AWAY / P-SIG: away retires everything", () => {
+describe("P-AWAY / P-SIG: away ends prewarms; an engine that answered waits out its window", () => {
   it("W-PR1a: owner turns on A and B, then no owner input for W: 0 engines and the idle log line", async () => {
     const r = rig();
     r.presence.input();
@@ -129,15 +129,16 @@ describe("P-AWAY / P-SIG: away retires everything", () => {
     expect(r.logs).toContain("presence warm state=away cause=idle"); // W-PR1a:idle-log
   });
 
-  it("W-PR1b: a lock retires every idle engine and clears C's focus hold at once", async () => {
+  it("W-PR1b: a lock ends C's focus prewarm at once and leaves the engine that answered", async () => {
     const r = rig();
     r.presence.input();
     await r.ownerTurn("bot-a", "t1");
     await r.prewarm("bot-c", "t3", "codex");
     expect(r.pool.idleCount()).toBe(2);
     r.presence.away("locked");
-    expect(r.pool.idleCount()).toBe(0); // W-PR1b:zero-at-lock
-    expect(r.closed).toEqual(expect.arrayContaining(["t1:owner away locked", "t3:owner away locked"])); // W-PR1b:C-cleared
+    await r.pool.tick();
+    expect(r.closed).toEqual(["t3:owner away locked"]); // W-PR1b:C-cleared
+    expect(r.live()).toEqual(["t1"]); // W-PR1b:answered-kept
     expect(r.logs).toContain("presence warm state=away cause=locked");
   });
 
@@ -181,7 +182,7 @@ describe("P-AWAY / P-SIG: away retires everything", () => {
     expect(r.live()).toEqual(["t1"]); // W-PR1f:kept-after-settle
   });
 
-  it("Fable M1 / W-PR6c: a lock during an owner turn: the turn's settle does not make him present, and its engine closes owner away", async () => {
+  it("Fable M1 / W-PR6c: a lock during an owner turn: the turn's settle does not make him present, and its engine waits for the next message", async () => {
     const r = rig();
     r.presence.input();
     const end = r.presence.turnBegan();
@@ -190,17 +191,19 @@ describe("P-AWAY / P-SIG: away retires everything", () => {
     end();
     expect(r.presence.present()).toBe(false); // FM1:settle-after-lock
     await r.settle("t1", { bot: "bot-a" });
-    expect(r.closed).toEqual(["t1:owner away"]); // W-PR6c:closed-at-settle
+    expect(r.live()).toEqual(["t1"]); // W-PR6c:kept-at-settle
   });
 
-  it("W-PR2: a background turn while away borrows nothing and keeps nothing", async () => {
+  it("W-PR2: a background turn while away hands the chat its engine back, and it buys no time", async () => {
     const r = rig();
     r.presence.input();
     await r.ownerTurn("bot-a", "t1");
     r.presence.away("locked");
-    expect(r.pool.idleCount()).toBe(0); // W-PR2:lock-retired
+    await r.advance(10 * 60_000);
     await r.settle("t1", { bot: "bot-a", background: true });
-    expect(r.pool.idleCount()).toBe(0); // W-PR2:zero-after
+    expect(r.live()).toEqual(["t1"]); // W-PR2:kept
+    await r.advance(WINDOW - 10 * 60_000 + 1);
+    expect(r.closed).toEqual(["t1:activity window"]); // W-PR2:window-from-the-owner
     expect(r.presence.present()).toBe(false);
   });
 
@@ -343,14 +346,14 @@ describe("P-PRE / P-FENCE: prewarm limits, admission and epoch", () => {
     await r.pool.tick();
     await r.advance(1_000);
     r.presence.input();
-    // the park's own check (markIdle) is the one under test: free memory does not move until a kill lands, one engine per check
-    const admitted = await r.prewarm("bot-c", "t3", "claude", () => { free.mb = 500; });
+    // the park's own check (markIdle) is the one under test: closing the prewarm is enough
+    const admitted = await r.prewarm("bot-c", "t3", "claude", () => { free.mb = 950; });
     expect(admitted.ok).toBe(true);
     expect({ ownerClosed: r.closed.filter((c) => !c.startsWith("t3:")), t3: r.closed.filter((c) => c.startsWith("t3:")) }).toEqual({ ownerClosed: [], t3: ["t3:low memory"] }); // W-PR3m2:low-memory-owner-kept
   });
 
-  // the across-bots cap (3 per engine kind): a parking prewarm never closes another bot's owner engine to stay
-  it("W-PR3k': three bots' owner engines idle (the cap); a fourth bot's prewarm parks: all three owner engines are kept", async () => {
+  // a parking prewarm never closes another bot's owner engine to stay
+  it("W-PR3k': three bots' owner engines idle; a fourth bot's prewarm parks: all three owner engines are kept", async () => {
     const r = rig();
     r.presence.input();
     await r.ownerTurn("bot-a", "t1");
@@ -388,8 +391,22 @@ describe("P-PRE / P-FENCE: prewarm limits, admission and epoch", () => {
     await r.pool.tick();
     await r.advance(1_000);
     r.presence.input();
-    expect((await r.prewarm("bot-c", "t3", "claude", async () => { free.mb = 800; await r.pool.tick(); })).ok).toBe(true);
+    expect((await r.prewarm("bot-c", "t3", "claude", async () => { free.mb = 920; await r.pool.tick(); })).ok).toBe(true);
     expect({ ownerClosed: r.closed.filter((c) => c.startsWith("t1:")), t3: r.closed.filter((c) => c.startsWith("t3:")) }).toEqual({ ownerClosed: [], t3: ["t3:low memory"] }); // W-PR3m4:inflight-owner-kept
+  });
+
+  it("W-PR3m6: a start ahead that hangs stops protecting the engines that answered: low memory closes them again", async () => {
+    const free = { mb: 64_000 };
+    const r = rig({ free, env: { MURAGE_WARM_POOL_MIN_FREE_MB: "1000" } });
+    r.presence.input();
+    await r.ownerTurn("bot-a", "t1");
+    r.pool.warmIntent("t3", "bot-c");
+    void admitAndPrewarm(r.pool, "t3", () => new Promise<boolean>(() => {}));
+    free.mb = 950;
+    await r.advance(PREWARM_HOLD_MS - 1_000); await r.pool.tick();
+    expect(r.closed).toEqual([]); // W-PR3m6:still-starting
+    await r.advance(2_000); await r.pool.tick();
+    expect(r.closed).toEqual(["t1:low memory"]); // W-PR3m6:hangs
   });
 
   it("W-PR3m4: two prewarms against one free-memory sample: the second is refused (room is reserved for the start in flight)", async () => {

@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Producer owner: recall-fix-f (terminal); consumer owner: q1026-timingh (window and history cost).
 import { expect, it, vi } from 'vitest';
-import { database, transaction } from '../database.ts';
+import { closeDatabase, database, transaction } from '../database.ts';
 import { InternalCapabilities } from '../internal-capabilities.ts';
 import { ioBudget } from '../io-budget.ts';
 import * as meter from '../io-meter.ts';
+import { stopFileWorkers } from '../shutdown-seal.ts';
+import { stopWalMaintenance } from '../wal-maintenance.ts';
 import { captureSource } from './capture.ts';
 import * as chunks from './chunks.ts';
 import { materializeTerminalMemory } from './terminal.ts';
@@ -16,7 +18,10 @@ import { WritetimeFixture } from './testing/writetime-fixture.ts';
 const SLICE = 65536;
 const WINDOW = 25;
 
-function attempt(bytes: number, history: number, expireDuringCapture = false) {
+async function attempt(bytes: number, history: number, expireDuringCapture = false) {
+  closeDatabase();
+  expect(await stopWalMaintenance()).toBe(true);
+  expect(await stopFileWorkers()).toBe(true);
   freshDataDir('active');
   const db = database();
   new WritetimeFixture(db).cert(true).ready(THREAD, true);
@@ -74,8 +79,8 @@ function attempt(bytes: number, history: number, expireDuringCapture = false) {
   };
 }
 
-it.each([128, SLICE, 2 * SLICE, 2 * SLICE + 1])('the %i-byte terminal attempt stays bounded as history grows', bytes => {
-  const small = attempt(bytes, 10), large = attempt(bytes, 1000);
+it.each([128, SLICE, 2 * SLICE, 2 * SLICE + 1])('the %i-byte terminal attempt stays bounded as history grows', async bytes => {
+  const small = await attempt(bytes, 10), large = await attempt(bytes, 1000);
   console.log(JSON.stringify({ bytes, small: small.cost, large: large.cost, slices: large.slices }));
   expect(large.cost).toEqual(small.cost);
   for (const { result, job, publications, textBytes, slices, historyScans } of [small, large]) {
@@ -97,8 +102,8 @@ it.each([128, SLICE, 2 * SLICE, 2 * SLICE + 1])('the %i-byte terminal attempt st
   }
 });
 
-it('work at the shared 25 ms deadline is left pending without publishing coverage', () => {
-  const { result, job, publications, slices } = attempt(2 * SLICE, 10, true);
+it('work at the shared 25 ms deadline is left pending without publishing coverage', async () => {
+  const { result, job, publications, slices } = await attempt(2 * SLICE, 10, true);
   expect(result).toBe('pending');
   expect(job).toMatchObject({ cursor: 0, coverage: '[]' });
   expect(publications).toBe(0);

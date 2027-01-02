@@ -1,19 +1,18 @@
-// MAIN-RULING warm-active-only (2026-11-22T04:30:19Z) and design WARM-W1 r3.5 (e) E1 / W-P2, on the real warm pool.
-// A warm engine is kept only for a bot with an owner turn in the last 15 minutes, at most one per active bot,
-// at most 3 per engine kind across bots; 15 minutes without an owner turn retires it; on budget pressure the
-// least recently active bot's engine goes first. Memory figures and the clock are injected.
+// One rule for every engine (Sean, 2027-01-01; r2190, r2191), on the real warm pool: the engine that answered a chat waits for that
+// chat's next message until 15 minutes after its last answer ended. No limit per bot or per kind; memory pressure takes the longest
+// unused chat's engine first. Memory figures and the clock are injected.
 import { describe, expect, it } from "vitest";
 import { createWarmPool, type WarmEngine } from "./warm-pool.ts";
 
 const MB = 1024 * 1024;
 const WINDOW = 15 * 60_000;
 
-function rig(opts: { budgetMB?: number; sizeMB?: number } = {}) {
+function rig(opts: { budgetMB?: number; sizeMB?: number; free?: { mb: number } } = {}) {
   const clock = { t: 10_000_000 };
   const closed: string[] = [];
-  const env: NodeJS.ProcessEnv = { MURAGE_WARM_POOL_MIN_FREE_MB: "0", MURAGE_WARM_POOL_BUDGET_MB: String(opts.budgetMB ?? 64_000) };
+  const env: NodeJS.ProcessEnv = { MURAGE_WARM_POOL_MIN_FREE_MB: opts.free ? "1000" : "0", MURAGE_WARM_POOL_BUDGET_MB: String(opts.budgetMB ?? 64_000) };
   const pool = createWarmPool({
-    now: () => clock.t, totalmem: () => 64 * 1024 * MB, freemem: () => 64_000 * MB, env, timer: false, sampleFree: async () => {},
+    now: () => clock.t, totalmem: () => 64 * 1024 * MB, freemem: () => (opts.free?.mb ?? 64_000) * MB, env, timer: false, sampleFree: async () => {},
     log: () => {},
     measure: async (pids) => new Map(pids.map((p) => [p, (opts.sizeMB ?? 100) * MB])),
   });
@@ -33,10 +32,16 @@ function rig(opts: { budgetMB?: number; sizeMB?: number } = {}) {
     await pool.markIdle(key, { engine, threadId: thread, bot, pid: () => pid, close: (reason) => closed.push(`${thread}:${reason}`) });
   };
   const kept = () => [...keys].filter(([t]) => !closed.some((c) => c.startsWith(`${t}:`))).map(([t]) => t).sort();
-  return { pool, clock, closed, ownerTurn, settleWithoutTurn, kept };
+  /** An engine of this chat goes idle, nothing noted before it. */
+  const idle = (thread: string, info: { key?: object; background?: boolean; hold?: boolean } = {}) => {
+    const { key = {}, ...rest } = info;
+    keys.set(thread, key);
+    return pool.markIdle(key, { engine: "claude", threadId: thread, pid: () => 1, close: (reason) => closed.push(`${thread}:${reason}`), ...rest });
+  };
+  return { pool, clock, closed, keys, ownerTurn, settleWithoutTurn, idle, kept };
 }
 
-describe("MAIN-RULING warm-active-only: warm engines only for active bots", () => {
+describe("an engine waits for its own chat", () => {
   it("W-ACT1: 5 bots, 1 active -> exactly 1 kept engine, the active bot's", async () => {
     const r = rig();
     await r.ownerTurn("bot-a", "t1", "claude");
@@ -49,13 +54,12 @@ describe("MAIN-RULING warm-active-only: warm engines only for active bots", () =
     expect(r.kept()).toEqual(["t1"]); // W-ACT1:which
   });
 
-  it("W-ACT1b: an active bot keeps at most ONE engine, whatever its engine kinds and threads", async () => {
+  it("W-ACT1b: chats of one bot, of any engine kind, keep their engines side by side; each ends with its own chat", async () => {
     const r = rig();
-    await r.ownerTurn("bot-a", "t1", "claude");
-    await r.ownerTurn("bot-a", "t2", "codex");
-    await r.ownerTurn("bot-a", "t3", "acp");
-    await r.pool.tick();
-    expect(r.kept()).toEqual(["t3"]); // W-ACT1b:one-per-bot
+    for (const [i, engine] of (["claude", "claude", "claude", "claude", "codex", "acp", "muse"] as const).entries()) { await r.ownerTurn("bot-a", `t${i + 1}`, engine); r.clock.t += 60_000; }
+    expect(r.closed).toEqual([]); // W-ACT1b:all-kept
+    r.clock.t += WINDOW - 7 * 60_000; await r.pool.tick(); // 15 min after t1's answer, 9 after t7's
+    expect(r.closed).toEqual(["t1:activity window"]); // W-ACT1b:own-chat
   });
 
   it("W-ACT2: the active bot idle 15 min -> its engine retired, although another bot is still active", async () => {
@@ -71,32 +75,36 @@ describe("MAIN-RULING warm-active-only: warm engines only for active bots", () =
     expect(r.pool.idleCount()).toBe(0); // W-ACT2:zero
   });
 
-  it("W-ACT3: budget pressure retires the least recently ACTIVE bot first, not the least recently idle engine", async () => {
-    const r = rig({ budgetMB: 1500, sizeMB: 600 });
-    // owner activity order: bot-a (oldest), bot-b, bot-c; idle order: t3 (bot-c) first
-    r.pool.noteUserActivity("bot-a", "t1"); r.clock.t += 1_000;
-    r.pool.noteUserActivity("bot-b", "t2"); r.clock.t += 1_000;
-    r.pool.noteUserActivity("bot-c", "t3"); r.clock.t += 1_000;
-    await r.settleWithoutTurn("bot-c", "t3", "acp");
-    await r.settleWithoutTurn("bot-b", "t2", "codex");
-    await r.settleWithoutTurn("bot-a", "t1", "claude"); // third 600 MB engine: over 1500 MB
-    expect(r.closed).toEqual(["t1:pool budget"]); // W-ACT3:lru-bot
+  it("W-ACT3: low memory closes the engine of the longest unused chat first, and only as many as the floor needs", async () => {
+    const free = { mb: 64_000 };
+    const r = rig({ free });
+    await r.ownerTurn("bot-a", "t1"); r.clock.t += 1_000;
+    await r.ownerTurn("bot-b", "t2"); r.clock.t += 1_000;
+    await r.ownerTurn("bot-c", "t3"); r.clock.t += 1_000;
+    const t1 = r.keys.get("t1")!; // t1's engine goes idle again last, after a routine: its chat is still the longest unused
+    r.pool.release(t1); await r.idle("t1", { key: t1, background: true });
+    free.mb = 950; // an engine is 100 MB, the floor 1000
+    await r.pool.tick();
+    expect(r.closed).toEqual(["t1:low memory"]); // W-ACT3:longest-unused
+    await r.pool.tick(); // that engine's memory is on its way back
+    expect(r.closed).toEqual(["t1:low memory"]); // W-ACT3:no-more-than-needed
   });
 
-  it("W-P2: two bots alternating owner turns keep both engines (spare limit 3 per kind, E1)", async () => {
+  it("W-ACT3c: far under the floor, one check closes as many engines as it takes", async () => {
+    const free = { mb: 64_000 };
+    const r = rig({ free });
+    for (const t of ["t1", "t2", "t3", "t4"]) { await r.ownerTurn("bot-a", t); r.clock.t += 1_000; }
+    free.mb = 750;
+    await r.pool.tick();
+    expect(r.closed).toEqual(["t1:low memory", "t2:low memory", "t3:low memory"]); // W-ACT3c:several
+  });
+
+  it("W-P2: two bots alternating owner turns keep both engines", async () => {
     const r = rig();
     for (let i = 0; i < 4; i++) { await r.ownerTurn("bot-a", "t1"); await r.ownerTurn("bot-b", "t2"); }
     expect(r.closed).toEqual([]); // W-P2:both-kept
   });
 
-  it("W-P2b: four active bots on one engine kind keep 3; the least recently active bot's engine goes", async () => {
-    const r = rig();
-    await r.ownerTurn("bot-a", "t1"); r.clock.t += 1_000;
-    await r.ownerTurn("bot-b", "t2"); r.clock.t += 1_000;
-    await r.ownerTurn("bot-c", "t3"); r.clock.t += 1_000;
-    await r.ownerTurn("bot-d", "t4");
-    expect(r.closed).toEqual(["t1:spare limit"]); // W-P2b:cap3
-  });
 
   // The drivers never name the bot in markIdle: the pool resolves it from the thread's last owner turn
   // (noteUserActivity(botId, threadId), claude.ts/codex.ts/acp/core.ts) or the owner's intent (warmIntent(threadId, botId), index.ts).
@@ -113,13 +121,13 @@ describe("MAIN-RULING warm-active-only: warm engines only for active bots", () =
     expect(r.closed).toEqual(["t3:activity window"]); // W-ACT4:per-thread-bot
   });
 
-  // MAIN 2026-11-23 (binding, warm1022-presence-r6): "speculative parks must never evict owner engines via the same-bot path or memory-pressure checks" (answers QUESTION warm1022-presence-samebot with option A): the bot's one slot stays with the engine that settled its owner turn; the unclaimed prewarm gives way.
-  it("W-ACT5: the owner's intent warm on a NEW thread of an active bot never takes that bot's one slot from its owner engine", async () => {
+  it("W-ACT5: the owner's intent warm on another chat leaves the engine that answered, and ends only an earlier prewarm", async () => {
     const r = rig();
     r.pool.noteUserActivity("bot-a", "t1"); await driverIdle(r, "t1");
     r.pool.warmIntent("t2", "bot-a"); await driverIdle(r, "t2", "claude", true);
-    expect(r.closed).toEqual(["t2:spare limit"]); // W-ACT5:intent-bot
-    expect(r.pool.idleCount()).toBe(1);
+    expect(r.closed).toEqual([]); // W-ACT5:answered-kept
+    r.pool.warmIntent("t3", "bot-a"); await driverIdle(r, "t3", "claude", true);
+    expect(r.closed).toEqual(["t2:intent-moved"]); // W-ACT5:one-prewarm
   });
 
   it("an intent hold on an asleep bot keeps only that thread's engine, for the 120 s prewarm hold; then it is retired", async () => {
@@ -137,24 +145,21 @@ describe("MAIN-RULING warm-active-only: warm engines only for active bots", () =
     const r = rig();
     r.pool.noteUserActivity("bot-a", "t1");
     r.pool.noteUserActivity(undefined, "t1");
-    r.clock.t += WINDOW + 1_000; // bot-a asleep; "" (the botless turn) also asleep
-    await driverIdle(r, "t1");
-    expect(r.closed).toEqual(["t1:activity window"]);
-    r.pool.noteUserActivity("bot-a", "t5"); r.pool.noteUserActivity(undefined, "t5");
-    await driverIdle(r, "t5");
-    await driverIdle(r, "t6"); // an unknown thread falls in the "" bucket, which the botless turn woke
-    expect(r.closed).toEqual(["t1:activity window"]); // t5 counts as bot-a's, t6 as ""'s: not merged
+    r.pool.noteUserActivity(undefined, "t6");
+    expect([r.pool.activityFor("t1").bot, r.pool.activityFor("t6").bot]).toEqual(["bot-a", ""]);
   });
 
-  // FABLE 38cebb4cde M4: a channel (non-owner) turn on a thread that earlier had an owner turn never takes that bot's one slot.
-  it("W-NO1: a non-owner turn's engine never evicts the owner's engine of the same bot", async () => {
+  it("W-NO1: a non-owner turn's engine closes at once, also in a chat the owner just used; the owner's other chat keeps its engine", async () => {
     const r = rig();
-    const owner = { botId: "bot-a", audience: "owner" as const };
-    r.pool.noteTurn(owner, "t2"); await driverIdle(r, "t2"); // t2 had an owner turn of bot-a once
-    r.pool.noteTurn(owner, "t1"); await driverIdle(r, "t1"); // the owner's current thread: bot-a's one engine
-    r.pool.noteTurn({ botId: "bot-a", audience: "non-owner" }, "t2"); await driverIdle(r, "t2"); // a channel turn on t2 settles
-    expect(r.closed).toEqual(["t2:spare limit", "t2:activity window"]); // W-NO1:owner-kept
-    expect(r.pool.idleCount()).toBe(1);
+    const owner = { botId: "bot-a", audience: "owner" as const }, guest = { botId: "bot-a", audience: "non-owner" as const };
+    r.pool.noteTurn(owner, "t1"); await r.idle("t1");
+    r.pool.noteTurn(owner, "t2"); const own = {}; await r.idle("t2", { key: own }); r.pool.release(own);
+    r.pool.noteTurn(guest, "t2"); await r.idle("t2");
+    expect(r.closed).toEqual(["t2:activity window"]); // W-NO1:guest-closed
+    r.pool.noteTurn(guest, "t4"); // a guest's reply longer than the window
+    r.clock.t += WINDOW + 60_000; await r.pool.tick();
+    await r.idle("t4");
+    expect(r.closed.at(-1)).toBe("t4:activity window"); // W-NO1:guest-long-reply
   });
 
   it("W-NO2: the pool's own guard: a non-owner turn wakes no bot and maps no thread", async () => {
@@ -173,5 +178,37 @@ describe("MAIN-RULING warm-active-only: warm engines only for active bots", () =
     r.clock.t += 10 * 60_000;
     r.pool.warmIntent("t9", "bot-z"); await driverIdle(r, "t9", "claude", true); // second 600 MB engine: over 1000 MB
     expect(r.closed).toEqual(["t9:pool budget"]); // W-ACT3b:intent-recent
+  });
+
+  it("W-USE1: a reply of 16 minutes keeps its engine, and the 15 minutes count from its end", async () => {
+    const r = rig();
+    r.pool.noteTurn({ botId: "bot-a", audience: "owner" }, "t1");
+    for (let i = 0; i < 16; i++) { r.clock.t += 60_000; await r.pool.tick(); } // other chats' checks run meanwhile
+    await r.idle("t1");
+    r.clock.t += WINDOW - 1; await r.pool.tick();
+    expect(r.closed).toEqual([]); // W-USE1:kept
+    expect(r.pool.activityFor("t1")).toEqual({ bot: "bot-a", active: true, nonOwner: false }); // W-USE1:Fuigo may take it
+    r.clock.t += 1; await r.pool.tick();
+    expect(r.closed).toEqual(["t1:activity window"]); // W-USE1:really-closes
+  });
+
+  it("W-USE2: a routine that ends in a chat in use leaves its engine for the next message, buys no time, and keeps nothing in a chat not in use", async () => {
+    const r = rig();
+    await r.ownerTurn("bot-a", "t1");
+    r.pool.release(r.keys.get("t1")!);
+    r.clock.t += 10 * 60_000;
+    await r.idle("t1", { background: true }); // the routine had to start its own engine
+    await r.idle("t2", { background: true }); // the same bot, a chat he did not use
+    expect(r.closed).toEqual(["t2:background turn"]); // W-USE2:kept
+    r.clock.t += 5 * 60_000; await r.pool.tick();
+    expect(r.closed).toEqual(["t2:background turn", "t1:activity window"]); // W-USE2:no-extra-time
+  });
+
+  it("W-USE3: a machine that slept past an engine's time: the first message after it does not get that engine", async () => {
+    const r = rig();
+    await r.ownerTurn("bot-a", "t1");
+    r.clock.t += WINDOW + 1;
+    r.pool.noteTurn({ botId: "bot-a", audience: "owner" }, "t1"); // no pool check ran in between
+    expect(r.closed).toEqual(["t1:activity window"]); // W-USE3:closed-first
   });
 });

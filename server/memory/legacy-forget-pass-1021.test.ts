@@ -11,7 +11,8 @@
 // reader verdict (deny-read.ts memoryLookup, readable.ts writetimeRecordRefusal). Runs unchanged on f6ae52c670 and on the cause10-v2 tip.
 import { copyFileSync, existsSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { Worker } from "node:worker_threads";
 import { DATA_DIR } from "../config.ts";
 import { closeDatabase, database, memoryHoldCode } from "../database.ts";
 import { MEMORY_OPEN_HOLD } from "./open-set-aside.ts";
@@ -299,18 +300,6 @@ it("L3 the pass is killed at every step (the files as a kill leaves them): every
   expect(progress).toEqual([3, 3, 3, 2, 2, 2, 2, 1, 1, 1, 1, 0]);
 }, 240_000);
 
-/** Holds this thread until a descriptor of this process is open on the file `ino` (the server connection is closed: only a checkpointer
- * thread can hold one), or `ms` pass. */
-function untilOpenedBy(ino: number, ms: number): boolean {
-  const end = Date.now() + ms;
-  while (Date.now() < end) {
-    for (const fd of readdirSync("/proc/self/fd")) {
-      try { if (statSync(`/proc/self/fd/${fd}`).ino === ino) return true; } catch { /* closed meanwhile */ }
-    }
-  }
-  return false;
-}
-
 it("L3S a checkpointer still starting when the profile closes never opens the kill image: the restart has the commit that is only in the image's log", async () => {
   const db = database();
   // a snapshot from before keeps the commit below out of the database file (no checkpoint copies past it): it is in the log only
@@ -329,11 +318,16 @@ it("L3S a checkpointer still starting when the profile closes never opens the ki
   expect(inFile).toBe(0);
   // a fresh open (as each L3 restart is): its checkpointer thread is starting when the image goes in
   openAgain();
-  let opened: boolean | null = null;
-  // held between the two copies until a thread opens the image's database file (bounded): the widest form of the window
-  await putImage(dir, () => { opened = untilOpenedBy(statSync(join(DATA_DIR, "messages.db")).ino, 2000); });
+  const messages = vi.spyOn(Worker.prototype, "postMessage");
+  try {
+    await putImage(dir, () => {
+      const closing = messages.mock.calls.flatMap(([message], i) => message?.op === "close" ? [messages.mock.contexts[i] as Worker] : []);
+      expect(closing.length, "the running checkpointer received a close").toBeGreaterThan(0);
+      expect(closing.every(worker => worker.threadId === -1), "the checkpointer has exited before the image's WAL goes in").toBe(true);
+    });
+  } finally { messages.mockRestore(); }
   database();
-  expect(count("SELECT count(*) AS n FROM sqlite_master WHERE name='l3s'"), `a checkpointer opened the image between its copies: ${opened}`).toBe(1);
+  expect(count("SELECT count(*) AS n FROM sqlite_master WHERE name='l3s'")).toBe(1);
 }, 60_000);
 
 it("L4 a queue the size of the owner's (2,376 queued jobs, every one a Forget of an older build that owes 7 revisions): one read of the queue by its index, a bounded number of commits, and the next open reads the queue and writes nothing", async () => {

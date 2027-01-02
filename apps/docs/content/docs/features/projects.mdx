@@ -16,7 +16,7 @@ Press **+** at the top of the sidebar and choose New Project. Then:
 - **Sources**: in the desktop app, you can pick a folder. The project saves its work there. Bots can change files in it without asking you when their engine supports it.
 - **Starts with**: the bot that answers in the project. You can add more bots later.
 
-Press Create project. Your new project includes a board.
+Press **Create project**. Start in Main to talk with the lead, or choose **New thread** for a separate piece of work.
 
 ## Teams and projects
 
@@ -32,7 +32,11 @@ Press **New thread** for a separate chat in the same project. The **Threads** ta
 
 Ask different bots by name in different threads, and they can work at the same time. The lead answers every thread where you name nobody, and a bot does one thing at a time. So if you write in three threads without naming a bot, the second and third wait for the lead.
 
-Hand-offs between bots in a project run up to three at once. Change that under **Project settings → Advanced → Threads at once**, from 1 to 5. Across Murage, up to four hand-offs run at once. The rest wait as Queued.
+Hand-offs between bots in a project run up to three at once. Change that under **Project settings → Advanced → Threads at once**, from 1 to 5. Across Murage, up to four hand-offs run at once. The rest wait as Queued. If a hand-off can’t start because the conversation or team changed, Murage tells you in the thread where the bot asked.
+
+## When helpers finish
+
+When the lead hands work out from Main into project threads, it brings the results together in Main once those helpers finish. It says who did what and explains if a helper could not finish.
 
 ## Search this project
 
@@ -56,6 +60,8 @@ Both are in the **Context** tab of the side panel.
 
 The lead is the bot that answers in Main. Open **Project settings → Members** to add a bot, remove one or choose Make lead. Members of a project can ask each other for project work.
 
+In a conversation project without an active goal, the team can take 12 steps or spend 60 minutes working between your messages. A step is a bot returning to a result. Time adds up across bots. When the team pauses, send another message to continue. You can still stop the team sooner. Your spending and project limits still apply.
+
 ## Project settings
 
 On your computer, choose **Keep limit** to leave the allowance in place. **Change limit** opens that limit in **Project settings → Usage**. You can raise it there. If the limit changes or a new period starts while Settings is open, review the updated usage and limits before trying again. While the update question is still open, **Remove limit** also removes the token limit shown for that allowance. Removing a period limit lifts the pause it caused. A project you paused stays paused until you press **Resume**.
@@ -71,7 +77,7 @@ Press the settings button at the top of the project. **Usage** shows the tokens 
 
 ## Goals and Boards from 1.0.25
 
-Threads replaced Boards and goals in 1.0.26. A goal from 1.0.25 does not run, and Resume does not carry it on. If the update paused your project, open its settings, choose Advanced and press Resume. Work that was still queued when the update paused the project can start then, so check the project's threads before you ask for it again. For anything else, ask in a thread.
+New project work runs in threads. If an older project still has its board enabled, open **Project settings → Advanced → Board** on your computer to see its cards. For work you want a bot to do, ask in a thread. A goal from 1.0.25 does not run, and Resume does not carry it on. If the update paused your project, open its settings, choose Advanced and press Resume. Work that was still queued when the update paused the project can start then, so check the project's threads before you ask for it again.
 
 ## Archive or end a project
 

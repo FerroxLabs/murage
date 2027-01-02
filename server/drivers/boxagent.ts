@@ -142,7 +142,7 @@ export const BoxAgentDriver: ProviderDriver<BoxAgentConfig> = {
       const { threadId } = turn;
       const computer = turn.integrations?.computer;
       const boxId = computer && (!computer.kind || computer.kind === "box") ? computer.boxId : undefined;
-      if (!token) throw new Error("Cloud VM is not connected yet. Add your Box key in App Settings → Computer & browser.");
+      if (!token) throw new Error("Cloud VM is not connected yet. Add your Box key in Settings → Computer.");
       if (!boxId) {
         throw new Error("this bot has no computer yet: open the Computer panel and provision one");
       }
@@ -410,7 +410,7 @@ export const BoxAgentDriver: ProviderDriver<BoxAgentConfig> = {
 
     const snapshot = async (): Promise<ProviderSnapshot> => {
       if (!token) {
-        return { state: "unavailable", reason: "No Box key yet. Add one in App Settings → Computer & browser." };
+        return { state: "unavailable", reason: "No Box key yet. Add one in Settings → Computer." };
       }
       try {
         await api("/me");

@@ -22,6 +22,11 @@ function fixture() {
   const ctx: DestinationContext = { env, cwd, cli, signal: new AbortController().signal, model: "p/m", memoryOff: true };
   return { root, cli, cwd, env, write, read, ctx };
 }
+/** Windows never renames onto an existing folder link, so there the old link goes first. */
+function swapFolderLink(target: string, link: string) {
+  if (process.platform === "win32") { unlinkSync(link); symlinkSync(target, link, "dir"); return; }
+  symlinkSync(target, `${link}.next`, "dir"); renameSync(`${link}.next`, link);
+}
 it("realpath cache: content and mtime edits move the key", () => {
   const f = fixture(), path = join(f.cwd, "opencode.json"); f.write(path);
   const before = f.read().key;
@@ -41,7 +46,7 @@ it("realpath cache: parent symlink swap with identical file tuple moves the key"
   linkSync(join(a, "opencode.json"), join(b, "opencode.json"));
   symlinkSync(a, parent, "dir"); f.env.OPENCODE_CONFIG = join(parent, "opencode.json");
   const before = f.read().key;
-  symlinkSync(b, `${parent}.next`, "dir"); renameSync(`${parent}.next`, parent);
+  swapFolderLink(b, parent);
   expect(f.read().key).not.toBe(before);
 });
 it("realpath cache: stable reads make zero realpath calls and keep the key", () => {
@@ -65,7 +70,7 @@ it("realpath cache: tracks intermediate symlink targets before parent traversal"
   f.env.OPENCODE_CONFIG = join(f.root, "config");
   const before = f.read().key;
   vi.mocked(realpathSync).mockClear(); expect(f.read().key).toBe(before); expect(realpathSync).not.toHaveBeenCalled();
-  symlinkSync(b, `${hop}.next`, "dir"); renameSync(`${hop}.next`, hop);
+  swapFolderLink(b, hop);
   expect(f.read().key).not.toBe(before);
 });
 it("BUILD-FIX 2: a recent write gives probe, probe, probe, cache", async () => {

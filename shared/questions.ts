@@ -11,6 +11,8 @@
 
 import { inertMentions } from "./mention-boundary.ts";
 
+export const QUESTION_NOT_USED = "Your answer was not used. Check the question and answer on its card.";
+
 export interface QuestionOption {
   label: string;
   description?: string;
@@ -106,6 +108,15 @@ export function isQuestionCard(card: QuestionCardShape | undefined | null): bool
   return !card.tool && !card.routineRequest && !card.skillRequest && !card.libraryAdd && !card.intake;
 }
 
+/** Whether typed words cannot say what they answer: an engine's question is
+ * open and so is another card of any kind. The message box and the server both
+ * ask this, and then the owner answers on the card. */
+export function severalOpen(cards: readonly (object | null | undefined)[]): boolean {
+  const open = (cards as readonly (QuestionCardShape & { kind?: unknown; intake?: unknown; answered?: unknown; dismissed?: unknown; expired?: unknown } | undefined)[])
+    .filter((card) => card?.requestId && !card.intake && !card.answered && !card.dismissed && !card.expired);
+  return open.length > 1 && open.some((card) => !card!.kind && isQuestionCard(card));
+}
+
 /** One question built from the older single-question shape (summary plus
  * one-tap choices). Used for engines that do not send `questions` yet and
  * for cards persisted before 0.1.52. */
@@ -155,7 +166,7 @@ export function answerWords(answer: QuestionAnswer | undefined): string {
 }
 
 export function maskQuestionAnswer(answer: QuestionAnswer, mask: (text: string) => string): QuestionAnswer {
-  const fields = { ...answer, selected: answer.selected.map(mask), ...(answer.other === undefined ? {} : { other: mask(answer.other) }) };
+  const fields = { ...answer, selected: answer.selected.map(label => mask(label)), ...(answer.other === undefined ? {} : { other: mask(answer.other) }) };
   // Only a phrase spanning fields can still match. A mention in a different choice must keep its exact label.
   const words = answerWords(fields);
   if (!fields.selected.length || mask(words) === words) return fields;

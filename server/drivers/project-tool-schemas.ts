@@ -10,13 +10,6 @@ import { murageToolOnThisServer } from "../murage-tool-surface.ts";
 /** Lane M's project tools (SPEC-P 11.3), listed on project turns only. */
 export const PROJECT_TOOLS = [
   {
-    name: "project_assign",
-    description: "Lead only: assign one to twelve cards to project members. Each card has a key (unique in this plan), an assignee (a member's bot id or exact name), a title and a description.",
-    inputSchema: {type: "object", additionalProperties: false, required: ["cards"], properties: {
-      cards: {type: "array", minItems: 1, maxItems: 12, items: {type: "object", additionalProperties: false, required: ["key", "assignee", "title"], properties: {key: {type: "string", maxLength: 40}, assignee: {type: "string", maxLength: 200, description: "A member's bot id or exact name."}, title: {type: "string", maxLength: 120}, description: {type: "string", maxLength: 2000}, writes: {type: "boolean"}, workRoot: {type: "integer", minimum: 0}, needs: {type: "array", maxItems: 8, items: {type: "string", maxLength: 100}}, touches: {type: "array", maxItems: 10, items: {type: "string", maxLength: 512}}, dependsOn: {type: "array", maxItems: 10, items: {type: "string", maxLength: 200}}}}},
-    } },
-  },
-  {
     name: "project_accept",
     description: "Lead only: accept a reviewed card after its current review passes.",
     inputSchema: {type: "object", additionalProperties: false, required: ["card_id"], properties: {
@@ -25,22 +18,10 @@ export const PROJECT_TOOLS = [
   },
   {
     name: "project_card_manage",
-    description: "Lead only: cancel, reassign, retry or send back a card.",
+    description: "Lead only: cancel a card on an older project board.",
     inputSchema: {type: "object", additionalProperties: false, required: ["card_id", "action"], properties: {
       card_id: {type: "string", maxLength: 200},
-      action: {type: "string", enum: ["cancel", "reassign", "retry", "send_back"]},
-      assignee_bot_id: {type: "string", maxLength: 200, description: "For reassign: a member's bot id or exact name."},
-      note: {type: "string", maxLength: 500},
-      writes: {type: "boolean"},
-      work_root: {type: "integer", minimum: 0},
-    } },
-  },
-  {
-    name: "project_review_assign",
-    description: "Lead only: ask another project member to review a card.",
-    inputSchema: {type: "object", additionalProperties: false, required: ["card_id", "reviewer_bot_id"], properties: {
-      card_id: {type: "string", maxLength: 200},
-      reviewer_bot_id: {type: "string", maxLength: 200, description: "A member's bot id or exact name, not the card's assignee."},
+      action: {type: "string", enum: ["cancel"]},
     } },
   },
   {

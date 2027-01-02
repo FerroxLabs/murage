@@ -5,7 +5,7 @@
 // the Advanced switch "Ask before every change" (work_profile 'ask') really asks. Owners: rule + route = q1026-proj-core; Sources list = q1026-proj-sources.
 // Every row enters through a booted server: a new project over HTTP, an owner message in Main, the real Claude permission ask (__fixture_permission_tool__)
 // and the decision the server recorded for it. One table, one behavioural expectation, so base fails there and not at setup.
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -44,6 +44,26 @@ const setup = async (method: string, path: string, body?: unknown) => {
   return answer.body;
 };
 const input = (name: string) => join(fixture.info.dataDir, "p03-input", name);
+async function proveDesktop() {
+  const { secret } = await (await fetch(`${fixture.info.url}/api/desktop-secret`)).json() as { secret: string };
+  headers = { "x-murage-surface": "desktop", "x-murage-surface-secret": secret };
+}
+
+/** Another folder at the same path while Murage runs. Windows refuses that as long as an idle engine still works in the folder, and
+ * the project keeps the folder it has; once that engine has ended (Murage itself does not hold the folder) the swap goes through. */
+async function replaceProjectFolder(folder: string, moved: string) {
+  if (process.platform === "win32") {
+    const before = lstatSync(folder, { bigint: true }).ino;
+    expect(() => renameSync(folder, moved)).toThrow(/EBUSY|EPERM|EACCES/);
+    expect(lstatSync(folder, { bigint: true }).ino).toBe(before);
+    const engine = JSON.parse(readFileSync(fixture.fixtureDumpPath, "utf8")) as { pid: number; cwd: string };
+    expect(realpathSync.native(engine.cwd)).toBe(realpathSync.native(folder));
+    process.kill(engine.pid);
+    await expect.poll(() => { try { renameSync(folder, moved); return "moved"; } catch (error) { return (error as NodeJS.ErrnoException).code; } }, { timeout: 15_000 }).toBe("moved");
+  } else renameSync(folder, moved);
+  mkdirSync(folder);
+}
+
 beforeAll(async () => {
   fixture = await launchVerificationServer(process.env, undefined, { instrumentationSource: `
     const path = await import('node:path');
@@ -73,12 +93,12 @@ beforeAll(async () => {
     const codexLegacy = path.join(process.env.MURAGE_DATA_DIR, 'p03-codex-legacy.mjs');
     fs.copyFileSync(codexCli, codexLegacy);
     cfg.instances.codexlegacy = { ...cfg.instances.codexp, config: { cli: codexLegacy }, environment: { FAKE_CODEX_VERSION: "codex-cli 0.147.0" } };
+    process.env.FAKE_CLAUDE_MCP_CATALOG_ONLY = '1';
     cfg.instances.claudedefault = { ...cfg.instances.verification, config: { ...(cfg.instances.verification.config ?? {}), permissionMode: 'default' } };
     cfg.instances.claudedesk = { ...cfg.instances.claudedefault, environment: { ...cfg.instances.claudedefault.environment, FAKE_CLAUDE_PERM_ANY_LINE: '1' } };
     fs.writeFileSync(file, JSON.stringify(cfg));
   ` });
-  const proof = await (await fetch(`${fixture.info.url}/api/desktop-secret`)).json() as { secret: string };
-  headers = { "x-murage-surface": "desktop", "x-murage-surface-secret": proof.secret };
+  await proveDesktop();
   mkdirSync(join(fixture.info.dataDir, "p03-input"), { recursive: true });
   // the project folder and a sibling outside it; canonical, outside the data folder and not home
   const base = realpathSync.native(mkdtempSync(join(tmpdir(), "p03-")));
@@ -232,8 +252,7 @@ it("W-PROJTRUST-DESK: the project grant decides an old card run in the selected 
     db.exec("COMMIT");
   } finally { db.close(); }
   await fixture.restart();
-  const proof = await (await fetch(`${fixture.info.url}/api/desktop-secret`)).json() as { secret: string };
-  headers = { "x-murage-surface": "desktop", "x-murage-surface-secret": proof.secret };
+  await proveDesktop();
   const request = () => {
     const reader = new DatabaseSync(join(fixture.info.dataDir, "messages.db"), { readOnly: true });
     try { return reader.prepare("SELECT target_thread_id, state, refusal, outcome_note FROM room_requests WHERE id=?").get(requestId) as { target_thread_id: string | null; state: string; refusal: string | null; outcome_note: string | null }; }
@@ -265,7 +284,7 @@ it.each(["forgotten", "replaced"] as const)("W-PROJTRUST-ALIAS: a %s folder chos
   const edit = (threadId: string, n: number) => decide(group.id, threadId, "Write", { file_path: join(physical, `draft-${n}.md`), content: "Draft" }, n);
   expect(await edit(group.threadId, 73)).toBe("auto-approved (own-workspace)");
   if (state === "forgotten") await setup("DELETE", `/api/folder-trust?folder=${encodeURIComponent(link)}`);
-  else { renameSync(physical, physical + "-old"); mkdirSync(physical); }
+  else await replaceProjectFolder(physical, physical + "-old");
   const { task } = await setup("POST", `/api/groups/${group.id}/tasks`, { title: "Later" });
   expect(await edit(task.threadId, 74)).toBe("card-shown");
 }, 60_000);
@@ -323,7 +342,7 @@ it("W-P03 D2: file work in the project folder never asks an Ask bot once a sourc
   const keptSource = join(folder, "..", "kept-source"); mkdirSync(keptSource);
   await setup("PUT", `/api/groups/${kept.group.id}/project/work-roots`, { expectedRevision: (await setup("GET", `/api/groups/${kept.group.id}/project`)).settings.revision, roots: [{ path: keptSource, label: "Source" }] });
   seen["pinned folder: write in folder"] = await decide(kept.group.id, kept.group.threadId, "Write", { file_path: join(keptFolder, "c.md"), content: "c" }, 13);
-  renameSync(keptFolder, join(folder, "..", "kept-moved")); mkdirSync(keptFolder);
+  await replaceProjectFolder(keptFolder, join(folder, "..", "kept-moved"));
   seen["folder replaced at the same path: write in folder"] = await decide(kept.group.id, kept.group.threadId, "Write", { file_path: join(keptFolder, "d.md"), content: "d" }, 14);
   // "Ask before every change" wins over the bot's level (design r4 5.4 and its section 9 row): the same member at Full access, then at No limits
   // (last, because the level stays), still gets a card for a change in the folder of the project that asks

@@ -1,8 +1,8 @@
 import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { expect, it, vi } from "vitest";
-import { launchVerificationServer } from "../scripts/control-murage.ts";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { launchVerificationServer, verificationReadyTimeoutMs, type VerificationServer } from "../scripts/control-murage.ts";
 import { ProviderConnectionsService } from "./provider-connections.ts";
 import { transformSync } from "esbuild";
 import ts from "typescript";
@@ -108,42 +108,48 @@ it("U29 + CANCEL-TREE-104 R1: the room's one pre-submit check refuses a turn sto
   expect(live.accepted).toHaveBeenCalledTimes(1);
 });
 
-it("owner key rotation during real Grok ACP setup prevents the old route from submitting", async () => {
-  const fakeSource = readFileSync(new URL("./testing/fake-grok-provider-cli.ts", import.meta.url), "utf8");
-  const needle = "selected = m.params.modelId; out(m.id, {}); continue;";
-  expect(fakeSource.split(needle)).toHaveLength(2);
-  const gated = fakeSource.replace(needle, `selected = m.params.modelId;
-    writeFileSync(process.env.FAKE_GROK_GATE_READY!, 'ready');
-    const deadline = Date.now() + 15000;
-    while (!existsSync(process.env.FAKE_GROK_GATE_RELEASE!)) {
-      if (Date.now() >= deadline) throw new Error('Fixture setup gate expired');
-      await new Promise(resolve => setTimeout(resolve, 10));
-    }
-    out(m.id, {}); continue;`);
-  const fixture = await launchVerificationServer(process.env, undefined, { instrumentationSource: `
+describe("Grok ACP route submission", () => {
+  let fixture: VerificationServer;
+
+  beforeAll(async () => {
+    const fakeSource = readFileSync(new URL("./testing/fake-grok-provider-cli.ts", import.meta.url), "utf8");
+    const needle = "selected = m.params.modelId; out(m.id, {}); continue;";
+    expect(fakeSource.split(needle)).toHaveLength(2);
+    const gated = fakeSource.replace(needle, `selected = m.params.modelId;
+      writeFileSync(process.env.FAKE_GROK_GATE_READY!, 'ready');
+      const deadline = Date.now() + 15000;
+      while (!existsSync(process.env.FAKE_GROK_GATE_RELEASE!)) {
+        if (Date.now() >= deadline) throw new Error('Fixture setup gate expired');
+        await new Promise(resolve => setTimeout(resolve, 10));
+      }
+      out(m.id, {}); continue;`);
+    fixture = await launchVerificationServer(process.env, undefined, { instrumentationSource: `
       globalThis[Symbol.for('murage.hostPower.testUnwrapped')]=true;
-    import { readFileSync, writeFileSync } from 'node:fs';
-    import { join } from 'node:path';
-    const root=process.env.MURAGE_DATA_DIR, cli=join(root,'fake-grok-gated.ts');
-    writeFileSync(cli,${JSON.stringify(gated)},{mode:0o700});
-    const file=join(root,'config.json'),cfg=JSON.parse(readFileSync(file,'utf8'));
-    cfg.engineDiscovery='explicit';
-    cfg.instances.grokVerification={driver:'grokAgent',environment:{FAKE_GROK_DUMP:join(root,'grok-dump.json'),FAKE_GROK_GATE_READY:join(root,'grok-ready'),FAKE_GROK_GATE_RELEASE:join(root,'grok-release')},config:{cli,fullAuto:false}};
-    writeFileSync(file,JSON.stringify(cfg));
-    const originalFetch=globalThis.fetch;
-    globalThis.fetch=(input,init)=>{
-      const url=String(input);
-      if(url==='https://api.openai.com/v1/models')return Promise.resolve(new Response(JSON.stringify({data:[{id:'gpt-5-fixture'}]})));
-      if(url.startsWith('https://')){writeFileSync(join(root,'unexpected-provider-network'),'blocked');throw new Error('External network disabled in Grok join fixture');}
-      return originalFetch(input,init);
+      import { readFileSync, writeFileSync } from 'node:fs';
+      import { join } from 'node:path';
+      const root=process.env.MURAGE_DATA_DIR, cli=join(root,'fake-grok-gated.ts');
+      writeFileSync(cli,${JSON.stringify(gated)},{mode:0o700});
+      const file=join(root,'config.json'),cfg=JSON.parse(readFileSync(file,'utf8'));
+      cfg.engineDiscovery='explicit';
+      cfg.instances.grokVerification={driver:'grokAgent',environment:{FAKE_GROK_DUMP:join(root,'grok-dump.json'),FAKE_GROK_GATE_READY:join(root,'grok-ready'),FAKE_GROK_GATE_RELEASE:join(root,'grok-release')},config:{cli,fullAuto:false}};
+      writeFileSync(file,JSON.stringify(cfg));
+      const originalFetch=globalThis.fetch;
+      globalThis.fetch=(input,init)=>{
+        const url=String(input);
+        if(url==='https://api.openai.com/v1/models')return Promise.resolve(new Response(JSON.stringify({data:[{id:'gpt-5-fixture'}]})));
+        if(url.startsWith('https://')){writeFileSync(join(root,'unexpected-provider-network'),'blocked');throw new Error('External network disabled in Grok join fixture');}
+        return originalFetch(input,init);
+      };
+    ` });
+  }, verificationReadyTimeoutMs({}));
+  afterAll(async () => { await fixture?.close(); });
+
+  it("owner key rotation during real Grok ACP setup prevents the old route from submitting", async () => {
+    let headers: Record<string, string> = {};
+    const api = async (method: string, path: string, body?: unknown, owner = true) => {
+      const res = await fetch(fixture.info.url + path, { method, headers: { ...(owner ? headers : {}), "content-type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) });
+      return { status: res.status, body: await res.json() as any };
     };
-  ` });
-  let headers: Record<string, string> = {};
-  const api = async (method: string, path: string, body?: unknown, owner = true) => {
-    const res = await fetch(fixture.info.url + path, { method, headers: { ...(owner ? headers : {}), "content-type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) });
-    return { status: res.status, body: await res.json() as any };
-  };
-  try {
     const proof = await api("GET", "/api/desktop-secret", undefined, false); headers = { "x-murage-surface": "desktop", "x-murage-surface-secret": proof.body.secret };
     const created = await api("POST", "/api/provider-connections/mutate", { action: "create", preset: "openai", label: "Grok gated fixture", key: "sk-proj-FAKE_GROK_OLD_KEY_ONLY" });
     expect(created.status).toBe(200); const connection = created.body.connections.find((row: any) => row.label === "Grok gated fixture");
@@ -168,5 +174,5 @@ it("owner key rotation during real Grok ACP setup prevents the old route from su
     expect(existsSync(fixture.fixtureDumpPath)).toBe(false);
     expect(existsSync(join(fixture.info.dataDir, "unexpected-provider-network"))).toBe(false);
     expect(JSON.stringify(changed.body)).not.toContain("FAKE_GROK_");
-  } finally { await fixture.close(); }
-}, 30000);
+  }, 30000);
+});

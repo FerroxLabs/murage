@@ -9,8 +9,17 @@ const id=(v:unknown)=>typeof v==="string"&&/^[\w-]+$/.test(v);
 const time=(v:unknown)=>typeof v==="number"&&Number.isFinite(v)&&v>=0;
 function marker(v:unknown,dm:boolean){return object(v)&&(v.kind==="isolated"||v.kind==="team"&&uuid(v.teamId)||dm&&(v.kind==="project"||v.kind==="room")&&id(v.groupId)||!dm&&v.kind==="room");}
 function rows(v:unknown):RecordValue[]{return Array.isArray(v)?v.filter(object):[];}
+/** Is this pair room proof that its bots were shared with another team? A project hands work out through one in every project, so when the project and
+ * all its members are in one team it proves nothing. Every other kind, a project across teams, and a bot that has since left the project, does. */
+export function pairRoomShowsSharing(room:{dmAudience?:unknown;memberIds?:unknown},bots:readonly {id?:unknown;section?:unknown}[],groups:readonly {id?:unknown;dm?:unknown;section?:unknown;memberIds?:unknown}[]):boolean{
+ const audience=room.dmAudience;if(audience===undefined)return false;
+ if(!object(audience)||audience.kind!=="project")return true;
+ const project=groups.find(g=>g.id===audience.groupId&&g.dm!==true),team=(v:unknown)=>typeof v==="string"?v.trim():"";
+ const roster=project?.memberIds;
+ return !project||!Array.isArray(roster)||!Array.isArray(room.memberIds)||!room.memberIds.every(id=>roster.includes(id))||!roster.every(id=>{const bot=bots.find(b=>b.id===id);return bot!==undefined&&team(bot.section)===team(project.section);});
+}
 export function inferSharingPartitions(bots:RecordValue[],groups:RecordValue[],now:number):string[]{
- const notes:string[]=[];for(const bot of bots)if(bot.partitionedAt===undefined&&(rows(bot.tasks).some(t=>t.sharedWork!==undefined)||groups.some(g=>object(g.partitionedFor)&&Object.hasOwn(g.partitionedFor,String(bot.id))||g.dmAudience!==undefined&&Array.isArray(g.memberIds)&&g.memberIds.includes(bot.id)))){bot.partitionedAt=now;notes.push(`Inferred partitioning for ${String(bot.id)} from preserved work markers.`);}return notes;
+ const notes:string[]=[];for(const bot of bots)if(bot.partitionedAt===undefined&&(rows(bot.tasks).some(t=>t.sharedWork!==undefined)||groups.some(g=>object(g.partitionedFor)&&Object.hasOwn(g.partitionedFor,String(bot.id))||Array.isArray(g.memberIds)&&g.memberIds.includes(bot.id)&&pairRoomShowsSharing(g,bots,groups)))){bot.partitionedAt=now;notes.push(`Inferred partitioning for ${String(bot.id)} from preserved work markers.`);}return notes;
 }
 export function repairRestoredSharing(bots:RecordValue[],groups:RecordValue[],now:number):string[]{
  const notes:string[]=[];

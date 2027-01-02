@@ -53,10 +53,11 @@ const kept = (phrase: string) => {
   } finally { db.close(); }
 };
 type Bot = { id: string; threadId: string };
-async function newBot(name: string, instanceId?: string): Promise<Bot> {
-  const made = await call("POST", "/api/bots", instanceId ? { name, modelSelection: { instanceId, model: "late-1" } } : { name });
+async function newBot(name: string, instanceId = "stampsender"): Promise<Bot> {
+  const made = await call("POST", "/api/bots", { name, modelSelection: { instanceId, model: "late-1" }, requireAvailableModel: true });
   expect(made.status, `set-up: bot ${JSON.stringify(made.body)}`).toBe(201);
-  if (instanceId) expect((await raiseLevel(call, made.body.bot.id, { noLimits: true, acknowledgeNoLimits: true, autoReview: "off", computer: "off", browser: false, composio: false })).status).toBe(200);
+  expect(made.body.bot.modelSelection.instanceId).toBe(instanceId);
+  if (instanceId === "stamptool") expect((await raiseLevel(call, made.body.bot.id, { noLimits: true, acknowledgeNoLimits: true, autoReview: "off", computer: "off", browser: false, composio: false })).status).toBe(200);
   return made.body.bot;
 }
 const retry = (bot: Bot, text: string, value: string) =>
@@ -100,7 +101,7 @@ const ROWS: Array<[string, string, string, (bot: Bot) => Record<string, unknown>
 for (const [name, core, line, forgetBody] of ROWS) describe(`W14 SITES ${name}`, () => {
   beforeAll(async () => {
     const anchor = 'emit({ type: "item.completed", itemType: "assistant_text", origin: "engine", text: "Hello from late", threadId: turn.threadId, turnId });';
-    const replacement = `void (async () => {
+    const replacement = `if (input.environment.FAKE_LATE_MEMORY_MCP === "1") { void (async () => {
       const env = turn.integrations?.memory?.env;
       if (!env) throw Error('fixture memory mount missing');
       const step = JSON.parse(saveFs.readFileSync(savePath.join(process.env.MURAGE_DATA_DIR, ${JSON.stringify(PLAN)}), 'utf8'));
@@ -112,7 +113,7 @@ for (const [name, core, line, forgetBody] of ROWS) describe(`W14 SITES ${name}`,
       emit({type:'item.completed',itemType:'assistant_text',origin:'engine',text:'forget HTTP ' + response.status,threadId:turn.threadId,turnId});
       active.delete(turn.threadId);
       emit({type:'turn.completed',ok:true,threadId:turn.threadId,turnId});
-    })().catch(error => { saveFs.writeFileSync(savePath.join(process.env.MURAGE_DATA_DIR, ${JSON.stringify(RESULT)}),JSON.stringify({error:String(error)})); }); return;`;
+    })().catch(error => { saveFs.writeFileSync(savePath.join(process.env.MURAGE_DATA_DIR, ${JSON.stringify(RESULT)}),JSON.stringify({error:String(error)})); }); return; } ${anchor}`;
     server = await launchVerificationServer(process.env, undefined, { instrumentationSource: `
       process.env.MURAGE_MEMCORE=${JSON.stringify(core)};
       const fs = await import('node:fs'); const path = await import('node:path');
@@ -131,6 +132,8 @@ for (const [name, core, line, forgetBody] of ROWS) describe(`W14 SITES ${name}`,
       const file = path.join(process.env.MURAGE_DATA_DIR,'config.json');
       const cfg = JSON.parse(fs.readFileSync(file,'utf8'));
       // a words forget stops the asking turn first on the base: this engine proves its close
+      // A control retry finishes normally, without touching the tool bot’s Forget plan.
+      cfg.instances.stampsender = {driver:"droidAgent"};
       cfg.instances.stamptool = {driver:'droidAgent',environment:{FAKE_LATE_MEMORY_MCP:'1',FAKE_LATE_STOP_PROOF:'1'}};
       fs.writeFileSync(file,JSON.stringify(cfg));
     ` });
@@ -145,6 +148,7 @@ for (const [name, core, line, forgetBody] of ROWS) describe(`W14 SITES ${name}`,
     const before = await stamp();
     const control = await retry(sender, `control ${slug}-pre words`, before);
     expect(control.status, `the same automatic retry before the Forget is stored ${JSON.stringify(control.body)?.slice(0, 200)}`).toBe(202);
+    await idle(sender.id);
     await toolForget(tool, line, forgetBody(tool));
     await expect.poll(() => existsSync(join(server.info.dataDir, RESULT)), { timeout: 30_000, message: "set-up: the engine made the call" }).toBe(true);
     const answered = JSON.parse(readFileSync(join(server.info.dataDir, RESULT), "utf8"));

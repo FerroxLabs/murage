@@ -134,9 +134,16 @@ test("T23 renderer hides every unavailable update-pause control even with stale 
 test("update recovery translations and source hashes cover every shipped locale",async()=>{
  const {createHash}=await import("node:crypto");const {updateRecoveryCopy,updateRecoveryWords}=await import("./update-recovery-copy.mjs");
  const hashes=JSON.parse(readFileSync(new URL("../src/locales/source-hashes.json",import.meta.url),"utf8"));
+ const backupHashes=JSON.parse(readFileSync(new URL("../src/locales/lazy/backups/source-hashes.json",import.meta.url),"utf8"));
  for(const locale of ["en","de","es","fr","pt-br","ja","zh","hi"]){
   const words=updateRecoveryWords(locale),catalog=JSON.parse(readFileSync(new URL(`../src/locales/${locale}.json`,import.meta.url),"utf8"));
-  for(const [key,english] of Object.entries(updateRecoveryCopy)){assert.equal(words[key],catalog['updateRecovery.'+key]);if(locale!=="en")assert.equal(hashes.locales[locale]['updateRecovery.'+key],createHash("sha256").update(english).digest("hex"));}
+  const backups=JSON.parse(readFileSync(new URL(`../src/locales/lazy/backups/${locale}.json`,import.meta.url),"utf8"));
+  for(const [key,english] of Object.entries(updateRecoveryCopy)){
+   const backup=["remoteUnconfirmed","remoteWaiting","autoPaused"].includes(key);
+   const id=backup?key:"updateRecovery."+key;
+   assert.equal(words[key],(backup?backups:catalog)[id]);
+   if(locale!=="en")assert.equal((backup?backupHashes:hashes).locales[locale][id],createHash("sha256").update(english).digest("hex"));
+  }
  }
 });
 

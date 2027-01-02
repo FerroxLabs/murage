@@ -15,6 +15,8 @@
 const MAX_TURNS = 4096;
 /** A stopped message older than this is not run by a sign-in much later: the person has moved on. */
 export const SIGN_IN_RESUME_TTL_MS = 30 * 60 * 1000;
+/** How long a stopped message is remembered so a sign-in can still say it waits. It never runs by itself after the limit above. */
+export const SIGN_IN_WAITING_KEEP_MS = 7 * 24 * 60 * 60 * 1000;
 
 /** `target`: the folder, engine, model and payer the message was sent with, as one digest. */
 export interface ResumeSource { instanceId: string; botId: string; threadId: string; messageId: string; target: string }
@@ -42,7 +44,7 @@ function saysNothingDone(event: TurnEvent, ownItems: Set<unknown>): boolean {
   }
 }
 /** One turn, from its first event or its dispatch. `source` is set when the harness is handed the turn's id, which can be after its end. */
-interface Turn { source?: ResumeSource; signIn: boolean; setup?: boolean; worked: boolean; ownItems: Set<unknown>; at: number; restored?: boolean; ended?: boolean; saved?: boolean; taken?: true }
+interface Turn { source?: ResumeSource; /** the message this turn ran again from its stored line */ rerunOf?: string; signIn: boolean; setup?: boolean; worked: boolean; ownItems: Set<unknown>; at: number; restored?: boolean; ended?: boolean; saved?: boolean; taken?: true }
 
 export class EngineSignInResume {
   /** The turns still running, and the stopped ones a sign-in can run again or has run again. */
@@ -88,6 +90,10 @@ export class EngineSignInResume {
     turn.source = source;
     this.persist(turn);
   }
+  /** A stored line was handed to an engine once more. Only what that turn did counts here: it is never run by a sign-in again. */
+  rerun(turnId: string | undefined, messageId: string): void {
+    if (turnId) this.turn(turnId).rerunOf = messageId;
+  }
   /** One runtime event of a turn, also one that comes after its end. */
   observe(event: TurnEvent, now = Date.now()): void {
     if (!event.turnId) return;
@@ -102,12 +108,19 @@ export class EngineSignInResume {
     }
     this.persist(turn);
     // a turn the harness has no id for yet is kept as it ended: dispatched() may still name it; a taken one still answers workedSince()
-    if (event.type === "turn.completed" && turn.source && !turn.taken && (turn.worked || !(turn.signIn || turn.setup))) this.turns.delete(event.turnId);
+    if (event.type === "turn.completed" && turn.source && !turn.taken && !turn.signIn && (turn.worked || !turn.setup)) this.turns.delete(event.turnId);
   }
-  *waiting(signInInstance?: string) {
+  /** Every ended turn a sign-in stop left with the owner, whatever its age. To say so only: nothing here may run by itself.
+   * `worked`: that turn, or a rerun of its message, may have done something. */
+  *unsent(instanceId: string): Generator<ResumeSource & { worked: boolean }> {
+    const workedAgain = new Set<string>();
+    for (const turn of this.turns.values()) if (turn.rerunOf && turn.worked) workedAgain.add(turn.rerunOf);
+    for (const turn of this.turns.values()) if (turn.signIn && turn.ended && turn.source?.instanceId === instanceId)
+      yield { ...turn.source, worked: turn.worked || workedAgain.has(turn.source.messageId) };
+  }
+  *waiting() {
     const cutoff = Date.now() - SIGN_IN_RESUME_TTL_MS;
     for (const turn of this.turns.values()) {
-      if (signInInstance && (!turn.signIn || turn.restored || turn.source?.instanceId !== signInInstance)) continue;
       if (turn.source && turn.saved && !turn.worked && !turn.taken && turn.at >= cutoff) yield turn.source;
     }
   }
@@ -125,16 +138,16 @@ export class EngineSignInResume {
 
   /** The engine is confirmed signed in: the messages it stopped, each handed out only once. The owner can sign in between the engine's
    * sign-in error and the end of that turn, so the turn is still watched: ask workedSince() when the message's own turn starts. */
-  take(instanceId: string, now = Date.now(), threadId?: string, messageId?: string, botId?: string): Array<ResumeSource & { at: number }> {
-    const due: Array<ResumeSource & { at: number }> = [];
+  take(instanceId: string, now = Date.now(), threadId?: string, messageId?: string, botId?: string): Array<ResumeSource & { at: number; saved?: boolean }> {
+    const due: Array<ResumeSource & { at: number; saved?: boolean }> = [];
     for (const turn of this.turns.values()) {
       if (turn.source?.instanceId !== instanceId || !turn.signIn || turn.worked || turn.taken) continue;
       // A general login probe has no authority over a pre-restart line. Only its own card can confirm that choice.
       if (threadId ? turn.source.threadId !== threadId : turn.restored) continue;
       if (botId && (turn.source.botId !== botId || turn.source.messageId !== messageId)) continue;
-      if (turn.saved) this.pending?.forget(turn.source.messageId);
+      // The send transaction claims the stored line. Taking it here also stops late events from saving it again.
       turn.taken = true;
-      if (now - turn.at <= SIGN_IN_RESUME_TTL_MS) due.push({ ...turn.source, at: turn.at });
+      if (now - turn.at <= SIGN_IN_RESUME_TTL_MS) due.push({ ...turn.source, at: turn.at, ...(turn.saved && { saved: true }) });
     }
     return due;
   }

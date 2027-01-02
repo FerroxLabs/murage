@@ -14,20 +14,30 @@ import { afterEach, expect, it, vi } from "vitest";
 import { setLocale } from "@/lib/i18n";
 
 const posts: string[] = [];
-let held = true, rescue = false, diskLog = false;
+const engineOwed = (code: "engine-open" | "engine-unchecked") => ({
+  id: "owed:fuigo", code, label: "Fuigo", tryAgain: true, covers: ["deleted:fuigo"],
+  text: code === "engine-open" ? "Fuigo is still open. Close it and press Finish now, or Murage will try again at the next start."
+    : "Murage could not check whether Fuigo is open. Press Finish now to check again, or Murage will try at the next start.",
+});
+const engineStatus = vi.hoisted(() => ({ state: undefined as typeof import("@/state/store").initialState | undefined, reply: null as unknown }));
+const { initialState, reducer } = await vi.importActual<typeof import("@/state/store")>("@/state/store");
+
+let review = false, held = true, rescue = false, diskLog = false, outstanding = false;
 const statusBody = () => ({ mode: "active", model: { state: "ready" }, semantic: { state: "ready", done: 0, total: 0 }, records: { candidate: 0, active: 0, archived: 0, superseded: 0, deleted: 0 }, held: false, capture: "on", recall: "on", storedMode: "active", backlog: { pending: 0, deferred: 0, failed: 0, leased: 0, more: false }, deletion: { pending: 0, more: false }, scopes: [], excluded: [], audiences: [], bots: [], extractors: [], configuration: { extractorInstanceId: null, excludedThreadIds: [] },
-  forget: { ...diskLog ? { pending: ["disk-log"] } : rescue ? { pending: ["rescue-copy"], rescueCopies: [{ place: "archive-rescue-2026", date: "2026-01-02" }, { place: "memcore.db.corrupt-1740000000000" }] } : {}, all: false, running: false, bots: held ? [{ id: "bot-a", name: "Fixture Alpha", part: "notebook" }, { id: "bot-b", name: "Fixture Beta", part: "core" }] : [] } });
+  forget: { finished: !review && !held && !diskLog && !rescue && !outstanding, ...engineStatus.state && outstanding ? { pending: ["derived"] } : review ? { pending: ["notebook-review"] } : diskLog ? { pending: ["disk-log"] } : rescue ? { pending: ["rescue-copy"], rescueCopies: [{ place: "archive-rescue-2026", date: "2026-01-02" }, { place: "memcore.db.corrupt-1740000000000" }] } : {}, all: false, running: false, bots: held ? [{ id: "bot-a", name: "Fixture Alpha", part: "notebook" }, { id: "bot-b", name: "Fixture Beta", part: "core" }] : [] } });
 vi.mock("@/state/store", () => ({
   api: vi.fn(async (path: string, init?: { method?: string; body?: string }) => {
+    if (path === "/api/deletions/retry" && init?.method === "POST") { posts.push(path); return engineStatus.reply; }
     if (path.startsWith("/api/memory/action") && init?.method === "POST") {
       const action = String((JSON.parse(init.body ?? "{}") as { action?: string }).action);
       posts.push(action);
-      if (action === "forget-retry") { held = false; return { forget: statusBody().forget }; }
+      if (action === "forget-retry") { if (JSON.parse(init.body!).closeNotebookReview === true) review = false; held = false; return { forget: statusBody().forget }; }
       return null;
     }
     return path.startsWith("/api/memory/status") ? statusBody() : null;
   }),
-  useStore: () => ({ state: { bots: [], groups: [], appSettingsAnchor: null, config: {} }, dispatch: vi.fn() }),
+  useStore: () => ({ state: engineStatus.state ?? { bots: [], groups: [], appSettingsAnchor: null, config: {} },
+    dispatch: (action: Parameters<typeof reducer>[1]) => { if (engineStatus.state) engineStatus.state = reducer(engineStatus.state, action); } }),
 }));
 vi.mock("@/lib/use-surface", () => ({ useDesktopSurface: () => true }));
 const { MemorySettings } = await import("./MemorySettings");
@@ -67,6 +77,57 @@ const RESCUE: Record<string, [folder: string, file: string]> = {
     "此文件可能是某些笔记的唯一副本：{place}。"],
 };
 afterEach(async () => { await setLocale("en"); });
+
+it.each([
+  { locale: "en", title: "A forget isn't finished", button: "Finish now", openText: "Fuigo is still open.", uncheckedText: "Murage could not check whether Fuigo is open." },
+  { locale: "es", title: "Un olvido no ha terminado", button: "Terminar ahora", openText: "Fuigo sigue abierto.", uncheckedText: "Murage no pudo comprobar si Fuigo está abierto." },
+])("offers one Finish now for a deleted chat and clears the notice only after the server clears it ($locale)", async ({ locale, title, button, openText, uncheckedText }) => {
+  await setLocale(locale);
+  held = false;
+  outstanding = true;
+  posts.length = 0;
+  const open = engineOwed("engine-open"), unchecked = engineOwed("engine-unchecked");
+  engineStatus.state = reducer(initialState, { type: "deletionOwed", notices: [open], rev: 1 });
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  const card = () => [...container.querySelectorAll(`section[aria-label="${title}"]`)].find(section => section.textContent?.includes(button)) ?? null;
+  const buttons = () => [...(card()?.querySelectorAll("button") ?? [])];
+  try {
+    await act(async () => { root.render(createElement(MemorySettings, {})); });
+    expect.soft(container.querySelectorAll('section[role="alert"]')).toHaveLength(2);
+    expect(buttons().map(element => element.textContent)).toEqual([button]);
+    expect(card()?.textContent).toContain(openText);
+    engineStatus.reply = { notices: [unchecked], rev: 2, result: { finished: [], unchanged: false } };
+    await act(async () => { buttons()[0]!.click(); });
+    await act(async () => { root.render(createElement(MemorySettings, {})); });
+    expect(posts.filter(path => path === "/api/deletions/retry" || path.startsWith("forget"))).toEqual(["/api/deletions/retry"]);
+    expect(card()?.textContent).toContain(uncheckedText);
+    expect(buttons().map(element => element.textContent)).toEqual([button]);
+    const kept = "Codex's private copy of this conversation";
+    const place = "Codex's history on this computer";
+    engineStatus.reply = { notices: [], rev: 3, result: { finished: [], unchanged: false, leftovers: [{ what: kept, where: place }] } };
+    await act(async () => { buttons()[0]!.click(); });
+    await act(async () => { root.render(createElement(MemorySettings, {})); });
+    expect(posts.filter(path => path === "/api/deletions/retry" || path.startsWith("forget"))).toEqual(["/api/deletions/retry", "/api/deletions/retry"]);
+    expect(card()).toBeNull();
+    expect.soft(container.textContent).toContain(kept);
+    expect.soft(container.textContent).toContain(place);
+    const forgetRetry = [...container.querySelectorAll("button")].find(element => element.textContent === pack(locale)[K + "retry"]);
+    expect(forgetRetry).toBeDefined();
+    outstanding = false;
+    await act(async () => forgetRetry!.click());
+    expect(posts.filter(path => path === "/api/deletions/retry" || path.startsWith("forget"))).toEqual(["/api/deletions/retry", "/api/deletions/retry", "forget-retry"]);
+    expect(container.textContent).toContain(kept);
+  } finally {
+    await act(async () => root.unmount());
+    engineStatus.state = undefined;
+    engineStatus.reply = null;
+    outstanding = false;
+    held = true;
+    container.remove();
+  }
+});
 
 it.each(["en", "de", "es", "fr", "hi", "ja", "pt-br", "zh"])("SR22 the Settings > Memory card (%s): names the held bots and why, Try again runs the pass and explains what was forgotten", async (locale) => {
   posts.length = 0; held = true;
@@ -135,4 +196,65 @@ it("H130-log-card Try again reports a busy log until the last debt clears", asyn
     await act(async () => { retry(); });
     expect({ busy, finished: finished() }, "H130-log-card").toEqual({ busy: { finished: false, reason: true }, finished: true });
   } finally { rescue = false; diskLog = false; await act(async () => root.unmount()); container.remove(); }
+});
+
+it("notebook notice 1", async () => {
+  const { forgetLeft } = await import("@/lib/memory-notes");
+  expect.soft(forgetLeft({ derivedCleanup: "pending" })).toBe(english[K + "title"]);
+  for (const result of [{ derivedCleanup: "failed" }, { stored: false }, { done: false }, { pending: ["turn"] }])
+    expect.soft(forgetLeft(result)).toBe(english[K + "title"]);
+  expect(forgetLeft({ derivedCleanup: "complete" })).toBeUndefined();
+  expect(english["memoryReview.forgotten"]).toBe("Memory forgotten. Recalled information that depends on it has been cleared.");
+});
+
+it("notebook notice 5", async () => {
+  held = true;
+  outstanding = true;
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  try {
+    await act(async () => { root.render(createElement(MemorySettings, {})); });
+    await act(async () => { container.querySelector<HTMLButtonElement>('section[role="alert"] button')!.click(); });
+    expect.soft(container.textContent).not.toContain(finishedCopy.en!);
+    expect(container.textContent).toContain(english[K + "title"]);
+  } finally { outstanding = false; await act(async () => root.unmount()); container.remove(); }
+});
+
+it("offers a computer restart only while an earlier turn is pending", async () => {
+  const { ForgetHeldCard } = await import("./MemorySettings");
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  try {
+    for (const restartRequired of [true, false]) {
+      const held = { all: false, bots: [], pending: ["turn"], restartRequired };
+      await act(async () => root.render(createElement(ForgetHeldCard, { held, busy: false, onRetry: () => {} })));
+      expect(container.textContent?.includes("Restart")).toBe(restartRequired);
+      expect(container.querySelector("button")?.disabled).toBe(false);
+    }
+  } finally { await act(async () => root.unmount()); }
+});
+
+it("closing older requests requires a separate confirmation and leaves no success claim", async () => {
+  review = true; held = false; posts.length = 0;
+  const container = document.createElement("div"), root = createRoot(container);
+  const click = async (label: string) => {
+    const button = Array.from(container.querySelectorAll("button")).find(item => item.textContent === label);
+    expect(button).toBeDefined();
+    await act(async () => button!.click());
+  };
+  try {
+    await act(async () => root.render(createElement(MemorySettings, {})));
+    await click("Try again");
+    await click("Review earlier requests");
+    expect(container.textContent).toContain("Bots may read");
+    await click("Cancel");
+    expect(review).toBe(true);
+    await click("Review earlier requests");
+    await click("Close earlier requests");
+    expect(posts.filter(action => action === "forget-retry")).toHaveLength(2);
+    expect(review).toBe(false);
+    expect(container.textContent).toContain("Earlier requests closed. Notebook files were left unchanged.");
+    expect(container.textContent).not.toContain(finishedCopy.en!);
+  } finally { review = false; await act(async () => root.unmount()); }
 });

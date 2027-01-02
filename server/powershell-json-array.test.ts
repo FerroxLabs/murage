@@ -1,13 +1,15 @@
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
+import { spawnSync } from "node:child_process";
 import { readdirSync, readFileSync } from "node:fs";
-import { join, relative } from "node:path";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
 import { expect, it } from "vitest";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const excluded = new Set(["node_modules", ".git", "dist", "build", "dist-native", "evidence", "lane-evidence"]);
+const sourceGlobs = ["*.ts", "*.tsx", "*.mts", "*.cts", "*.js", "*.jsx", "*.mjs", "*.cjs"];
 
 function unsafeEnvJsonParses(script: string): string[] {
   // On Windows PowerShell 5.1 ConvertFrom-Json writes an array as one object.
@@ -18,22 +20,40 @@ function unsafeEnvJsonParses(script: string): string[] {
     .map(parse => parse[0]);
 }
 
-function embeddedParsers(dir: string): Array<{ file: string; script: string }> {
-  return readdirSync(dir, { withFileTypes: true }).flatMap(entry => {
-    const path = join(dir, entry.name);
-    if (entry.isDirectory()) return excluded.has(entry.name) || entry.name.startsWith(".") ? [] : embeddedParsers(path);
-    if (!entry.isFile() || !/\.(?:[cm]?[jt]s|[jt]sx)$/.test(entry.name) || /\.(?:test|node-test|spec)\./.test(entry.name)) return [];
-    const source = readFileSync(path, "utf8");
-    if (!source.includes("ConvertFrom-Json")) return [];
+function sourcePaths(dir: string): string[] {
+  return readdirSync(join(root, dir), { withFileTypes: true }).flatMap(entry => {
+    const path = dir ? `${dir}/${entry.name}` : entry.name;
+    if (entry.isDirectory()) return excluded.has(entry.name) || entry.name.startsWith(".") ? [] : sourcePaths(path);
+    return entry.isFile() ? [path] : [];
+  });
+}
+
+function matchingSourcePaths(): string[] {
+  const omit = [...excluded, ".*"].map(dir => `:(exclude,glob)**/${dir}/**`);
+  for (const mode of ["--untracked", "--no-index"]) {
+    const result = spawnSync("git", ["grep", mode, "--exclude-standard", "-a", "-l", "-z", "-i", "-F", "-e", "ConvertFrom-Json", "--", ...sourceGlobs, ...omit], {
+      cwd: root, encoding: "utf8", windowsHide: true,
+    });
+    if (result.status === 0) return result.stdout.split("\0");
+  }
+  return sourcePaths("");
+}
+
+function embeddedParsers(): Array<{ file: string; script: string }> {
+  const files = matchingSourcePaths();
+  return files.flatMap(file => {
+    if (!/\.(?:[cm]?[jt]s|[jt]sx)$/.test(file) || /\.(?:test|node-test|spec)\./.test(file)) return [];
+    const source = readFileSync(join(root, file), "utf8");
+    if (!/ConvertFrom-Json/i.test(source)) return [];
     const scripts: Array<{ file: string; script: string }> = [];
     const visit = (node: ts.Node): void => {
       if (ts.isStringLiteralLike(node) || ts.isTemplateExpression(node)) {
         const script = ts.isTemplateExpression(node) ? node.getText() : node.text;
-        if (/\$env:\w+\s*\|\s*ConvertFrom-Json/i.test(script)) scripts.push({ file: relative(root, path).split("\\").join("/"), script });
+        if (/\$env:\w+\s*\|\s*ConvertFrom-Json/i.test(script)) scripts.push({ file, script });
       }
       ts.forEachChild(node, visit);
     };
-    visit(ts.createSourceFile(path, source, ts.ScriptTarget.Latest, true));
+    visit(ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true));
     return scripts;
   });
 }
@@ -47,7 +67,7 @@ it("rejects PS 5.1 nested arrays even when enumeration happens outside @()", () 
 });
 
 it("every embedded PowerShell env JSON array parser unwraps inside @() for PS 5.1", () => {
-  const parsers = embeddedParsers(root);
+  const parsers = embeddedParsers();
   expect(parsers.map(({ file }) => file)).toEqual(expect.arrayContaining([
     "server/channels/signal/storage.ts", "server/channels/signal/service.ts",
   ]));

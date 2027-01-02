@@ -238,7 +238,7 @@ export function McpAddSection({ embedded, onClose, onChanged, onNotice }: {
   const label = <label htmlFor="mcp-add-input" className="lk-meta">{t("mcp.add.label")}</label>;
   const body = <>
       {embedded ? label : <h3>{label}</h3>}
-      <TextArea label={t("mcp.add.label")} id="mcp-add-input" autoFocus rows={3} spellCheck={false} autoComplete="off"
+      <TextArea label={t("mcp.add.label")} id="mcp-add-input" autoFocus={embedded} data-dialog-focus="" rows={3} spellCheck={false} autoComplete="off"
         value={text} onChange={event => { setText(event.target.value); setHint(null); }} placeholder={t("mcp.add.placeholder")} />
       <p className="lk-meta">{t("mcp.add.help")}</p>
       <div className="flex flex-wrap items-center gap-2">

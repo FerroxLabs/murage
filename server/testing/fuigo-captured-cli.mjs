@@ -12,16 +12,19 @@ const promptIndex = records.findIndex(r => r.direction === 'stdin' && JSON.parse
 const prompt = JSON.parse(records[promptIndex].line);
 const initial = records.find(r => r.direction === 'stdout' && JSON.parse(r.line).id === 1);
 const send = m => process.stdout.write(JSON.stringify(m) + '\n');
+let mcpServers = [];
 createInterface({ input: process.stdin }).on('line', line => {
   const m = JSON.parse(line);
   if (process.env.FUIGO_REPLAY_REQUESTS) appendFileSync(process.env.FUIGO_REPLAY_REQUESTS, JSON.stringify({ method: m.method }) + '\n');
   const ok = result => send({ jsonrpc: '2.0', id: m.id, result });
   if (m.method === 'initialize') ok(JSON.parse(initial.line).result);
   else if (m.method === 'session/new' || m.method === 'session/load') {
+    mcpServers = (m.params?.mcpServers ?? []).map(({ name }) => ({ name, session: { enabled: true, status: 'ready', tools: [{ name: 'fixture_tool' }] } }));
     const models = pick ? { currentModelId: pick, availableModels: [{ modelId: pick }] } : undefined;
     ok({ sessionId: prompt.params.sessionId, models, _meta: { 'fuigo/permissionPolicy': { sha256: m.params?._meta?.['fuigo/permissionPolicySha256'] } } });
-    send({ jsonrpc: '2.0', method: '_fuigo/mcp_initialized', params: { sessionId: prompt.params.sessionId, mcpToolCount: 0, elapsedMs: 1 } });
+    send({ jsonrpc: '2.0', method: '_fuigo/mcp_initialized', params: { sessionId: prompt.params.sessionId, mcpToolCount: mcpServers.length, elapsedMs: 1 } });
   }
+  else if (m.method === '_fuigo/mcp/list') ok({ servers: mcpServers });
   else if (m.method === 'session/prompt') {
     for (const r of records.slice(promptIndex + 1)) {
       if (r.direction !== 'stdout') continue;

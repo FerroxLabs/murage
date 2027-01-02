@@ -68,7 +68,8 @@ export const LEGACY={
  'server/decision/verify-block-mutants.mjs':'263801907f08b4350348a16f539cd9b8f78886f5',
  'server/decision/verify-mutants.mjs':'09c650d1d6cacf5e02c7fe880b3373f6fb01c269',
  'server/drivers/claude-no-limits-settings-mutants-1019.mjs':'20da6cd24cf89c42bbb95e7ce62ec8e1ac9692ab',
- 'server/memory/field-replay/mutants.mjs':'0a3a005b0cdec92fda98e24246db767385f0e441',
+ // Re-frozen: only how a path is written for Windows changed; children, mutants and kill rule same
+ 'server/memory/field-replay/mutants.mjs':'7ab2e2dedc31a0f8c3222b77d164dbc6e6d03d26',
  'server/memory/field-replay/review-mutants.mjs':'33af10dac04a5e2db894dca27a6a84e936a55deb',
  'server/native-deny/fix-mutants.mjs':'573b9ce0aeb1d16675e7488410b524bb8666cabd',
  'server/testing/gnl-apps-mutants.mjs':'0cf76f70c81d350edd8a9e4407a255fb2111290d',
@@ -83,7 +84,7 @@ export const LEGACY={
  'scripts/no-limits-live/qualify-native-mutant.mjs':'4215d7b6ac1a19e1cd7348e0e28ccd6b9f61cc2e',
  'scripts/no-limits-live/qualify-product-mutant.mjs':'f2a53df09e7b48c59cc43778383a77418dba4aeb',
  // Re-frozen (q1026-winspeed): the same children, mutants, limits and kill rule, three at a time instead of one
- 'scripts/no-limits-live/qualify-mutants.mjs':'940e3260c73bd907b8fdb3cd3e0331c19f3ca2eb',
+ 'scripts/no-limits-live/qualify-mutants.mjs':'f71ce281732e1713d0a9267ad56c78a1b6a756c7',
  // Admitted once by MAIN-RULING row43 R2 c1 (2026-11-21); it counts any failed case as a kill (legacy class), so routing it is a follow-up
  'scripts/windows-sac-mutants.mjs':'bf58f6bda10e4b971e3e0297396e0334d424812a'
 };

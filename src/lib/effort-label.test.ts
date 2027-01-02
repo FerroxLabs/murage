@@ -19,7 +19,7 @@ const words = (html: string, tag: string) => [...html.matchAll(new RegExp(`<${ta
 
 it("a bot's settings and the setting for new bots offer Low, Normal, High in that order", () => {
   expect(initialState.instances).toEqual([]);
-  const settings = renderToStaticMarkup(h(ModelPart, { ctx: { bot, section: "model", desktop: false, dispatch() {}, patch() {}, engine } as never }));
-  expect(words(settings.slice(settings.indexOf('id="bot-setting-effort"')), "button")).toEqual(["Low", "Normal", "High"]);
+  const settings = renderToStaticMarkup(h(ModelPart, { ctx: { bot, section: "model", desktop: false, state: initialState, dispatch() {}, patch() {}, engine } as never }));
+  expect(words(settings.slice(settings.indexOf('id="bot-setting-effort"')), "option")).toEqual(["Low", "Normal", "High"]);
   expect(words(renderToStaticMarkup(h(NewBotEffortRow)), "option").slice(0, 2)).toEqual(["Low", "Normal"]);
 });

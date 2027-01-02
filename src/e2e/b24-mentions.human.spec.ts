@@ -110,7 +110,7 @@ test("B26 room header keeps controls reachable at responsive widths", async ({ p
   await openRoom(page);
   await settleMobileSidebar(page);
   const title = page.getByRole("main").getByText(ROOM, { exact: true }).first();
-  const header = title.locator("../..");
+  const header = page.getByRole("main").locator("header").filter({ hasText: ROOM });
   for (const width of [390, 820, 1440]) {
     await page.setViewportSize({ width, height: 900 });
     await expect(title).toBeInViewport({ ratio: 1 });
@@ -123,7 +123,11 @@ test("B26 room header keeps controls reachable at responsive widths", async ({ p
           box.right <= other.left || other.right <= box.left || box.bottom <= other.top || other.bottom <= box.top));
     })).toBe(true);
     const members = header.getByRole("button", { name: /^Manage members/ });
-    for (const name of NAMES) await expect(members.locator(`[title="${name}"]`)).toBeInViewport({ ratio: 1 });
+    await expect(members).toHaveAccessibleName(`Manage members: ${NAMES.length} bots in this channel`);
+    await expect(members).toBeInViewport({ ratio: 1 });
+    if (width === 1440) {
+      for (const name of NAMES.slice(0, 4)) await expect(members.locator(`[title="${name}"]`)).toBeInViewport({ ratio: 1 });
+    }
     await page.screenshot({ path: evidencePath(info, `b26-room-header-${width}`), fullPage: true });
     const tasks = header.getByRole("button", { name: "Chat list", exact: true });
     await tasks.focus(); await tasks.press("Enter");
@@ -131,41 +135,49 @@ test("B26 room header keeps controls reachable at responsive widths", async ({ p
     await expect(searchTasks).toBeVisible();
     await searchTasks.press("Escape");
     await expect(searchTasks).toBeHidden();
-    const find = header.getByRole("button", { name: "Find in conversation", exact: true });
+    const find = header.getByRole("button", { name: "Find in this chat", exact: true });
     await find.focus(); await find.press("Enter");
     const findInput = page.getByRole("textbox", { name: "Find in this conversation", exact: true });
     await expect(findInput).toBeFocused();
     await findInput.press("Escape");
     await expect(findInput).toBeHidden();
-    const folder = header.getByTitle("Channel working folder", { exact: true });
+    const folder = header.getByRole("button", { name: "Working folder", exact: true });
     await folder.focus(); await folder.press("Enter");
     await expect(page.getByText("Working folder", { exact: true })).toBeVisible();
     await folder.press("Enter");
     await expect(page.getByText("Working folder", { exact: true })).toBeHidden();
-    const responder = header.getByRole("combobox", { name: "Default responder", exact: true });
-    const original = await responder.inputValue();
-    await responder.focus();
-    await expect(responder).toBeFocused();
+    const responder = header.getByRole("button", { name: "Default responder", exact: true });
     const room = (await api("GET", "/api/bots")).groups.find((group: any) => group.name === ROOM);
     expect(room).toBeTruthy();
-    const alternate = await responder.locator("option").nth(1).getAttribute("value");
-    expect(alternate).toBeTruthy();
-    for (const value of [alternate!, original]) {
-      const expected = { kind: "member", botId: value.slice("member:".length) };
+    await expect(responder).toHaveText(`Lead: ${NAMES[0]}`);
+    for (const index of [1, 0]) {
+      const expected = { kind: "member", botId: room.memberIds[index] };
+      const label = `Lead: ${NAMES[index]}`;
+      await responder.focus();
+      await expect(responder).toBeFocused();
+      await responder.press("Enter");
+      const choice = page.getByRole("menuitemradio", { name: label, exact: true });
+      await expect(choice).toHaveAttribute("aria-checked", "false");
       const patched = page.waitForResponse((response) => new URL(response.url()).pathname === `/api/groups/${room.id}` && response.request().method() === "PATCH");
-      await responder.selectOption(value);
+      await choice.press("Enter");
       const response = await patched;
       expect(response.status()).toBe(200);
       expect((await response.json()).group.defaultResponder).toEqual(expected);
-      await expect(responder).toHaveValue(value);
+      await expect(responder).toHaveText(label);
       expect((await api("GET", "/api/bots")).groups.find((group: any) => group.id === room.id).defaultResponder).toEqual(expected);
     }
-    await expect(responder).toHaveValue(original);
+    await expect(responder).toHaveText(`Lead: ${NAMES[0]}`);
     await responder.focus(); await responder.press("Tab");
     await expect(members).toBeFocused();
     await members.press("Enter");
     const dialog = page.getByRole("dialog", { name: `Manage members of ${ROOM}`, exact: true });
     await expect(dialog).toBeVisible();
+    for (const name of NAMES) {
+      const member = dialog.getByRole("checkbox", { name, exact: true });
+      await expect(member).toBeChecked();
+      await member.scrollIntoViewIfNeeded();
+      await expect(member).toBeInViewport({ ratio: 1 });
+    }
     await dialog.press("Escape");
     await expect(dialog).toBeHidden();
     await expect(members).toBeFocused();

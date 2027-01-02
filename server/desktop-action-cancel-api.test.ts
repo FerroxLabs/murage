@@ -23,6 +23,8 @@ import { withTurnSecrets } from "./testing/fixture-dump.ts";
 import { persistentBoundProxyClient } from "./testing/persistent-agents-client.ts";
 
 const HOST_COMPUTER = shouldMountLocalComputer({ requested: "local", hostPlatform: process.platform, providerSupportsLocal: true });
+// This diagnostic is supported by both driver versions without a bundle switch.
+const QUICK_ACTION = { name: "check_permissions", arguments: {} };
 
 const fakeDriverSource = `import { appendFileSync, existsSync, writeFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
@@ -197,13 +199,16 @@ it.runIf(HOST_COMPUTER).each(STOPS)("%s cancels a desktop action already in flig
     expect(elapsed).toBeLessThan(2_000);
     expect(frames().slice(mark).some(frame => frame.fixture === "replied")).toBe(false);
 
-    // The driver was told, naming the exact request it is working on.
-    const cancels = frames().slice(mark).filter(frame => frame.method === "notifications/cancelled");
-    expect(cancels.map(frame => frame.params?.requestId)).toEqual([slow.driverRequestId]);
+    // The driver was told, naming the exact request it is working on. It is a process of its own and writes
+    // this down when it reads the line, which the settled call does not wait for.
+    const cancelled = () => frames().slice(mark).filter(frame => frame.method === "notifications/cancelled").map(frame => frame.params?.requestId);
+    await expect.poll(cancelled, { timeout: 5_000 }).toEqual([slow.driverRequestId]);
+    expect(frames().slice(mark).some(frame => frame.fixture === "replied"), "the driver was told while it was still inside the action").toBe(false);
 
-    // Nothing further reaches the driver.
+    // Nothing further reaches the driver, and it is told once.
     await expectSealed(client, client.request("tools/call", { name: "get_screen_size", arguments: {} }));
     expect(frames().slice(mark).filter(frame => frame.method === "tools/call")).toHaveLength(1);
+    expect(cancelled()).toEqual([slow.driverRequestId]);
   } finally {
     await releaseDriver(mark);
     await client.close();
@@ -252,7 +257,7 @@ it.runIf(HOST_COMPUTER)("still says only \"Stopped by you\" when no desktop acti
   const { bot, client } = await startComputerTurn("cancel note idle");
   try {
     // A finished action is not a running one.
-    const done = await client.request("tools/call", { name: "get_screen_size", arguments: {} }) as any;
+    const done = await client.request("tools/call", QUICK_ACTION) as any;
     expect(text(done)).toBe("quick action finished");
     expect((await api("POST", `/api/bots/${bot.id}/interrupt`, { threadId: bot.threadId })).status).toBe(200);
     await expect.poll(() => isBusy(bot.id), { timeout: 10_000 }).toBe(false);
@@ -269,22 +274,20 @@ it.runIf(HOST_COMPUTER)("still says only \"Stopped by you\" when no desktop acti
 it.runIf(HOST_COMPUTER)("keeps the driver exclusive until the cancelled action has really answered", async () => {
   const first = await startComputerTurn("cancel exclusion");
   const { bot } = first;
-  let next: Awaited<ReturnType<typeof openComputer>> | undefined;
+  let next: Awaited<ReturnType<typeof startComputerTurn>> | undefined;
   let mark = frames().length;
   try {
+    // Both turns have authority before the driver's cancellation watchdog starts.
+    next = await startComputerTurn("cancel exclusion peer");
+    const peer = next;
     const slow = await startSlowAction(first.client);
     mark = slow.mark;
     expect((await api("POST", `/api/bots/${bot.id}/interrupt`, { threadId: bot.threadId })).status).toBe(200);
     await expectSealed(first.client, slow.call);
-    await expect.poll(() => isBusy(bot.id), { timeout: 10_000 }).toBe(false);
 
-    // A fresh turn with full authority is still refused: the cancelled action
+    // A different turn with full authority is still refused: the cancelled action
     // may be running in the driver, so the screen is not free yet.
-    rmSync(fixture.fixtureDumpPath, { force: true });
-    expect((await api("POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: "__fixture_hold_authority__ cancel exclusion next" })).status).toBe(202);
-    await expect.poll(() => JSON.stringify(dump()?.prompt ?? ""), { timeout: 15_000 }).toContain("cancel exclusion next");
-    next = await openComputer();
-    const refused = await next.request("tools/call", { name: "get_screen_size", arguments: {} });
+    const refused = await peer.client.request("tools/call", QUICK_ACTION);
     expect(refused.isError).toBe(true);
     expect(frames().slice(mark).filter(frame => frame.method === "tools/call")).toHaveLength(1);
 
@@ -293,13 +296,17 @@ it.runIf(HOST_COMPUTER)("keeps the driver exclusive until the cancelled action h
     // The harness frees the screen when it has seen the old driver process
     // exit, a beat after the "exited" frame is written; a refused ping sends
     // nothing to the driver, so asking again until it is admitted is harmless.
-    await expect.poll(async () => text(await next!.request("tools/call", { name: "get_screen_size", arguments: {} })), { timeout: 15_000, interval: 250 }).toBe("quick action finished");
+    await expect.poll(async () => text(await peer.client.request("tools/call", QUICK_ACTION)), { timeout: 15_000, interval: 250 }).toBe("quick action finished");
+    await expect.poll(() => isBusy(bot.id), { timeout: 10_000 }).toBe(false);
   } finally {
-    await releaseDriver(mark);
-    await first.client.close();
-    await next?.close();
-    if (await isBusy(bot.id)) await api("POST", `/api/bots/${bot.id}/interrupt`, { threadId: bot.threadId }).catch(() => undefined);
-    await api("DELETE", `/api/bots/${bot.id}`).catch(() => undefined);
+    try { await releaseDriver(mark); }
+    finally {
+      for (const turn of next ? [first, next] : [first]) {
+        await turn.client.close();
+        if (await isBusy(turn.bot.id)) await api("POST", `/api/bots/${turn.bot.id}/interrupt`, { threadId: turn.bot.threadId }).catch(() => undefined);
+        await api("DELETE", `/api/bots/${turn.bot.id}`).catch(() => undefined);
+      }
+    }
   }
 }, 60_000);
 
@@ -319,11 +326,13 @@ it.runIf(HOST_COMPUTER)("forwards the engine's own cancel of a tool call through
     expect(await isBusy(bot.id)).toBe(true);
 
     await releaseDriver(mark);
-    await expect.poll(async () => text(await client.request("tools/call", { name: "get_screen_size", arguments: {} })), { timeout: 15_000, interval: 250 }).toBe("quick action finished");
+    await expect.poll(async () => text(await client.request("tools/call", QUICK_ACTION)), { timeout: 15_000, interval: 250 }).toBe("quick action finished");
   } finally {
-    await releaseDriver(mark);
-    await client.close();
-    await api("POST", `/api/bots/${bot.id}/interrupt`, { threadId: bot.threadId }).catch(() => undefined);
-    await api("DELETE", `/api/bots/${bot.id}`).catch(() => undefined);
+    try { await releaseDriver(mark); }
+    finally {
+      await client.close();
+      await api("POST", `/api/bots/${bot.id}/interrupt`, { threadId: bot.threadId }).catch(() => undefined);
+      await api("DELETE", `/api/bots/${bot.id}`).catch(() => undefined);
+    }
   }
 }, 60_000);

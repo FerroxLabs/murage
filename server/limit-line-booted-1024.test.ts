@@ -27,6 +27,7 @@ beforeAll(async () => {
     const fs=await import('node:fs');const path=await import('node:path');
     const file=path.join(process.env.MURAGE_DATA_DIR,'config.json');const cfg=JSON.parse(fs.readFileSync(file,'utf8'));
     cfg.instances.relayedLimit={driver:'codex',displayName:'Codex relayed',environment:{FAKE_CODEX_VERSION:'codex-cli 0.163.0',FAKE_CODEX_MODE:'limit-relayed',FAKE_CODEX_LIMIT_TEXT:${JSON.stringify(REFUSAL)}},config:{cli:${JSON.stringify(FAKE_CODEX)},fullAuto:true}};
+    cfg.instances.unknownLimit={...cfg.instances.relayedLimit,displayName:'Undated plan',environment:{...cfg.instances.relayedLimit.environment,FAKE_CODEX_LIMIT_TEXT:"You've hit your usage limit."}};
     fs.writeFileSync(file,JSON.stringify(cfg));
   ` });
   const secret = await fetch(`${fixture.info.url}/api/desktop-secret`).then(r => r.json()) as { secret: string };
@@ -48,4 +49,26 @@ it("a refusal the engine relayed as its answer becomes the limit line with its t
   const rows = await limitRows();
   expect(rows).toHaveLength(1);
   expect(rows[0].text, "the limit row keeps its line as text").toBe(rows[0].tool.name);
+}, 60000);
+
+it("Wait keeps the original message and explains why an unverified plan needs a manual resend", async () => {
+  const created = await api("POST", "/api/bots", { name: "Plan limit", modelSelection: { instanceId: "unknownLimit", model: "gpt-fake-default" } });
+  expect(created.status).toBe(201);
+  const { id, threadId } = created.body.bot;
+  expect((await api("PATCH", `/api/bots/${id}`, { computer: "off", browser: false, composio: false })).status).toBe(200);
+  const text = "Describe the harbour";
+  expect((await api("POST", `/api/bots/${id}/messages`, { threadId, text })).status).toBe(202);
+  const messages = async () => (await api("GET", `/api/threads/${threadId}/messages?limit=200`)).body.messages as any[];
+  const offer = async () => (await messages()).find(row => row.card?.tool === "murage_limit_offer")?.card;
+  await expect.poll(offer, { timeout: 30000 }).toBeDefined();
+  const card = await offer();
+  const choice = { requestHandle: card.requestHandle, limitOptionIndex: card.options.indexOf("Wait") };
+  const respond = () => api("POST", `/api/threads/${threadId}/respond`, choice);
+  expect(await respond()).toMatchObject({ status: 200, body: { outcome: "wait" } });
+  expect((await respond()).status).toBe(409);
+  expect((await messages()).filter(row => row.role === "user").map(row => row.text)).toEqual([text]);
+  const settled = await offer();
+  expect(settled.answered).toBe("Wait");
+  expect(settled.subtitle).toMatch(/reset time is unknown/i);
+  expect(settled.subtitle).toMatch(/extra charges.*send it again/i);
 }, 60000);

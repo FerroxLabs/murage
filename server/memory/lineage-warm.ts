@@ -565,7 +565,7 @@ export function lineageReplayInputs(thread: string, f: LineageFootprint, headSlo
   let updates: string[] = [];
   if (f.externalUpdates) { try { const parsed = JSON.parse(f.externalUpdates) as unknown; if (Array.isArray(parsed)) updates = parsed.map(String); } catch { updates = f.externalUpdates.split(",").filter(Boolean); } }
   const args = {
-    store: lines, threadId: thread, botId: f.botId, routeHasTools: f.routeHasTools, externalUpdates: updates, floor: null, projectCardRun: false,
+    store: lines, threadId: thread, botId: f.botId, instanceId: f.instanceId, routeHasTools: f.routeHasTools, externalUpdates: updates, floor: null, projectCardRun: false,
     skip: new Set([...f.exclude, ...extraSkip]), replayOptions: replayOptionsOf(f), headSlot,
   };
   const result = turnReplayInputs(args);

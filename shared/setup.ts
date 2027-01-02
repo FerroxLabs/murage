@@ -280,6 +280,29 @@ export interface SetupRefusalReading {
   provider?: string;
 }
 
+/** The earlier Grok plan sign-in and the bots that still use it (server/grok-plan-move.ts). */
+export interface GrokPlanMoveReading {
+  /** Grok's own program on this computer, installed or not. */
+  instanceId?: string;
+  /** The owner asked for the move to this account: bots that are busy follow when they are idle. */
+  pressed: boolean;
+  /** `otherModel`: Grok's own program does not list the model, so the owner picks another one; `threadId`: for that chat.
+   *  `learning`: memory learning runs on the earlier sign-in and moves like a bot. */
+  users: ReadonlyArray<{ id: string; name: string; otherModel?: true; threadId?: string; learning?: true }>;
+  defaultUsesEarlier?: true;
+  /** The account of the earlier sign-in, when it is known. */
+  earlier?: string;
+  /** The account Grok's own program is signed in to. `same`: the earlier sign-in's own account. */
+  account?: { id: string; name: string; same: boolean };
+  /** The Grok on this computer is too old to run bots. */
+  update?: true;
+  /** The owner may say "Not now" (false) or said it (true: only Settings shows the card). Absent once the earlier sign-in stops working. */
+  later?: boolean;
+}
+/** The move waits for the owner, so it counts in Needs you. */
+export const grokMoveOwed = (move: GrokPlanMoveReading | undefined): boolean =>
+  Boolean(move && !move.later && (move.pressed ? move.users.some(user => user.otherModel) : move.users.length));
+
 /** Everything the checklist measures. Re-measured on every read: nothing in
  *  here is remembered from an earlier answer, and no field may be supplied
  *  by a model or by the request body. */
@@ -298,6 +321,12 @@ export interface SetupLiveState {
    * defect. These are offered instead: see `setupSignedOutReading`.
    */
   signedOutAgents: readonly SetupAgentReading[];
+  /** The earlier Grok plan sign-in is still on this computer. */
+  grokMove?: GrokPlanMoveReading;
+  /** Engines that are here and ready whose sign-in could not be read. Neither claimed nor called signed out. */
+  unreadAgents?: readonly SetupAgentReading[];
+  /** A first probe still in flight says nothing about installation or sign-in. */
+  pendingAgents?: readonly string[];
   /** Grok Bot data found on this computer (slice F), read live, never
    *  persisted. null means the offer has no count yet. */
   moveIn?: { grok: number | null };
@@ -612,11 +641,7 @@ export function setupStepDone(step: SetupStep, recorded: SetupStepState, live: S
       // replies going back months and has chosen nothing today.
       return setupStepAnswered(recorded);
     case "flow":
-      // The chosen job produced a result. The job itself, the text typed into
-      // it and the parsed items are NOT persisted anywhere and must not be:
-      // restoring a half-typed day into a box the person has forgotten about
-      // is worse than asking again. A restart mid-job returns to `chat` with
-      // the jobs re-tagged from live state.
+      // Drafts stay outside the strict v3 checklist until the job produces a result.
       return setupStepAnswered(recorded);
   }
 }
@@ -866,6 +891,7 @@ export interface SetupStepView extends SetupStepState {
 }
 
 export interface SetupView {
+  shortStart?: boolean;
   version: number;
   startedAt: number;
   chiefBotId?: string;
@@ -896,6 +922,11 @@ export interface SetupView {
    *  offer the sign-in instead of claiming them or pretending they are not
    *  there. Never counted as an agent: see `SetupLiveState.signedOutAgents`. */
   signedOutAgents: readonly SetupAgentReading[];
+  grokMove?: GrokPlanMoveReading;
+  /** Engines whose sign-in could not be read: see `SetupLiveState.unreadAgents`. */
+  unreadAgents?: readonly SetupAgentReading[];
+  /** A first probe still in flight says nothing about installation or sign-in. */
+  pendingAgents?: readonly string[];
   /** Grok Bot data found on this computer, in memory only (slice F). */
   moveIn: { grok: number | null };
   moveInPending?: true;
@@ -1001,6 +1032,9 @@ export function setupView(state: SetupState, live: SetupLiveState): SetupView {
     engine: live.bundledEngine,
     agents: live.agents,
     signedOutAgents: live.signedOutAgents,
+    ...(live.grokMove ? { grokMove: live.grokMove } : {}),
+    ...(live.unreadAgents?.length ? { unreadAgents: live.unreadAgents } : {}),
+    ...(live.pendingAgents?.length ? { pendingAgents: live.pendingAgents } : {}),
     moveIn: { grok: live.moveIn?.grok === null ? null : Number.isInteger(live.moveIn?.grok) && (live.moveIn?.grok ?? 0) > 0 ? (live.moveIn?.grok ?? 0) : 0 },
     ...(live.moveInPending ? { moveInPending: true } : {}),
     ...(live.moveInReading ? { moveInReading: true } : {}),

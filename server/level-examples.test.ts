@@ -160,7 +160,7 @@ function otherStop(cell: OtherCell, call: Call, mark: "clean" | "marked", who: W
     case "asks-payment-refused": return kind === "pay" ? "refused" : "asks";
     case "asks-payment-refused-if-outside": return kind === "pay" && outside ? "refused" : "asks";
     case "asks-unless-routine-grant": return kind === "pay" && outside ? "refused" : "asks";
-    // These are the connected-tool fixtures above. Built-in mail and unplaced deletes can run.
+    // These are the connected-tool fixtures above. Built-in mail has its own policy.
     case "can-run":
       if (who === "routine") return kind === "message" || (kind === "pay" && outside) ? "refused" : "goes-ahead";
       if (who === "owner-channel") return outside && kind !== "delete" ? "refused" : "goes-ahead";
@@ -219,11 +219,11 @@ describe("the owner's message from a channel", () => {
 
 describe("a webhook from another app", () => {
   const other = OTHER_ROWS.find(row => row.id === "other-channel-or-webhook")!;
-  it("No limits can run a webhook delete with no common scope without asking", () => {
+  it("No limits asks for a webhook delete even without a common grant scope", () => {
     const call = bash("rm ~/Documents/old.txt ~/Downloads/old.txt");
     expect(classifyStopLine(call.tool, call.input, call.summary, place)).toMatchObject({ kind: "delete", place: undefined });
     for (const [, read] of MARKS)
-      expect(judge("webhook", atLevel("unlimited"), call, { ...WEBHOOK_TURN, ...read })).toBe("goes-ahead");
+      expect(judge("webhook", atLevel("unlimited"), call, { ...WEBHOOK_TURN, ...read })).toBe("asks");
   });
   it("Full access trigger link: no clean-turn exception", () => { checkFullCleanNote(other, "full-clean-local", "webhook", atLevel("full"), WEBHOOK_TURN, false); });
   for (const level of LEVEL_IDS) it(`${level}`, () => {

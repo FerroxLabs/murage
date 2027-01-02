@@ -406,3 +406,10 @@ describe("how much of this repo's engine catalogs the snapshot can actually pric
     expect(isPriceUnknown(auto!)).toBe(false);
   });
 });
+
+it.each(["gpt-5.6-sol", "gpt-5.6"])("the OpenAI picker price for %s agrees with the published Sol rate", id => {
+  const options = [{ id, label: id, provider: "openai" }];
+  const [sol] = pickerModels(engine(options, { instanceId: "codex", driverKind: "codex" }), []);
+  expect(sol?.pricing).toMatchObject({ inputPerMillion: 5, outputPerMillion: 30 });
+  expect(dollarOfTokens(sol?.pricing)).toBe("$1 ≈ 33K output tokens");
+});

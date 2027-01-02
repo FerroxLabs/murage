@@ -52,21 +52,23 @@ export interface ModelSignInsOptions {
 /** Backstop for a key whose turn never released it. */
 const GATEWAY_KEY_IDLE_MS = 6 * 60 * 60 * 1000;
 
-export function planLimitLine(provider: string, until: number | undefined): string {
+export function planLimitLine(provider: string, until: number | null | undefined): string {
   const plan = provider === "chatgpt" ? "ChatGPT" : "Grok";
-  const when = until ? ` until ${new Date(until).toLocaleString()}` : "";
+  const when = until ? ` until ${new Date(until).toLocaleString()}` : ". The reset time is unknown";
   return `Your ${plan} plan limit is reached. Work that uses it is paused${when}. Murage did not switch to another provider.`;
 }
 
 export function needsSignInLine(provider: string): string {
-  return `Your ${provider === "chatgpt" ? "ChatGPT" : "Grok"} sign-in ended. Sign in again in Settings, Models.`;
+  return `Your ${provider === "chatgpt" ? "ChatGPT" : "Grok"} sign-in ended. Sign in again in Settings, AI subscriptions.`;
 }
 
 export class ModelSignIns {
+  /** The desktop handed over its sign-ins at least once, so a missing one is signed out and not still on its way. */
+  received = false;
   private entries = new Map<SignInPreset, Entry>();
   /** gateway key -> the connection and sign-in revision it was issued for */
   private readonly keys = new Map<string, { id: string; revision: string; lastUsed: number }>();
-  private readonly paused = new Map<string, number>();
+  private readonly paused = new Map<string, { expires: number; reset: number | null }>();
   private readonly waiters = new Map<SignInPreset, Set<(ok: boolean) => void>>();
   private readonly options: ModelSignInsOptions;
   private planRefusals: { revision: string; plan?: string; models: Map<string, number> } | undefined;
@@ -127,11 +129,14 @@ export class ModelSignIns {
     const changed: string[] = [], refreshed: SignInPreset[] = [], ended: SignInPreset[] = [];
     for (const provider of SIGNIN_PROVIDERS) {
       const before = this.entries.get(provider), after = next.get(provider);
-      if (before?.revision !== after?.revision || before?.state !== after?.state) changed.push(SIGNIN_CONNECTION_IDS[provider]);
+      const id = SIGNIN_CONNECTION_IDS[provider];
+      if (before?.revision !== after?.revision || before?.state !== after?.state || before?.accountId !== after?.accountId) {
+        changed.push(id);
+        this.paused.delete(id);
+        for (const [key, issued] of this.keys) if (issued.id === id) this.keys.delete(key);
+      }
       if (after?.accessToken && after.accessToken !== before?.accessToken) refreshed.push(provider);
       else if (!after?.accessToken || after.state !== "connected") ended.push(provider);
-      // A new account or a sign-out ends any pause the old one hit.
-      if (before?.revision !== after?.revision) this.paused.delete(SIGNIN_CONNECTION_IDS[provider]);
     }
     const chatgpt = next.get("chatgpt");
     if (this.planRefusals && (chatgpt?.state !== "connected" || chatgpt.revision !== this.planRefusals.revision)) {
@@ -141,6 +146,7 @@ export class ModelSignIns {
         catch { /* A new sign-in uses a new revision. */ }
       }
     }
+    this.received = true;
     this.entries = next;
     for (const provider of refreshed) { for (const wake of this.waiters.get(provider) ?? []) wake(true); this.waiters.delete(provider); }
     for (const provider of ended) { for (const wake of this.waiters.get(provider) ?? []) wake(false); this.waiters.delete(provider); }
@@ -168,9 +174,19 @@ export class ModelSignIns {
   info(id: string): SignInConnectionInfo | undefined {
     const entry = this.entryFor(id);
     if (!entry) return undefined;
-    const pausedUntil = this.pausedUntil(id);
+    const pause = this.activePause(id);
     return { provider: entry.provider, state: entry.state, unofficial: entry.provider === "supergrok",
-      ...(entry.email ? { email: entry.email } : {}), ...(entry.plan ? { plan: entry.plan } : {}), ...(pausedUntil ? { pausedUntil } : {}) };
+      ...(entry.email ? { email: entry.email } : {}), ...(entry.plan ? { plan: entry.plan } : {}),
+      ...(pause && (pause.reset === null ? { retryAt: pause.expires } : { pausedUntil: pause.reset })) };
+  }
+
+  /** A token can rotate during one request. A login, account or plan change ends it. */
+  samePlan(id: string): () => boolean {
+    const { revision, accountId, plan } = this.entryFor(id) ?? {};
+    return () => {
+      const current = this.entryFor(id);
+      return current?.state === "connected" && current.revision === revision && current.accountId === accountId && current.plan === plan;
+    };
   }
 
   /** The live plan token for the gateway's upstream call. Never for engines. */
@@ -213,12 +229,19 @@ export class ModelSignIns {
     return true;
   }
 
-  pause(id: string, until: number): void { this.paused.set(id, until); }
-  pausedUntil(id: string): number | undefined {
-    const until = this.paused.get(id);
-    if (until === undefined) return undefined;
-    if (until <= this.now()) { this.paused.delete(id); return undefined; }
-    return until;
+  pause(id: string, reset: number | null): void {
+    // Keep throttling undated refusals locally without publishing the cooldown as a reset.
+    this.paused.set(id, { expires: reset ?? this.now() + 15 * 60_000, reset });
+  }
+  /** undefined means active, null means paused without a provider reset time. */
+  pausedUntil(id: string): number | null | undefined {
+    return this.activePause(id)?.reset;
+  }
+  activePause(id: string) {
+    const pause = this.paused.get(id);
+    if (!pause) return undefined;
+    if (pause.expires <= this.now()) { this.paused.delete(id); return undefined; }
+    return pause;
   }
 
   /** Ask main for a new token and wait for one different from `stale`.

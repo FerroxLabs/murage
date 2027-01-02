@@ -10,12 +10,52 @@ import {releaseEngines,selectFixtureModel} from './release-engines.mjs';
 import {shippedEngineSpecs} from './engine-inventory.mjs';
 import {removeTempDirSync} from '../../server/testing/cleanup.ts';
 import {isFluxModel} from '../../server/flux-surface.ts';
-test('P3 every shipped engine selects an advertised native route on an isolated catalogue', {timeout:180000},async()=>{
+import {EMPTY_CATALOG_RETRY_MS,ProviderRegistry} from '../../server/harness/registry.ts';
+import {makeFakeDriver} from '../../server/testing/fake-driver.ts';
+import {mergeLocalInject} from '../../server/drivers/local-inject.ts';
+import {configureLocalServerStore,writeLocalServers} from '../../server/local-servers.ts';
+
+test('Check again discovers a saved local model during a background catalogue refresh',{timeout:30000},async()=>{
+ const root=mkdtempSync(join(tmpdir(),'gnl-catalogue-refresh-'));
+ const driver=makeFakeDriver({kind:'qwenAgent'}).driver;
+ let now=0;
+ const registry=new ProviderRegistry([driver],()=>now);
+ const backgroundStarted=Promise.withResolvers(),release=Promise.withResolvers();
+ const apiBase='http://127.0.0.1:1/v1',id='srv_fixture0001',model='fixture-model';
+ const empty={default:'',options:[]};
+ try{
+  configureLocalServerStore(root);
+  writeLocalServers([{id,name:'Fixture',kind:'openai',apiBase,createdAt:1,updatedAt:1}]);
+  await registry.load({qwen:{driver:driver.driverKind}});
+  const instance=registry.get('qwen');
+  instance.models=empty;
+  instance.refreshModels=async ({manual})=>{
+   if(!manual){backgroundStarted.resolve();await release.promise;}
+   instance.models=await mergeLocalInject(empty,{},async url=>url===`${apiBase}/models`
+    ? Response.json({data:[{id:model}]}) : new Response(null,{status:404}));
+  };
+  now=EMPTY_CATALOG_RETRY_MS;
+  const background=registry.refreshModelCatalogs();
+  await backgroundStarted.promise;
+  const checkAgain=registry.describe({catalogs:'fresh'});
+  release.resolve();
+  await background;
+  const [checked]=await checkAgain;
+  assert.ok(checked.models.options.some(option=>option.id===`${id}::${model}`),'Check again must include the saved server model');
+ }finally{release.resolve();await registry.disposeAll();configureLocalServerStore(null);removeTempDirSync(root);}
+});
+
+test('P3 every shipped engine selects an advertised native route on an isolated catalogue', {timeout:180000},async t=>{
  const out=mkdtempSync(join(tmpdir(),'gnl-catalogue-')),configs=releaseEngines();let fixture,succeeded=false;
  try{
-  const specs=shippedEngineSpecs().map(spec=>({...spec,...configs[spec.id],path:configs[spec.id].cli,requestedModel:configs[spec.id].model}));
+  const specs=shippedEngineSpecs().map(spec=>({...spec,...configs[spec.id],path:configs[spec.id].cli,
+   requestedModel:['qwen','hermes'].includes(spec.id)?'srv_fixture0001::fake-model':configs[spec.id].model}));
+  const bootStarted=performance.now();
   fixture=await launchLive(out,specs);
+  const listingStarted=performance.now();
+  t.diagnostic(`Fixture boot: ${Math.round(listingStarted-bootStarted)} ms`);
   const {instances}=await fixture.client.api('GET','/api/instances?fresh=1');
+  t.diagnostic(`Explicit catalogue refresh: ${Math.round(performance.now()-listingStarted)} ms`);
   assert.equal(specs.length,28);
   const failures=[];
   for(const spec of specs){try{

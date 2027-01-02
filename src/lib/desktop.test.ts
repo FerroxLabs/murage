@@ -56,4 +56,14 @@ describe("desktop capability cache", () => {
     await expect(pending).resolves.toBe(ready);
     await expect(desktop.loadDesktopCapabilities()).resolves.toBe(ready);
   });
+
+  it("does not keep a failed answer: the next question asks the computer again", async () => {
+    const ready = capabilities("ready");
+    const getCapabilities = vi.fn().mockRejectedValueOnce(new Error("no answer")).mockResolvedValue(ready);
+    vi.stubGlobal("window", { muragebox: { platform: "darwin", getCapabilities } });
+    vi.resetModules();
+    const desktop = await import("./desktop");
+    expect((await desktop.loadDesktopCapabilities()).host.platform).toBe("other");
+    await expect(desktop.loadDesktopCapabilities()).resolves.toBe(ready);
+  });
 });

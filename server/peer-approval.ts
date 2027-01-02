@@ -224,6 +224,12 @@ export function peerApprovalHolder(requestId: string): { threadId: string; fromB
   return pending ? { threadId: pending.threadId, fromBotId: pending.fromBotId, allowKey: pending.allowKey } : undefined;
 }
 
+/** Is this thread's turn held by the owner's answer to contact another bot, or to go past its limit? A hand-off's card holds no turn. */
+export function peerAskWaiting(threadId: string): boolean {
+  for (const pending of pendingComms.values()) if (pending.threadId === threadId && !pending.allowKey.startsWith("delegate_bot:")) return true;
+  return false;
+}
+
 /** Drop every approval waiting on a bot that no longer exists (or is being
  * deleted), cancelling it so the caller's turn doesn't wait out the timeout. */
 export function cancelPeerApprovalsFor(botId: string): void {

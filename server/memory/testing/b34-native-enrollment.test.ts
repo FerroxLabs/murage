@@ -10,7 +10,16 @@ import { builtAddonPath } from "../../testing/engine-exclusion-fake.ts";
 
 it("B34's real native addon establishes measured coverage through authenticated absent enrollment", async () => {
   const meter = new URL("../../io-meter.ts", import.meta.url).href;
+  const acl = new URL("../../sentinel/win-acl.ts", import.meta.url).href;
+  const icacls = join(process.env.SystemRoot ?? process.env.SYSTEMROOT ?? "C:\\Windows", "System32", "icacls.exe");
   const instrumentationSource = `
+    if (process.platform === "win32") {
+      const { currentUserSid, defaultRunner, windowsAclRestrict } = await import(${JSON.stringify(acl)});
+      if (!windowsAclRestrict(process.env.MURAGE_DATA_DIR)) throw Error("B34 fixture requires a private data folder");
+      const sid = currentUserSid();
+      if (!sid) throw Error("B34 fixture requires the process user");
+      defaultRunner(${JSON.stringify(icacls)}, [process.env.MURAGE_DATA_DIR, "/setowner", "*" + sid, "/q"]);
+    }
     const observation = setInterval(async () => {
       const { ioMeterCoverageKnown } = await import(${JSON.stringify(meter)});
       const known = ioMeterCoverageKnown();

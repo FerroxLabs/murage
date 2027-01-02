@@ -175,7 +175,7 @@ describe("Flux email answers, one row per code (1.0.11)", () => {
 
   it("send results: the owner's activity line and the bot's line say what to do for scope, switch and plan", () => {
     expect(activityLine("refused", null, "email_scope_required")).toBe("Not sent: sign in with Flux to connect email");
-    expect(activityLine("refused", null, "email_not_enabled")).toBe("Not sent: turn on email in Settings > Bot email");
+    expect(activityLine("refused", null, "email_not_enabled")).toBe("Not sent: turn on email in Settings > Connected apps > Bot email");
     expect(activityLine("refused", null, "premium_locked")).toBe("Not sent: your plan doesn't include email");
     expect(activityLine("refused", null, "invalid_recipient")).toBe("Not sent: Flux did not accept it");
     expect(codeLine("premium_locked")).toBe(EMAIL_LINES.notInPlan);

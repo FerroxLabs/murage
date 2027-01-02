@@ -98,7 +98,7 @@ describe('C1 outcomes: a press ends in exactly one of five states', () => {
     await clickFirst();
     expect(world.previews).toEqual([{ thread: { threadId: 't1', requestIds: ['r1', 'r2', 'r3'] } }]);
     expect(world.applies).toEqual([{ batchId: 'b1', requestIds: ['r1', 'r3'] }]);
-    expect(line()).toContain('Approved 2.');
+    expect(line()).toContain('Approval sent for 2 requests.');
     expect(line()).toContain('1 waits for you to press Allow.');
     expect(line()).not.toContain('Press Approve all for the rest.');
   });
@@ -109,7 +109,7 @@ describe('C1 outcomes: a press ends in exactly one of five states', () => {
     mount(queue(all)); await flush();
     await clickFirst();
     expect(world.applies[0]!.requestIds).toEqual(ids(1, 25));
-    expect(line()).toContain('Approved 25.');
+    expect(line()).toContain('Approval sent for 25 requests.');
     expect(line()).toContain('Press Approve all for the rest.');
   });
 
@@ -208,7 +208,7 @@ describe('C2 two presses on a stable list never both say "changed"', () => {
     const first = line();
     await clickFirst();
     const second = line();
-    expect(first).toContain('Approved 2.');
+    expect(first).toContain('Approval sent for 2 requests.');
     expect(second).toBe('Nothing left to approve.');
     expect([first, second].filter((text) => text.includes('The list changed'))).toEqual([]);
   });
@@ -267,7 +267,7 @@ describe('C5 recovery: excluded or unshown cards never block the shown ones', ()
     await clickFirst();
     expect(world.previews.map((p) => p.thread!.requestIds.length)).toEqual([200, 2]);
     expect(world.applies).toEqual([{ batchId: 'b2', requestIds: ['r201', 'r202'] }]);
-    expect(line()).toContain('Approved 2.');
+    expect(line()).toContain('Approval sent for 2 requests.');
     expect(line()).toContain('200 wait for you to press Allow.');
   });
 
@@ -306,7 +306,7 @@ describe('C6 the button after a result', () => {
     fate(all, 'eligible');
     mount(queue(all)); await flush();
     await clickFirst();
-    expect(line()).toContain('Approved 25.');
+    expect(line()).toContain('Approval sent for 25 requests.');
     expect(buttons()).toHaveLength(1);
     expect(buttons()[0]!.disabled).toBe(false);
     expect(buttons()[0]!.textContent).toBe('Approve all');
@@ -328,7 +328,7 @@ describe('C7 a press answers the requests that were on the list when it was show
     await press();
     expect(world.previews).toEqual([{ thread: { threadId: 't1', requestIds: ['r1', 'r2'] } }]);
     expect(world.applies.map((a) => a.requestIds)).toEqual([['r1', 'r2']]);
-    expect(line()).toContain('Approved 2.');
+    expect(line()).toContain('Approval sent for 2 requests.');
     expect(line()).toContain('Press Approve all for the rest.');
     view.rerender(queue(['r3', 'r4'])); await flush();
     await press();

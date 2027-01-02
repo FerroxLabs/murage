@@ -1,0 +1,120 @@
+{
+  "version": 1,
+  "reviewer": {
+    "kind": "agent",
+    "name": "cl-1029-signinnotice-copyrev",
+    "account": "claude opus subagent, fresh read-only copy seat for cl-1029-signinnotice: the three lines about a question waiting after a sign-in, in eight languages; wrote none of them, and proposed the three Hindi replacement texts"
+  },
+  "author": "cl-1029-signinnotice",
+  "date": "2027-01-01",
+  "base": "69265125f177028851ba75ce138af100e16591b0",
+  "scope": "question waiting after a sign-in",
+  "strings": {
+    "en:memoryRecall.signInWaiting": {
+      "text": "You're signed in to {engine} now. This question wasn't sent yet. Press Send again and it's on its way.",
+      "en": "You're signed in to {engine} now. This question wasn't sent yet. Press Send again and it's on its way.",
+      "verdict": "pass"
+    },
+    "en:signInWindow.waitingOne": {
+      "text": "You're signed in. 1 question is waiting in your chat. Open it and press Send again.",
+      "en": "You're signed in. 1 question is waiting in your chat. Open it and press Send again.",
+      "verdict": "pass"
+    },
+    "en:signInWindow.waitingMany": {
+      "text": "{count} questions are waiting in your chats. Open each one and press Send again.",
+      "en": "{count} questions are waiting in your chats. Open each one and press Send again.",
+      "verdict": "pass"
+    },
+    "de:memoryRecall.signInWaiting": {
+      "text": "Du bist jetzt bei {engine} angemeldet. Diese Frage wurde noch nicht gesendet. Drücke auf „Erneut senden“, dann geht sie raus.",
+      "en": "You're signed in to {engine} now. This question wasn't sent yet. Press Send again and it's on its way.",
+      "verdict": "pass"
+    },
+    "de:signInWindow.waitingOne": {
+      "text": "Du bist angemeldet. 1 Frage wartet in deinem Chat. Öffne ihn und drücke auf „Erneut senden“.",
+      "en": "You're signed in. 1 question is waiting in your chat. Open it and press Send again.",
+      "verdict": "pass"
+    },
+    "de:signInWindow.waitingMany": {
+      "text": "{count} Fragen warten in deinen Chats. Öffne jeden Chat und drücke auf „Erneut senden“.",
+      "en": "{count} questions are waiting in your chats. Open each one and press Send again.",
+      "verdict": "pass"
+    },
+    "es:memoryRecall.signInWaiting": {
+      "text": "Ya has iniciado sesión en {engine}. Esta pregunta aún no se ha enviado. Pulsa Enviar de nuevo y saldrá enseguida.",
+      "en": "You're signed in to {engine} now. This question wasn't sent yet. Press Send again and it's on its way.",
+      "verdict": "pass"
+    },
+    "es:signInWindow.waitingOne": {
+      "text": "Has iniciado sesión. Hay 1 pregunta esperando en tu chat. Ábrelo y pulsa Enviar de nuevo.",
+      "en": "You're signed in. 1 question is waiting in your chat. Open it and press Send again.",
+      "verdict": "pass"
+    },
+    "es:signInWindow.waitingMany": {
+      "text": "Hay {count} preguntas esperando en tus chats. Abre cada uno y pulsa Enviar de nuevo.",
+      "en": "{count} questions are waiting in your chats. Open each one and press Send again.",
+      "verdict": "pass"
+    },
+    "fr:memoryRecall.signInWaiting": {
+      "text": "Tu es maintenant connecté à {engine}. Cette question n’a pas encore été envoyée. Appuie sur Renvoyer et elle part tout de suite.",
+      "en": "You're signed in to {engine} now. This question wasn't sent yet. Press Send again and it's on its way.",
+      "verdict": "pass"
+    },
+    "fr:signInWindow.waitingOne": {
+      "text": "Tu es connecté. 1 question attend dans ton chat. Ouvre-le et appuie sur Renvoyer.",
+      "en": "You're signed in. 1 question is waiting in your chat. Open it and press Send again.",
+      "verdict": "pass"
+    },
+    "fr:signInWindow.waitingMany": {
+      "text": "{count} questions attendent dans tes chats. Ouvre chacun d’eux et appuie sur Renvoyer.",
+      "en": "{count} questions are waiting in your chats. Open each one and press Send again.",
+      "verdict": "pass"
+    },
+    "ja:memoryRecall.signInWaiting": {
+      "text": "{engine} にサインインしました。この質問はまだ送信されていません。「もう一度送信」を押すと送信されます。",
+      "en": "You're signed in to {engine} now. This question wasn't sent yet. Press Send again and it's on its way.",
+      "verdict": "pass"
+    },
+    "ja:signInWindow.waitingOne": {
+      "text": "サインインしました。チャットで 1 件の質問が送信を待っています。チャットを開いて「もう一度送信」を押してください。",
+      "en": "You're signed in. 1 question is waiting in your chat. Open it and press Send again.",
+      "verdict": "pass"
+    },
+    "ja:signInWindow.waitingMany": {
+      "text": "チャットで {count} 件の質問が送信を待っています。それぞれのチャットを開いて「もう一度送信」を押してください。",
+      "en": "{count} questions are waiting in your chats. Open each one and press Send again.",
+      "verdict": "pass"
+    },
+    "pt-br:memoryRecall.signInWaiting": {
+      "text": "Você já entrou no {engine}. Esta pergunta ainda não foi enviada. Pressione Enviar de novo e ela segue na hora.",
+      "en": "You're signed in to {engine} now. This question wasn't sent yet. Press Send again and it's on its way.",
+      "verdict": "pass"
+    },
+    "pt-br:signInWindow.waitingOne": {
+      "text": "Você entrou. Há 1 pergunta esperando no seu chat. Abra o chat e pressione Enviar de novo.",
+      "en": "You're signed in. 1 question is waiting in your chat. Open it and press Send again.",
+      "verdict": "pass"
+    },
+    "pt-br:signInWindow.waitingMany": {
+      "text": "Há {count} perguntas esperando nos seus chats. Abra cada um e pressione Enviar de novo.",
+      "en": "{count} questions are waiting in your chats. Open each one and press Send again.",
+      "verdict": "pass"
+    },
+    "zh:memoryRecall.signInWaiting": {
+      "text": "你现在已登录 {engine}。这个问题还没有发送。点击“重新发送”，它就会发出。",
+      "en": "You're signed in to {engine} now. This question wasn't sent yet. Press Send again and it's on its way.",
+      "verdict": "pass"
+    },
+    "zh:signInWindow.waitingOne": {
+      "text": "你已登录。你的聊天中有 1 个问题在等待发送。请打开聊天并点击“重新发送”。",
+      "en": "You're signed in. 1 question is waiting in your chat. Open it and press Send again.",
+      "verdict": "pass"
+    },
+    "zh:signInWindow.waitingMany": {
+      "text": "你的聊天中有 {count} 个问题在等待发送。请逐个打开并点击“重新发送”。",
+      "en": "{count} questions are waiting in your chats. Open each one and press Send again.",
+      "verdict": "pass"
+    }
+  },
+  "files": {}
+}

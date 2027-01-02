@@ -181,11 +181,14 @@ beforeAll(async () => {
   }
   headers = { "x-murage-surface": "desktop", "x-murage-surface-secret": (await api("GET", "/api/desktop-secret")).body.secret };
   model = (await api("GET", "/api/instances")).body.instances.find((instance: any) => instance.instanceId === "verification").models.options[0].id;
+  expect((await api("POST", "/api/memory/action", { action: "configure", mode: "active", extractorInstanceId: "verification" })).status).toBe(200);
 }, 60_000);
 afterAll(async () => { await fixture?.close(); });
 afterEach(({ task }) => {
   if (task.result?.state === 'fail' && fixture && existsSync(fixture.info.logPath))
     console.error(readFileSync(fixture.info.logPath, 'utf8').slice(-20_000));
+  // A new child must never replay a command from this child's count window.
+  if (fixture) rmSync(file("count-control.json"), { force: true });
 });
 
 // A read is flat when its cost at 100,000 is within 2x + 0.5 ms of its cost at 10,000: an indexed seek costs

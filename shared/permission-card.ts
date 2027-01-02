@@ -1,4 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
+/** Display only. The answer text may be withheld on any reader's copy. */
+export type SettledOutcome = 'allowed' | 'denied' | 'answered' | 'skipped' | 'expired' | 'closed' | 'unconfirmed' | 'restarted';
+
 /** Shared by the SQL seam, guards, renderer and inventory. S0 contract. */
 export const PERMISSION_CARD_KINDS = Object.freeze(['options'] as const);
 export const PERMISSION_CARD_KEYS = Object.freeze([

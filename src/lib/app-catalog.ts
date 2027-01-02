@@ -155,7 +155,7 @@ export function collapseDuplicateCards<T extends Pick<AppCard, "slug" | "label" 
 /** Cards that match what is typed, for lists already on screen. */
 export function matchesSearch(card: AppCard, query: string): boolean {
   const q = query.trim().toLowerCase();
-  return !q || `${card.label} ${card.slug} ${card.blurb}`.toLowerCase().includes(q);
+  return !q || `${card.label} ${card.slug} ${card.blurbFull ?? card.blurb}`.toLowerCase().includes(q);
 }
 
 /** The long tail's line in the panel. */
@@ -229,4 +229,32 @@ export function catalogSections(
   }
   if (apps.length) sections.push({ id: "all", apps: [...apps] });
   return sections;
+}
+
+// The nine Settings groups include the built-in cards even before the service supplies categories.
+const appGroups = {
+  mail: "gmail googlecalendar outlook calendly cal",
+  files: "googledrive googledocs googlesheets notion dropbox one_drive airtable box coda confluence googlephotos",
+  chat: "slack microsoft_teams discord telegram whatsapp zoom googlemeet miro",
+  sales: "hubspot salesforce pipedrive zoho attio apollo close zoominfo lemlist instantly pandadoc docusign",
+  money: "stripe quickbooks xero freshbooks zoho_invoice zoho_books square paypal brex ramp harvest gusto bamboohr bexio servicem8",
+  market: "mailchimp sendgrid klaviyo beehiiv linkedin twitter x youtube instagram facebook reddit tiktok canva figma googleads google_analytics semrush ahrefs webflow eventbrite brevo",
+  work: "asana trello jira linear clickup monday todoist basecamp wrike smartsheet googletasks toodledo",
+  build: "github gitlab bitbucket sentry supabase vercel posthog zapier",
+  support: "intercom zendesk freshdesk twilio typeform shopify google_maps",
+};
+export const appCategories = Object.keys(appGroups) as (keyof typeof appGroups)[];
+const groupBySlug = new Map(appCategories.flatMap(group => appGroups[group].split(" ").map(slug => [slug, group] as const)));
+const groupNames = {
+  mail: /mail|calendar|schedul/i, files: /file|storage|document|note|spreadsheet/i,
+  chat: /chat|messag|communicat|meeting|conferenc/i, sales: /sales|crm|customer relationship/i,
+  money: /financ|payment|accounting|money|billing/i, market: /marketing|social/i,
+  work: /project|task|productivity/i, build: /build|develop|coding|devops/i,
+  support: /support|shop|commerce|help.?desk/i,
+};
+
+export function groupedApp(card: AppCard): AppCard {
+  const group = groupBySlug.get(card.slug);
+  const categories = group ? [group] : appCategories.filter(key => card.categories?.some(name => groupNames[key].test(name)));
+  return { ...card, categories };
 }

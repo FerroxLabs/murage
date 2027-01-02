@@ -476,6 +476,17 @@ async function seedRows(index: MemoryIndex, rows: Parameters<MemoryIndex["applyB
   }
 }
 
+it("a history search reports incomplete coverage when the index cannot return the wider page", async () => {
+  const scope = ensureScope("bot", "a");
+  readable("older", scope, QUERY);
+  const lexical = vi.fn().mockResolvedValueOnce({ hits: [{ id: "older", version: 1, score: 1 }], more: true }).mockResolvedValue(null);
+  const answer = await searchMemory(QUERY, accessOf(), emptyBridge, {
+    allowance: LineageAllowance.tool(1_000_000_000), caller: "tool", historical: true, lexical,
+  });
+  expect(lexical).toHaveBeenCalledTimes(2);
+  expect(answer).toMatchObject({ hits: [expect.objectContaining({ id: "older" })], partial: true, coverageComplete: false });
+});
+
 // M02p: a search with a time range reads on until its range is met. Reading on ranks more records, and those the wider read adds may stand first.
 it.each(["early-", "prior-"])("a search with a time range finds the oldest matches the first time, wherever their names sort (%s)", async prefix => {
   const scope = ensureScope("bot", "a");
@@ -489,9 +500,15 @@ it.each(["early-", "prior-"])("a search with a time range finds the oldest match
   const index = await inheritedWorld(rows);
   try {
     const search = () => searchMemory(QUERY, accessOf(), emptyBridge, { allowance: LineageAllowance.tool(1_000_000_000), caller: "tool", historical: true, limit: 20, keep: hit => hit.recordedAt < 100 });
-    const first = await search(), again = await search();
-    expect(first.partial).toBeUndefined();
-    expect(first.hits.map(hit => hit.id).sort()).toEqual(ids);
-    expect(again.hits.map(hit => hit.id)).toEqual(first.hits.map(hit => hit.id));
-  } finally { await index.close(); }
+    // Compare both page orders at the same instant. Deadline expiry is exercised separately above.
+    vi.useFakeTimers({ toFake: ["Date", "performance"] });
+    const timer = vi.spyOn(AbortSignal, "timeout").mockReturnValue(new AbortController().signal);
+    try {
+      const first = await search(), again = await search();
+      expect(again.partial).toBeUndefined();
+      expect(first.partial).toBeUndefined();
+      expect(first.hits.map(hit => hit.id).sort()).toEqual(ids);
+      expect(again.hits.map(hit => hit.id)).toEqual(first.hits.map(hit => hit.id));
+    } finally { timer.mockRestore(); }
+  } finally { vi.useRealTimers(); await index.close(); }
 }, 60_000);

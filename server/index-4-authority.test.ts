@@ -25,8 +25,9 @@ import { removeTempDirSync } from "./testing/cleanup.ts";
 // harness points its build at a fake broker when this is set.
 vi.hoisted(() => { process.env.MURAGE_TEST_FAKE_FLUX_BROKER = "1"; });
 import { browserOwnerFields } from "../src/lib/browser-owner-request.ts";
-import { BASE, SERVER_DIR, indexDisplayApis, browserMount, browserNativeEvents, browserSession, fakeClaudeDump, home, readJsonFileWhenReady, startInternalFixtureTurn, stopFixtureTurn } from "./testing/index-harness.ts";
+import { BASE, DESKTOP_HEADERS, SERVER_DIR, indexDisplayApis, browserMount, browserNativeEvents, browserSession, fakeClaudeDump, home, readJsonFileWhenReady, startInternalFixtureTurn, stopFixtureTurn, waitForLineageSettled } from "./testing/index-harness.ts";
 import { browserEngineRefusesHost } from "./testing/index-harness.ts";
+import { openSse } from "./testing/sse.ts";
 
 /** bots.json carries a per-save checkpoint token on every record (store.ts persistedBotsJson, turnStateBase); a save rewrites it for
  * bots it did not touch, so "existing bots are unchanged" compares them without that one token and with everything else exact. */
@@ -69,7 +70,7 @@ describe("internal capability authority", () => {
       const messages = (await api("GET", `/api/threads/${bot.threadId}/messages?limit=50`)).body.messages as any[];
       expect(messages.some((m) => m.kind === "activity" && String(m.tool?.name ?? "").startsWith("You allowed"))).toBe(false);
     } finally {
-      await api("POST", `/api/bots/${bot.id}/interrupt`, {});
+      await desktopApi("POST", `/api/bots/${bot.id}/interrupt`, {});
     }
   });
 
@@ -107,7 +108,7 @@ describe("internal capability authority", () => {
       expect(await youAllowed()).toBe(false);
       await stopFixtureTurn(bot.id, { dump: launch });
     } finally {
-      await api("POST", `/api/bots/${bot.id}/interrupt`, {});
+      await desktopApi("POST", `/api/bots/${bot.id}/interrupt`, {});
     }
   });
 
@@ -133,7 +134,7 @@ describe("internal capability authority", () => {
       const messages = (await api("GET", `/api/threads/${bot.threadId}/messages?limit=50`)).body.messages as any[];
       expect(messages.some((m) => m.kind === "activity" && String(m.tool?.name ?? "").startsWith("You allowed"))).toBe(false);
     } finally {
-      await api("POST", `/api/bots/${bot.id}/interrupt`, {});
+      await desktopApi("POST", `/api/bots/${bot.id}/interrupt`, {});
     }
   });
 
@@ -167,7 +168,7 @@ describe("internal capability authority", () => {
       const state = (await desktopApi("GET", "/api/bots")).body.bots.find((item: { id: string }) => item.id === bot.id);
       expect(state.messages.filter((message: { artifactIds?: string[] }) => message.artifactIds?.includes(id))).toHaveLength(1);
     } finally {
-      await api("POST", `/api/bots/${bot.id}/interrupt`);
+      await desktopApi("POST", `/api/bots/${bot.id}/interrupt`);
       await desktopApi("DELETE", `/api/bots/${bot.id}`);
     }
   });
@@ -201,7 +202,7 @@ describe("internal capability authority", () => {
       expect((await fetch(`${BASE}/api/internal/tool-result`, { method: "POST", headers, body: JSON.stringify({ text: "p".repeat(200_000) }) })).status).toBe(400);
     } finally {
       for (const bot of [owner, other]) {
-        await api("POST", `/api/bots/${bot.id}/interrupt`);
+        await desktopApi("POST", `/api/bots/${bot.id}/interrupt`);
         await desktopApi("DELETE", `/api/bots/${bot.id}`);
       }
     }
@@ -213,12 +214,18 @@ describe("internal capability authority", () => {
     const bot = (await desktopApi("POST", "/api/bots", { name })).body.bot;
     const state = async () => (await desktopApi("GET", "/api/bots?messages=100")).body.bots.find((item: { id: string }) => item.id === bot.id);
     const cards = async () => (await state()).messages.filter((message: { artifactIds?: string[] }) => message.artifactIds?.length);
-    const terminals = async () => (await state()).messages.filter((message: { turnTerminal?: boolean }) => message.turnTerminal).length;
     const turn = async (text: string) => {
       await expect.poll(async () => Boolean((await state())?.busy), { timeout: 5_000 }).toBe(false);
-      const before = await terminals();
-      expect((await desktopApi("POST", `/api/bots/${bot.id}/messages`, { text })).status).toBe(202);
-      await expect.poll(async () => (await terminals()) > before && !(await state()).busy, { timeout: 15_000 }).toBe(true);
+      const before = new Set((await state()).messages.filter((message: { turnTerminal?: boolean }) => message.turnTerminal).map((message: { id: string }) => message.id));
+      const stream = await openSse(`${BASE}/api/events`, DESKTOP_HEADERS);
+      try {
+        expect((await desktopApi("POST", `/api/bots/${bot.id}/messages`, { text })).status).toBe(202);
+        await stream.until(frame => frame.kind === "runtime" && frame.event.type === "turn.completed" && frame.event.threadId === bot.threadId, 45_000);
+      } finally { stream.close(); }
+      await expect.poll(async () => {
+        const current = await state();
+        return !current.busy && current.messages.some((message: { id: string; turnTerminal?: boolean }) => message.turnTerminal && !before.has(message.id));
+      }, { timeout: 15_000 }).toBe(true);
     };
     const receipts = () => {
       const db = new DatabaseSync(join(home, ".murage", "messages.db"), { readOnly: true });
@@ -226,9 +233,128 @@ describe("internal capability authority", () => {
       finally { db.close(); }
     };
     expect((await desktopApi("PATCH", `/api/bots/${bot.id}`, { modelSelection: { instanceId: "claude", model: "claude-sonnet-5" } })).status).toBe(200);
+    await waitForLineageSettled(bot.threadId);
     const workspace = join(home, ".murage", "workspaces", bot.id, "threads", bot.threadId);
-    return { bot, cards, turn, receipts, workspace };
+    const messages = async () => (await state()).messages;
+    return { bot, cards, turn, receipts, workspace, messages };
   };
+
+  it("opens a file written by the file tool in the chat folder", async () => {
+    const f = await outputFixture("File tool");
+    try {
+      await f.turn("__fixture_finish_turn__ __fixture_file_tool__ __fixture_write_output__:shopping-list.txt");
+      const content = readFileSync(join(f.workspace, "shopping-list.txt"), "utf8");
+      await expect.poll(async () => (await f.cards()).map((card: { text: string }) => card.text)).toContain("Saved file: shopping-list.txt");
+      const [card] = await f.cards();
+      const preview = await desktopApi("GET", `/api/artifacts/${card.artifactIds[0]}/preview`);
+      expect(preview.body).toMatchObject({ content, artifact: { name: "shopping-list.txt", threadId: f.bot.threadId } });
+    } finally {
+      await desktopApi("DELETE", `/api/bots/${f.bot.id}`);
+    }
+  });
+
+  it("keeps one openable saved copy when the file tool writes the same chat file again", async () => {
+    const f = await outputFixture("Repeated file write");
+    try {
+      const write = "__fixture_finish_turn__ __fixture_file_tool__ __fixture_rewrite_output__ __fixture_write_output__:shopping.txt";
+      await f.turn(write);
+      await expect.poll(async () => (await f.cards()).length).toBe(1);
+      const [first] = await f.cards();
+      await f.turn(write);
+      expect((await f.cards()).map((card: { artifactIds: string[] }) => card.artifactIds)).toEqual([first.artifactIds]);
+      const files = await desktopApi("GET", `/api/artifacts?botId=${f.bot.id}`);
+      expect(files.body.items.map((item: { id: string }) => item.id)).toEqual(first.artifactIds);
+    } finally {
+      await desktopApi("DELETE", `/api/bots/${f.bot.id}`);
+    }
+  });
+
+  it("announces the new file and links to Files after twenty identical rewrites", async () => {
+    const f = await outputFixture("Mixed file batch");
+    try {
+      const paths = Array.from({ length: 20 }, (_, index) => `report-${index}.txt`);
+      const write = `__fixture_finish_turn__ __fixture_file_tool__ __fixture_rewrite_output__ ${paths.map(path => `__fixture_write_output__:${path}`).join(" ")}`;
+      await f.turn(write);
+      await expect.poll(async () => (await f.cards())[0]?.artifactIds, { timeout: 5_000 }).toHaveLength(20);
+      await f.turn(`${write} __fixture_write_output__:new-report.txt`);
+      expect(statSync(join(f.workspace, "new-report.txt")).isFile()).toBe(true);
+      const batches = async () => (await f.messages()).filter((message: { artifactWorkspaceBatch?: string }) => message.artifactWorkspaceBatch);
+      await expect.poll(batches, { timeout: 5_000 }).toEqual([expect.objectContaining({ text: "Saved file: new-report.txt", artifactWorkspaceBatch: f.bot.id, artifactIds: [expect.any(String)] })]);
+      const [batch] = await batches();
+      const files = (await desktopApi("GET", `/api/artifacts?botId=${f.bot.id}`)).body;
+      expect(files.total).toBe(21);
+      expect(files.items.find((file: { id: string }) => file.id === batch.artifactIds[0])?.name).toBe("new-report.txt");
+    } finally {
+      await desktopApi("DELETE", `/api/bots/${f.bot.id}`);
+    }
+  });
+
+  it("shows a saved file on the regenerated branch using the same Files version", async () => {
+    const f = await outputFixture("Regenerated file");
+    try {
+      const text = "__fixture_finish_turn__ __fixture_file_tool__ __fixture_rewrite_output__ __fixture_write_output__:report.txt";
+      await f.turn(text);
+      await expect.poll(async () => (await f.cards()).length).toBe(1);
+      const [first] = await f.cards();
+      const messages = await f.messages();
+      const user = messages.find((message: { role: string }) => message.role === "user");
+      const terminal = messages.findLast((message: { turnTerminal?: boolean }) => message.turnTerminal);
+      const edit = await desktopApi("POST", `/api/bots/${f.bot.id}/messages/${user.id}/edit`, { text, threadId: f.bot.threadId });
+      expect(edit.status).toBeLessThan(300);
+      await expect.poll(async () => (await f.messages()).some((message: { id: string; turnTerminal?: boolean }) => message.turnTerminal && message.id !== terminal.id),
+        { timeout: 15_000 }).toBe(true);
+      const newCards = async () => (await f.cards()).filter((card: { id: string }) => card.id !== first.id);
+      await expect.poll(newCards, { timeout: 5_000 }).toHaveLength(1);
+      const [second] = await newCards();
+      expect(second.artifactIds).toEqual(first.artifactIds);
+      expect((await desktopApi("GET", `/api/artifacts?botId=${f.bot.id}`)).body.total).toBe(1);
+    } finally {
+      await desktopApi("DELETE", `/api/bots/${f.bot.id}`);
+    }
+  });
+
+  it("keeps an existing file when a create-only file-tool fixture is replayed", async () => {
+    const f = await outputFixture("Create-only file tool");
+    try {
+      const text = "__fixture_finish_turn__ __fixture_file_tool__ __fixture_write_output__:report.txt";
+      await f.turn(text);
+      const path = join(f.workspace, "report.txt");
+      expect(statSync(path).isFile()).toBe(true);
+      writeFileSync(path, "Owner saved corrections");
+      await f.turn(text);
+      expect(readFileSync(path, "utf8")).toBe("Owner saved corrections");
+    } finally {
+      await desktopApi("DELETE", `/api/bots/${f.bot.id}`);
+    }
+  });
+
+  it("does not save chat file-tool scratch files, dependency files, caches or hidden files", async () => {
+    const f = await outputFixture("File exclusions");
+    try {
+      const paths = ["notes.tmp", "node_modules/module/index.js", "cache/index.json", ".private.txt"];
+      await f.turn(`__fixture_finish_turn__ __fixture_file_tool__ ${paths.map(path => `__fixture_write_output__:${path}`).join(" ")}`);
+      for (const path of paths) expect(statSync(join(f.workspace, path)).isFile()).toBe(true);
+      expect(await f.cards()).toEqual([]);
+      expect((await desktopApi("GET", `/api/artifacts?botId=${f.bot.id}`)).body.total).toBe(0);
+    } finally {
+      await desktopApi("DELETE", `/api/bots/${f.bot.id}`);
+    }
+  });
+
+  it("announces an oversized batch of chat files once and keeps them available in the workspace", async () => {
+    const f = await outputFixture("File batch");
+    try {
+      const paths = Array.from({ length: 21 }, (_, index) => `report-${index}.txt`);
+      await f.turn(`__fixture_finish_turn__ __fixture_file_tool__ ${paths.map(path => `__fixture_write_output__:${path}`).join(" ")}`);
+      for (const path of paths) expect(statSync(join(f.workspace, path)).isFile()).toBe(true);
+      const batch = (await f.messages()).filter((message: { artifactWorkspaceBatch?: string }) => message.artifactWorkspaceBatch);
+      expect(batch).toEqual([expect.objectContaining({ artifactWorkspaceBatch: f.bot.id })]);
+      expect((await f.cards()).filter((card: { artifactWorkspaceBatch?: string }) => !card.artifactWorkspaceBatch)).toEqual([]);
+      expect((await desktopApi("GET", `/api/artifacts?botId=${f.bot.id}`)).body.total).toBe(20);
+    } finally {
+      await desktopApi("DELETE", `/api/bots/${f.bot.id}`);
+    }
+  });
 
   it("publishes a shell-written outputs/ report without register_artifact as one saved file and one persisted card", async () => {
     const f = await outputFixture("Output publication fixture");
@@ -267,7 +393,7 @@ describe("internal capability authority", () => {
       } finally { db.close(); }
       expect(f.receipts()).toEqual([{ stage: "registered", path_token: "outputs/weekly/report.html", artifact_id: id, message_id: card.id }]);
     } finally {
-      await api("POST", `/api/bots/${f.bot.id}/interrupt`);
+      await desktopApi("POST", `/api/bots/${f.bot.id}/interrupt`);
       await desktopApi("DELETE", `/api/bots/${f.bot.id}`);
     }
   });
@@ -282,7 +408,7 @@ describe("internal capability authority", () => {
       expect((await desktopApi("GET", `/api/artifacts?botId=${f.bot.id}`)).body.total).toBe(0);
       expect(readFileSync(join(f.workspace, "outputs", "draft.html"), "utf8")).toContain("Fixture report");
     } finally {
-      await api("POST", `/api/bots/${f.bot.id}/interrupt`);
+      await desktopApi("POST", `/api/bots/${f.bot.id}/interrupt`);
       await desktopApi("DELETE", `/api/bots/${f.bot.id}`);
     }
   });
@@ -344,7 +470,7 @@ describe("internal capability authority", () => {
       expect(read.status).not.toBe(403);
     } finally {
       for (const id of ids) {
-        await api("POST", `/api/bots/${id}/interrupt`);
+        await desktopApi("POST", `/api/bots/${id}/interrupt`);
         await desktopApi("DELETE", `/api/bots/${id}`);
       }
     }
@@ -526,7 +652,7 @@ describe("internal capability authority", () => {
       expect(retired.status).toBe(401);
       expect(await retired.json()).toEqual({ error: "internal turn owner is unavailable" });
     } finally {
-      await api("POST", `/api/bots/${bot.id}/interrupt`);
+      await desktopApi("POST", `/api/bots/${bot.id}/interrupt`);
       await desktopApi("DELETE", `/api/bots/${bot.id}`);
       await desktopApi("PATCH", "/api/config", { features: { browser: false } });
     }
@@ -573,7 +699,10 @@ describe("internal capability authority", () => {
       expect(await heldCall.json()).toMatchObject({ code: "browser_held" });
       expect((await desktopApi("POST", panel, { action: "release", generation: taken.body.generation, ...browserOwnerFields(taken.body) })).status).toBe(200);
       expect((await request()).status).toBe(200);
-      await api("POST", `/api/bots/${bot.id}/interrupt`);
+      expect(await api("POST", `/api/bots/${bot.id}/interrupt`)).toMatchObject({ status: 200, body: { unconfirmed: true } });
+      const stopped = await desktopApi("POST", `/api/bots/${bot.id}/interrupt`);
+      expect(stopped.status).toBe(200);
+      expect(stopped.body.unconfirmed).not.toBe(true);
       expect((await request()).status).toBe(401);
       // Turn retirement revokes only its claim; the owner can still view the
       // profile. Feature disable owns closing that exact native session.
@@ -583,7 +712,7 @@ describe("internal capability authority", () => {
         { operation: "close", session: browserSession(bot.id) },
       ]);
     } finally {
-      await api("POST", `/api/bots/${bot.id}/interrupt`);
+      await desktopApi("POST", `/api/bots/${bot.id}/interrupt`);
       await desktopApi("DELETE", `/api/bots/${bot.id}`);
       await desktopApi("PATCH", "/api/config", { features: { browser: false } });
     }

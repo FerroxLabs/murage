@@ -19,6 +19,7 @@ export function learningStatusLine(mode: string, learning: MemoryLearning): stri
     if (connection.reason?.startsWith("Learning is paused:")) return connection.reason;
     return connection.reason ? t("memoryLearning.status.pausedReason", { reason: connection.reason }) : t("memoryLearning.status.addKey");
   }
+  if (learning.waiting) return t("memoryLearning.status.waiting");
   if (settings.reviewMode || connection.source === "default" && !learning.defaultOn) return t("memoryLearning.status.review");
   return t("memoryLearning.status.on", { connection: learningConnectionLabel(connection.label) });
 }

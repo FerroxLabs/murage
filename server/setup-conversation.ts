@@ -338,7 +338,7 @@ const stepView = (view: SetupView, step: SetupStep): SetupStepView | undefined =
  * card never gets any of them.
  */
 export function conversationLive(view: SetupView, present: ReadonlySet<string>): boolean {
-  return view.firstRun || present.has(setupCardKey("hello", "welcome"));
+  return view.firstRun || present.has(setupCardKey("hello", "welcome")) || present.has(setupCardKey("chat", "jobs"));
 }
 
 /**
@@ -365,7 +365,7 @@ export function setupConversationPlan(
   // there) never get notify, hire or move-grok inserted above what they have.
   const chatStep = stepView(view, "chat");
   const flowStep = stepView(view, "flow");
-  const newCardsOwed =
+  const newCardsOwed = !view.shortStart &&
     chatStep?.done !== true && chatStep?.skipped !== true
     && flowStep?.done !== true && flowStep?.skipped !== true
     && !present.has(setupCardKey("chat", "jobs"));
@@ -396,7 +396,7 @@ export function setupConversationPlan(
   const detect = stepView(view, "detect");
   if (
     (hello?.done === true || hello?.skipped === true)
-    && !view.nothingToThinkWith
+    && !view.shortStart && !view.nothingToThinkWith
     && detect?.latched !== true
   ) {
     wanted.push(plan("detect", variantForCurrentStep("detect", view)));
@@ -421,7 +421,7 @@ export function setupConversationPlan(
   // A step passed over says so once, in the person's own transcript. The flow
   // has already moved past `flux` by the time this is true, so it cannot ride
   // on `view.next`.
-  if (stepView(view, "flux")?.skipped === true) wanted.push(plan("flux", "no-key"));
+  if (!view.shortStart && stepView(view, "flux")?.skipped === true) wanted.push(plan("flux", "no-key"));
 
   // The brief cards, the apps step and the closing card used to be planned
   // here. They are PARKED, not deleted: `brief-ran`, `sample-brief`, `apps`,
@@ -454,6 +454,12 @@ export function setupConversationPlan(
   // backups off (shared/setup.ts, server/setup-backup.ts).
   const flow = stepView(view, "flow");
   if (flow?.done === true || flow?.skipped === true) wanted.push(plan("flow", "next"));
+
+  if (view.shortStart && flow?.done) {
+    if (!settled.has(notifyKey)) wanted.push(plan("flux", "notify"));
+    else if (!settled.has(hireKey)) wanted.push(plan("chat", "hire"));
+    if (view.moveIn.grok === null || view.moveIn.grok > 0) wanted.push(plan("detect", "move-grok"));
+  }
 
   // SETTLED FOLLOWS THE STEP, IN BOTH DIRECTIONS. A step that is finished
   // shows its card settled; a step that is outstanding shows its card live,

@@ -711,7 +711,7 @@ export class PhoneCallService {
     if (!row) return null;
     const line = resultLine(row);
     const bookingState = bookingStateOf(row);
-    return { ...engineResult(row), ...(line ? { line } : {}), ...(bookingState ? { bookingState } : {}), ...(row.held ? { held: row.held } : {}), to: row.to, goal: row.goal, details: row.details, limits: row.limits, when: row.when, transcript: row.transcript, reference: row.reference, dashboard: `${DASHBOARD}/${encodeURIComponent(row.vendorId)}` };
+    return { ...engineResult(row), ...(line ? { line } : {}), ...(bookingState ? { bookingState } : {}), ...(row.held ? { held: row.held } : {}), ...(row.held === "held" ? { state: "held" } : {}), to: row.to, goal: row.goal, details: row.details, limits: row.limits, when: row.when, transcript: row.transcript, reference: row.reference, dashboard: `${DASHBOARD}/${encodeURIComponent(row.vendorId)}` };
   }
 
   /** "Share transcript with bot": an owner-shared attachment, marked as callee data only. */
@@ -791,7 +791,7 @@ export function heldCallLine([row, ...more]: CallRow[]): string {
     row!.vendorId ? `Nothing was deleted: Murage couldn't confirm that ${call}, is over. End it at ${DASHBOARD}/${encodeURIComponent(row!.vendorId)} in the Vapi account that placed it.`
       : `Nothing was deleted: Vapi never answered when Murage placed ${call}, so it may still go out. Look for ${row!.id} at ${DASHBOARD} in the Vapi account that placed it, and end it there.`,
     ...(more.length ? [`${more.length} more of this bot's calls also need this.`] : []),
-    "Make sure that account's key is saved in Settings, Calls, Phone calls, then delete the bot again.",
+    "Make sure that account's key is saved in Settings, Voice and calls, Phone calls, then delete the bot again.",
   ].join(" ");
 }
 

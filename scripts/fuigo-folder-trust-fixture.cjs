@@ -18,7 +18,7 @@ const args = process.argv.slice(2);
 const fuigoHome = process.env.FUIGO_HOME ?? path.join(process.env.HOME ?? ".", ".fuigo");
 
 if (args[0] === "--version") {
-  console.log("fuigo 1.0.54"); // the pinned FUIGO_VERSION (scripts/prepare-fuigo.mjs): verifyFuigoExecutable checks it first
+  console.log("fuigo 1.0.57"); // the pinned FUIGO_VERSION (scripts/prepare-fuigo.mjs): verifyFuigoExecutable checks it first
   process.exit(0);
 }
 if (args[0] === "login") {

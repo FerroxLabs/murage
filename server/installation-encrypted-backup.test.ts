@@ -1,3 +1,7 @@
+import { validateInstallationArchiveManifest } from "./installation-archive.ts";
+import * as writes from "./counted-fs.ts";
+import { backupWorkRoot } from "./backup-local-work.ts";
+import { symlinkSync } from "node:fs";
 import { openTestIndex, put } from "./memory/testing/open-index.ts";
 import { createHash } from "node:crypto";
 import { existsSync,mkdirSync,readFileSync,readdirSync,rmSync,writeFileSync } from "node:fs";
@@ -6,11 +10,11 @@ import { DatabaseSync } from "node:sqlite";
 import { expect,it,vi } from "vitest";
 import { createServer } from "node:http";
 import { launchVerificationServer, seedTermsAccepted } from "../scripts/control-murage.ts";
-import { acquireDataDirLease } from "../electron/data-dir-lease.mjs";
+import { acquireDataDirLease, dataDirLeasePaths } from "../electron/data-dir-lease.mjs";
 import { assertRestoreReviewed } from "../electron/restore-review.mjs";
 import { inspectEncryptedInstallationBackup,writeEncryptedInstallationBackup,restoreEncryptedInstallationNew } from "./installation-encrypted-backup.ts";
 import { installationRecoveryCommand } from "./installation-recovery-command.ts";
-import { backupFixture,testAgeKeys,rawAgeHost } from "./testing/backup-fixture.ts";
+import { backupFixture,testAgeKeys,rawAgeHost,passThroughWindowsBackup } from "./testing/backup-fixture.ts";
 import * as encryption from "./installation-backup-encryption.ts";
 import { MemoryEligibility } from "./memory/eligibility.ts";
 import { InstallationSnapshotError } from "./installation-database-snapshot.ts";
@@ -271,9 +275,220 @@ it.skipIf(!rawAgeHost)("headless encrypted roundtrip retains WAL-visible memorie
 it('T-H3: work-folder ENOSPC is a data-stage failure and scratch is in the backup folder', async () => {
   const work = await import('./backup-local-work.ts');
   const f=backupFixture();
-  const spy=vi.spyOn(work,'createBackupWork').mockImplementation(()=>{throw Object.assign(Error('full'),{code:'ENOSPC'});});
+  const restoreTransport=await passThroughWindowsBackup();
+  const prefix=process.platform==="win32"?".murage-backup-":".murage-encrypted-write-";
+  let scratch:string[]=[];
+  const spy=vi.spyOn(work,'createBackupWork').mockImplementation(()=>{
+    scratch=readdirSync(f.parent).filter(name=>name.startsWith(prefix));
+    throw Object.assign(Error('full'),{code:'ENOSPC'});
+  });
   try {
     await expect(writeEncryptedInstallationBackup(f.data,join(f.parent,'backup.age'),{recipient:'fixture',identity:'fixture',ageExecutable:'fixture',selection})).rejects.toMatchObject({code:'BACKUP_DISK_FULL',captureStep:'stage'});
-    expect(readdirSync(f.parent).some(name=>name.startsWith('.murage-encrypted-write-'))).toBe(true);
-  } finally {spy.mockRestore();f.db.close();removeTempDirSync(f.parent);}
+    expect(scratch).toHaveLength(1);
+    expect(existsSync(join(f.parent,'backup.age'))).toBe(false);
+  } finally {spy.mockRestore();restoreTransport();f.db.close();removeTempDirSync(f.parent);}
+});
+
+it.skipIf(!rawAgeHost).each(["inspect-encrypted","restore-encrypted-new"])("large recovery %s checks each entry with only required writes",async command=>{
+  const f=backupFixture(),keys=testAgeKeys(),archive=join(f.parent,"backup.age"),target=join(f.parent,"new");
+  try{
+    const saved=await writeEncryptedInstallationBackup(f.data,archive,{...keys,selection});
+    const preview=command==="inspect-encrypted";
+    const outputs=vi.spyOn(writes,"createWriteStream"),entries=vi.spyOn(writes,"writeSync");
+    const steps=new Set<string>();
+    const result=await installationRecoveryCommand([command,"--data-dir",preview?f.data:target,"--archive",archive,"--age-tool",keys.ageExecutable,...(preview?[]:["--sha256",saved.sha256])],{
+      readIdentity:async()=>keys.identity,onProgress:(step,done)=>{if(done)steps.add(step);},
+    });
+    const paths=outputs.mock.calls.map(([path])=>String(path));
+    expect(paths).toHaveLength(1);
+    if(preview){
+      expect(paths[0].startsWith(backupWorkRoot(f.data))).toBe(true);
+      expect(entries).not.toHaveBeenCalled();
+      expect(result.sha256).toBe(saved.sha256);
+    }else{
+      expect(readFileSync(join(target,"workspaces","report.md"),"utf8")).toBe("# Saved output\n");
+      expect(result).toMatchObject({encryptedSha256:saved.sha256,rawFidelityActivated:false,activationAvailable:false});
+    }
+    expect(steps).toEqual(new Set(["readback","readback-entries","readback-hash"]));
+    expect(existsSync(paths[0])).toBe(false);
+  }finally{vi.restoreAllMocks();f.db.close();removeTempDirSync(f.parent);}
+});
+
+it.skipIf(!rawAgeHost)("large list reserves every database before spending the last workspace slot",async()=>{
+  const f=backupFixture(),keys=testAgeKeys(),archive=join(f.parent,"backup.age");
+  try{
+    for(const name of ["connected-app-ledger.db","phone-calls.db","memcore.db","memory-set-aside.db"]){
+      const db=new DatabaseSync(join(f.data,name));db.exec("CREATE TABLE sample(id INTEGER)");db.close();
+    }
+    for(let i=0;i<30;i++)writeFileSync(join(f.data,"workspaces",String(i)),"data");
+    const saved=await writeEncryptedInstallationBackup(f.data,archive,{...keys,selection,maxFiles:20}).catch(error=>error.code);
+    expect(saved).toMatchObject({skipped:{count:19}});
+    const view=await inspectEncryptedInstallationBackup(archive,f.parent,keys);
+    expect(validateInstallationArchiveManifest(view.manifest.recovery).files).toHaveLength(20);
+    expect(validateInstallationArchiveManifest(view.manifest.recovery).files.filter(file=>file.path.endsWith(".db"))).toHaveLength(5);
+  }finally{f.db.close();removeTempDirSync(f.parent);}
+});
+
+// A shortcut's target is stored as text. JSON escaping grows the real list without a large payload.
+it.skipIf(!rawAgeHost)("large list over 32 MiB fits the reader and writer",async()=>{
+  const f=backupFixture(),keys=testAgeKeys(),archive=join(f.parent,"backup.age");
+  try{
+    for(let i=0;i<6000;i++)symlinkSync("\u0001".repeat(960),join(f.data,"workspaces",String(i)));
+    const saved=await writeEncryptedInstallationBackup(f.data,archive,{...keys,selection}).catch(error=>error.code);
+    expect(saved).toMatchObject({skipped:{count:0}});
+    const view=await inspectEncryptedInstallationBackup(archive,f.parent,{...keys,extract:false});
+    expect(validateInstallationArchiveManifest(view.manifest.recovery).links).toHaveLength(6000);
+    expect(view.sha256).toBe(saved.sha256);
+  }finally{f.db.close();removeTempDirSync(f.parent);}
+});
+
+it.skipIf(!rawAgeHost)("large list beyond the shared ceiling names the contents list and keeps the destination empty",async()=>{
+  const f=backupFixture(),keys=testAgeKeys(),archive=join(f.parent,"backup.age");
+  try{
+    const length=process.platform==="linux"?3800:960;
+    for(let i=0;i<Math.ceil(135*1024**2/(6*length));i++)symlinkSync("\u0001".repeat(length),join(f.data,"workspaces",String(i)));
+    const outcome=await writeEncryptedInstallationBackup(f.data,archive,{...keys,selection}).then(()=>"published",error=>error.code);
+    expect(outcome).toBe("BACKUP_MANIFEST_TOO_LARGE");
+    expect(existsSync(archive)).toBe(false);
+  }finally{f.db.close();removeTempDirSync(f.parent);}
+});
+
+it.skipIf(!rawAgeHost)("inspection reports the omitted path and count after a real encrypted round trip",async()=>{
+  const f=backupFixture(),keys=testAgeKeys(),archive=join(f.parent,"backup.age");
+  try{
+    const project=join(f.data,"workspaces","zproject");
+    mkdirSync(project);
+    for(let i=0;i<5;i++)writeFileSync(join(f.data,"workspaces",String(i)),"data");
+    for(let i=0;i<1001;i++){
+      const cache=join(project,String(i),"node_modules");
+      mkdirSync(cache,{recursive:true});
+      writeFileSync(join(cache,"CACHEDIR.TAG"),"Signature: 8a477f597d28d172789f06886806bc55\n");
+    }
+    writeFileSync(join(project,"z.doc"),"work");
+    const saved=await writeEncryptedInstallationBackup(f.data,archive,{...keys,selection,maxFiles:10});
+    const result=await installationRecoveryCommand(["inspect-encrypted","--archive",archive,"--age-tool",keys.ageExecutable,"--data-dir",f.data],{readIdentity:async()=>keys.identity});
+    const summary=(await import("../electron/installation-recovery-protocol.mjs")).recoveryDesktopSummary(result);
+    expect(summary.skipped).toMatchObject({count:1002,ownerCount:1});
+    expect((summary.skipped as {items:unknown[]}).items).toContainEqual({path:"workspaces/zproject/z.doc",reason:"file-limit"});
+    expect(saved.skipped).toEqual(summary.skipped);
+  }finally{f.db.close();removeTempDirSync(f.parent);}
+});
+
+it.skipIf(!rawAgeHost).each(["early","persistent","late"])("busy document %s does not stop capture or the next backup",async timing=>{
+  const f=backupFixture(),keys=testAgeKeys(),archive=join(f.parent,"backup.age");
+  const file=join(f.data,"workspaces","report.md");
+  writeFileSync(join(f.data,"workspaces","z.md"),"other");
+  const fs=(await import("node:fs")).default;
+  const open=fs.openSync;
+  let attempts=0,other=false;
+  const spy=vi.spyOn(fs,"openSync").mockImplementation((path,flags,mode)=>{
+    if(String(path).endsWith("z.md"))other=true;
+    if(path===file){
+      attempts++;
+      if(timing==="persistent"||(timing==="early"&&!other)||(timing==="late"&&attempts>1))throw Object.assign(new Error("busy"),{code:"EBUSY",path});
+    }
+    return open(path,flags,mode);
+  });
+  const {syncBuiltinESMExports}=await import("node:module");
+  syncBuiltinESMExports();
+  try{
+    const saved=await writeEncryptedInstallationBackup(f.data,archive,{...keys,selection}).catch(error=>({code:error.code}));
+    spy.mockRestore();syncBuiltinESMExports();
+    expect(saved).toMatchObject({skipped:{count:timing==="persistent"?1:0}});
+    if(timing==="persistent"){
+      expect(attempts).toBe(2);
+      expect(saved).toMatchObject({skipped:{items:[{path:"workspaces/report.md",reason:"unreadable"}]}});
+    }
+    const view=await inspectEncryptedInstallationBackup(archive,f.parent,keys);
+    const workspace=join(view.stateDirectory,"recovery","workspaces");
+    expect(readFileSync(join(workspace,"z.md"),"utf8")).toBe("other");
+    expect(existsSync(join(workspace,"report.md"))).toBe(timing!=="persistent");
+    const next=join(f.parent,"next.age");
+    expect(await writeEncryptedInstallationBackup(f.data,next,{...keys,selection})).toMatchObject({skipped:{count:0}});
+    const fresh=await inspectEncryptedInstallationBackup(next,f.parent,keys);
+    expect(readFileSync(join(fresh.stateDirectory,"recovery","workspaces","report.md"),"utf8")).toBe("# Saved output\n");
+  }finally{spy.mockRestore();syncBuiltinESMExports();f.db.close();removeTempDirSync(f.parent);}
+});
+
+it.skipIf(!rawAgeHost)("project inventory streams beyond the inline list and restores every byte",async()=>{
+  const f=backupFixture(),keys=testAgeKeys(),archive=join(f.parent,"backup.age"),target=join(f.parent,"new");
+  try{
+    const project=join(f.data,"workspaces","project");
+    mkdirSync(project);
+    for(let i=0;i<5000;i++)writeFileSync(join(project,String(i)),String(i));
+    const saved=await writeEncryptedInstallationBackup(f.data,archive,{...keys,selection});
+    const preview=await inspectEncryptedInstallationBackup(archive,f.parent,{...keys,extract:false});
+    expect(preview.manifest.files.length).toBeLessThan(5000);
+    expect(saved.skipped.count).toBe(0);
+    const restored=await restoreEncryptedInstallationNew(target,archive,preview.sha256,keys);
+    expect(restored.activationAvailable).toBe(false);
+    const dir=join(target,"workspaces","project");
+    expect(readdirSync(dir)).toHaveLength(5000);
+    for(let i=0;i<5000;i++)expect(readFileSync(join(dir,String(i)),"utf8")).toBe(String(i));
+  }finally{f.db.close();removeTempDirSync(f.parent);}
+});
+
+it.each(rawAgeHost ? ["zip","encrypted"] : ["zip"])("packed skills stay paused on %s restore", async format => {
+  const f=backupFixture(),target=join(f.parent,"new"),archive=join(f.parent,"backup."+format);
+  try {
+    mkdirSync(join(f.data,"attachments"));
+    for(let i=0;i<4096;i++)writeFileSync(join(f.data,"attachments",String(i)),"");
+    const dir=join(f.data,"skill-state","bot");
+    mkdirSync(dir,{recursive:true});
+    const skill={description:"Sort notes",enabled:true,source:"local",sha256:createHash("sha256").update("Sort notes").digest("hex"),
+      importedAt:new Date(0).toISOString(),warnings:[],skippedFiles:[]};
+    writeFileSync(join(dir,"skills.json"),JSON.stringify({notes:skill}));
+    writeFileSync(join(dir,"staged.json"),"{}");
+    writeFileSync(join(dir,"..","every-bot.json"),JSON.stringify({version:1,marks:{notes:true}}));
+    const checkPacked=(manifest:ReturnType<typeof validateInstallationArchiveManifest>)=>{
+      expect(manifest.packedFiles).toBeGreaterThanOrEqual(3);
+      expect(manifest.files.some(file=>file.path.startsWith("skill-state/"))).toBe(false);
+    };
+    if(format==="zip"){
+      const {writeInstallationArchive}=await import("./installation-archive.ts");
+      const {restoreInstallation}=await import("./installation-restore.ts");
+      const saved=await writeInstallationArchive(f.data,archive);
+      checkPacked(saved.manifest);
+      await restoreInstallation(target,archive,saved.sha256,{requireNew:true});
+    }else{
+      const keys=testAgeKeys();
+      const saved=await writeEncryptedInstallationBackup(f.data,archive,{...keys,selection});
+      const preview=await inspectEncryptedInstallationBackup(archive,f.parent,{...keys,extract:false});
+      checkPacked(validateInstallationArchiveManifest(preview.manifest.recovery));
+      await restoreEncryptedInstallationNew(target,archive,saved.sha256,keys);
+    }
+    const restored=join(target,"skill-state","bot");
+    expect(JSON.parse(readFileSync(join(restored,"skills.json"),"utf8"))).toEqual({notes:{...skill,enabled:false}});
+    expect(existsSync(join(restored,"staged.json"))).toBe(false);
+    expect(JSON.parse(readFileSync(join(restored,"..","every-bot.json"),"utf8")).marks).toEqual({});
+    expect(reviewInstallation(target).status).toBe("ready-for-review");
+  }finally{f.db.close();removeTempDirSync(f.parent);}
+});
+
+it("a retried only child restores its original folder names",async()=>{
+  const f=backupFixture(),archive=join(f.parent,"backup.zip");
+  const {writeInstallationArchive}=await import("./installation-archive.ts");
+  const {restoreInstallation}=await import("./installation-restore.ts");
+  const fs=(await import("node:fs")).default,open=fs.openSync;
+  const {syncBuiltinESMExports}=await import("node:module");
+  const name=process.platform==="win32"?"cafe\u0301":"notes:old";
+  const folder=join("workspaces","bot",name,name);
+  mkdirSync(join(f.data,folder),{recursive:true});
+  const file=join(f.data,folder,"work.md");
+  writeFileSync(file,"saved");
+  const leasedFile=join(dataDirLeasePaths(f.data).canonicalDataDir,folder,"work.md");
+  let attempts=0;
+  const spy=vi.spyOn(fs,"openSync").mockImplementation((path,flags,mode)=>{
+    if(path===leasedFile && ++attempts===1)throw Object.assign(new Error("busy"),{code:"EBUSY",path});
+    return open(path,flags,mode);
+  });
+  syncBuiltinESMExports();
+  try{
+    const saved=await writeInstallationArchive(f.data,archive);
+    expect(attempts).toBe(2);
+    const target=join(f.parent,"new");
+    await restoreInstallation(target,archive,saved.sha256,{requireNew:true});
+    expect(readdirSync(join(target,"workspaces","bot"))).toEqual([name]);
+    expect(readFileSync(join(target,folder,"work.md"),"utf8")).toBe("saved");
+  }finally{spy.mockRestore();syncBuiltinESMExports();f.db.close();removeTempDirSync(f.parent);}
 });

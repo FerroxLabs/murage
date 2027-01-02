@@ -150,27 +150,41 @@ describe("the backfill: per scope, newest first, nothing of another scope in a r
     index.close();
   });
 
-  it("round robin: a 50-entry scope completes within one round of the others; a demanded scope is filled first; the demanded list holds 256", { timeout: 120_000 }, async () => {
+  const roundRobin = async (maxMs: number) => {
     const rows: Row[] = [];
     for (let n = 0; n < 6000; n++) rows.push({ id: `r${n}`, scope: n % 3 === 0 ? "big" : n % 3 === 1 ? "mid" : "x", text: `alpha${n} beta` });
     for (let n = 0; n < 50; n++) rows.push({ id: `small${n}`, scope: "small", text: `gamma${n} beta` });
     const index = await legacy(rows);
-    while (sql("SELECT 1 FROM index_meta WHERE key=?", POSTINGS_BELOW).length) await index.fillPostings({ maxMs: 1000, maxRows: 4096 });
-    // not demanded: each scope gets a slice in turn (alternating steps are the demanded ones, which are none here)
-    let steps = 0;
-    while (sql("SELECT 1 FROM posting_todo WHERE scope=(SELECT n FROM posting_scopes WHERE scope_id='small') LIMIT 1").length) { await index.fillPostings({ maxMs: 1000, maxRows: 256 }); steps++; }
-    expect(steps).toBeLessThanOrEqual(8);
-    expect(todoCount()).toBeGreaterThan(0);
-    // demanded: the first step that can serve it does
-    const midLeft = () => Number(sql("SELECT count(*) AS n FROM posting_todo WHERE scope=(SELECT n FROM posting_scopes WHERE scope_id='mid')")[0]!.n);
-    want(index, "mid");
-    for (let tries = 0; tries < 2 && midLeft() > 0; tries++) await index.fillPostings({ maxMs: 1000, maxRows: 4096 });
-    expect(sql("SELECT 1 FROM posting_todo WHERE scope=(SELECT n FROM posting_scopes WHERE scope_id='mid') LIMIT 1")).toHaveLength(0);
-    expect(sql("SELECT 1 FROM posting_todo WHERE scope=(SELECT n FROM posting_scopes WHERE scope_id='big') LIMIT 1").length).toBeGreaterThan(0);
-    want(index, ...Array.from({ length: 300 }, (_, n) => `w${n}`));
-    expect((index as unknown as { wanted: string[] }).wanted).toHaveLength(256);
-    index.close();
-  });
+    try {
+      while (sql("SELECT 1 FROM index_meta WHERE key=?", POSTINGS_BELOW).length) await index.fillPostings({ maxMs, maxRows: 4096 });
+      // not demanded: each scope gets a slice in turn (alternating steps are the demanded ones, which are none here)
+      let steps = 0;
+      while (sql("SELECT 1 FROM posting_todo WHERE scope=(SELECT n FROM posting_scopes WHERE scope_id='small') LIMIT 1").length) { await index.fillPostings({ maxMs, maxRows: 256 }); steps++; }
+      expect(steps).toBeLessThanOrEqual(8);
+      expect(todoCount()).toBeGreaterThan(0);
+      // demanded: the first step that can serve it does
+      const midLeft = () => Number(sql("SELECT count(*) AS n FROM posting_todo WHERE scope=(SELECT n FROM posting_scopes WHERE scope_id='mid')")[0]!.n);
+      want(index, "mid");
+      for (let tries = 0; tries < 2 && midLeft() > 0; tries++) {
+        const started = performance.now(), cpu = process.threadCpuUsage();
+        const slice = await index.fillPostings({ maxMs, maxRows: 4096 });
+        if (Number.isFinite(maxMs)) {
+          const { user, system } = process.threadCpuUsage(cpu);
+          console.log(`[r4] demand slice ${tries + 1}: wall=${(performance.now() - started).toFixed(2)}ms cpu=${((user + system) / 1000).toFixed(2)}ms filled=${slice.filled} midLeft=${midLeft()}`);
+        }
+      }
+      expect(sql("SELECT 1 FROM posting_todo WHERE scope=(SELECT n FROM posting_scopes WHERE scope_id='mid') LIMIT 1")).toHaveLength(0);
+      expect(sql("SELECT 1 FROM posting_todo WHERE scope=(SELECT n FROM posting_scopes WHERE scope_id='big') LIMIT 1").length).toBeGreaterThan(0);
+      want(index, ...Array.from({ length: 300 }, (_, n) => `w${n}`));
+      expect((index as unknown as { wanted: string[] }).wanted).toHaveLength(256);
+    } finally { index.close(); }
+  };
+
+  it("round robin: a 50-entry scope completes within one round of the others; a demanded scope is filled first; the demanded list holds 256",
+    { timeout: 120_000 }, () => roundRobin(Infinity));
+
+  it("round robin: fills the demanded scope in two wall-clock-limited slices",
+    { timeout: 120_000, tags: ["perf-budget"] }, () => roundRobin(1000));
 
   it("a demanded scope gets its turn when each background slice spans two checked WAL prefixes", async () => {
     const rows: Row[] = ["demanded", "background-second", "background-first"].flatMap(scope =>

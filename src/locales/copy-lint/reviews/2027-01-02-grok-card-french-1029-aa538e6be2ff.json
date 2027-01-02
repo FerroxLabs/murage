@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "reviewer": {
+    "kind": "agent",
+    "name": "fable-copyrev-0101",
+    "account": "claude-fable-5-2, independent read-only copy reader for MurageMain, 1 January 2027"
+  },
+  "author": "cl-1029-train3",
+  "date": "2027-01-02",
+  "base": "ff7cb446a4bc120f43f2cf3ff452c1b2d8522a27",
+  "scope": "One corrected French line of the Grok account card",
+  "strings": {
+    "fr:grokPlan.why": {
+      "text": "C’est l’application de xAI pour les abonnements Grok. Murage fonctionne déjà de la même façon avec Claude et ChatGPT.",
+      "en": "This is xAI's own app for Grok plans, the same way Murage already works with Claude and ChatGPT.",
+      "verdict": "pass"
+    }
+  },
+  "files": {}
+}

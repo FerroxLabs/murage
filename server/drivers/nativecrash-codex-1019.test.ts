@@ -41,7 +41,7 @@ afterEach(async () => {
 // proveLiveness() and is then handled by the same dropped promise.
 // The live-proof variant (CX2 site): the hooks are live but SessionStart runs late (FAKE_CODEX_SESSION_DELAY_MS, a fake-side timer), so the
 // request waits on proveLiveness(), which then resolves true and the SAME dropped promise answers through the fence and is refused.
-for (const [name, hooked, revoke, live] of [['direct dispatch', false, true, false], ['proveLiveness().then dispatch', true, true, false], ['proveLiveness().then dispatch, control without revoke', true, false, false], ['proveLiveness().then dispatch, live proof', true, true, true]] as const) {
+for (const [name, hooked, revoke, live] of [['direct dispatch', false, true, false], ['buffered decline', false, true, false], ['unread decline', false, true, false], ['proveLiveness().then dispatch', true, true, false], ['proveLiveness().then dispatch, control without revoke', true, false, false], ['proveLiveness().then dispatch, live proof', true, true, true]] as const) {
   it(`codex fenced automatic approval reply (${name}) neither escapes as unhandledRejection nor leaves the turn open`, async () => {
     const recordsBefore = fencedRefusals().length;
     const watch = watchEscapes();
@@ -69,6 +69,13 @@ for (const [name, hooked, revoke, live] of [['direct dispatch', false, true, fal
     // Revoke right after the turn/start frame is written: the child's approval request arrives after this synchronous flip.
     const originalWrite = Socket.prototype.write;
     vi.spyOn(Socket.prototype, 'write').mockImplementation(function (this: Socket, ...args: any[]) {
+      // A busy child reads the decline late: it must still get it before it is stopped.
+      if (name === 'buffered decline' && String(args[0]).includes('"decision":"decline"')) {
+        this.cork();
+        setTimeout(() => this.uncork(), 50);
+      }
+      // An engine that never takes the decline is still stopped.
+      if (name === 'unread decline' && String(args[0]).includes('"decision":"decline"')) args[0] = '\n';
       const result = originalWrite.apply(this, args as any);
       if (revoke && !live && String(args[0]).includes('"turn/start"')) f.replace();
       return result;
@@ -103,7 +110,11 @@ for (const [name, hooked, revoke, live] of [['direct dispatch', false, true, fal
     // direct dispatch (R3 CX1): the turn names its reason, one positive local record completes, and the thread's NEXT owner turn works
     await expectMemoryRefused(recorder, watch, sent.turnId);
     expect(f.refusals, 'A0: the named sink refused (onLedgerRefused ran after the revoke)').toBeGreaterThanOrEqual(1);
-    expectChildDischarged(join(dir, 'dump.json'));
+    if (name === 'unread decline') {
+      const { pid, decision } = JSON.parse(readFileSync(join(dir, 'dump.json'), 'utf8'));
+      expect(decision).toBeNull();
+      expect(() => process.kill(pid, 0), 'the silent child is gone once the turn ends').toThrow(expect.objectContaining({ code: 'ESRCH' }));
+    } else expectChildDischarged(join(dir, 'dump.json'));
     expectOneR(fencedRefusals().slice(recordsBefore), 'codex.dispatch.direct');
     const f2 = consumingFixture(undefined, { threadId: 'nc-codex' });
     cleanups.push(() => f2.close());

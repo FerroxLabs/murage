@@ -20,9 +20,17 @@ beforeAll(async()=>{
     "registerHooks({load(url,ctx,next){if(!url.endsWith('/fake-late-terminal-driver.ts'))return next(url,ctx);let source=fs.readFileSync(new URL(url),'utf8');",
     "const old='emit({ type: \"item.completed\", itemType: \"assistant_text\", origin: \"engine\", text: \"Hello from late\", threadId: turn.threadId, turnId });';if(!source.includes(old))throw Error('fixture anchor changed');",
     // split/join, not replace(): fake-late-terminal-driver gained a second emit site (FAKE_LATE_HANDBACK) ahead of the original, and replace(string) hits only the first
-    "source=source.split(old).join('emit({ type: \"request.opened\", requestType: \"permission\", tool: \"Read\", summary: \"Read fixture notes\", requestId: turnId + \"-approval\", threadId: turn.threadId, turnId }); return;');return{format:'module-typescript',shortCircuit:true,source};}});",
+    "source=source.split(old).join('emit({ type: \"request.opened\", requestType: \"permission\", tool: \"Read\", toolEngine: \"claude\", toolCall: { name: \"Read\", input: { file_path: \"notes.txt\" } }, summary: \"Read fixture notes\", requestId: turnId + \"-approval\", threadId: turn.threadId, turnId }); return;');return{format:'module-typescript',shortCircuit:true,source};}});",
     "const {BUILT_IN_DRIVERS}=await import("+JSON.stringify(new URL("./drivers/builtIn.ts",import.meta.url).href)+");",
-    "const {makeLateTerminalDriver}=await import("+JSON.stringify(new URL("./testing/fake-late-terminal-driver.ts",import.meta.url).href)+");BUILT_IN_DRIVERS.push(makeLateTerminalDriver());",
+    "const {makeLateTerminalDriver}=await import("+JSON.stringify(new URL("./testing/fake-late-terminal-driver.ts",import.meta.url).href)+");",
+    "const {withRequestDelivery}=await import("+JSON.stringify(new URL("./drivers/request-delivery.ts",import.meta.url).href)+");",
+    "const driver=makeLateTerminalDriver(); BUILT_IN_DRIVERS.push({...driver,async create(input){",
+    "  const instance=await driver.create(input), respond=instance.adapter.respondToRequest.bind(instance.adapter);",
+    "  instance.adapter.respondToRequest=async (threadId,requestId,answer)=>{",
+    "    const outcome=await respond(threadId,requestId,answer);",
+    "    fs.writeFileSync(path.join(process.env.MURAGE_DATA_DIR,threadId+'.reply'),JSON.stringify({requestId,behavior:answer.behavior,outcome}));",
+    "    return outcome;",
+    "  };return withRequestDelivery(instance);}});",
     "const file=path.join(process.env.MURAGE_DATA_DIR,'config.json');const cfg=JSON.parse(fs.readFileSync(file,'utf8'));cfg.instances.alert={driver:'fakeLateTerminal'};fs.writeFileSync(file,JSON.stringify(cfg));",
   ].join("\n");
   fixture=await launchVerificationServer(process.env,undefined,{instrumentationSource:source});
@@ -71,6 +79,9 @@ it("an automatic Allow the engine no longer holds raises no card and no notifica
     expect(stream.frames.filter(frame=>frame.kind==="notify"&&frame.notification?.botId===bot.id)).toEqual([]);
     const {messages}=await api<{ messages: Array<{ card?: { requestId?: string; requestHandle?: string; answered?: string } }> }>("GET",`/api/threads/${bot.threadId}/messages`);
     expect(messages.filter(message=>(message.card?.requestHandle||message.card?.requestId)&&!message.card.answered)).toEqual([]);
+    expect(JSON.parse(readFileSync(join(fixture.info.dataDir,bot.threadId+".reply"),"utf8"))).toEqual({
+      requestId: expect.stringMatching(/^late-turn-\d+-approval$/), behavior: "allow", outcome: "unavailable",
+    });
     await api("POST",`/api/bots/${bot.id}/interrupt`,{threadId:bot.threadId});
   }finally{stream.close();}
 },20000);

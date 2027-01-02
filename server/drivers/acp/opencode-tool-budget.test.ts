@@ -80,7 +80,7 @@ describe("C11 tool budget", () => {
     await Promise.all([a.learn(key, 48, "mock"), b.learn(key, 40, "mock")]);
     await Promise.all([a.increaseMargin(key), b.increaseMargin(key)]);
     expect(await new ToolLimitStore(file).get(key)).toMatchObject({ limit: 40, margin: 20 });
-    expect(statSync(file).mode & 0o777).toBe(0o600);
+    expect(statSync(file).mode & 0o777).toBe(process.platform === "win32" ? 0o666 : 0o600); // Windows has no mode bits; the data folder's access list keeps the file private
     const saved = readFileSync(file, "utf8"); expect(saved).not.toContain("fixture-secret");
     const parsed = JSON.parse(saved); parsed.routes[key].learnedAt = Date.now() - 8 * 86400000; writeFileSync(file, JSON.stringify(parsed));
     expect(await new ToolLimitStore(file).get(key)).toBeUndefined();
@@ -176,8 +176,10 @@ it.each(["none", "file-sync", "rename", "creation-sync", "rename-sync", "unsuppo
     process.stdout.write(JSON.stringify({events,acknowledged,survived}));
   `], { encoding: "utf8" });
   const result = JSON.parse(output);
-  if (fault === "none" || fault === "unsupported-sync") {
-    expect(result.events).toEqual(["creation-sync", "file-sync", "rename", "rename-sync", "acknowledged"]);
+  // Windows cannot sync a folder: those steps are not there, so a fault in one never happens and the save is acknowledged.
+  const folderSync = process.platform !== "win32";
+  if (fault === "none" || fault === "unsupported-sync" || (!folderSync && fault !== "file-sync" && fault !== "rename")) {
+    expect(result.events).toEqual(folderSync ? ["creation-sync", "file-sync", "rename", "rename-sync", "acknowledged"] : ["file-sync", "rename", "acknowledged"]);
     expect(result.acknowledged).toBe(true);
   } else {
     expect(result.acknowledged).toBe(false);

@@ -10,6 +10,7 @@
 // Blocking on the RC (job downgrade-1025; the memory-core row stays extended): it needs the ffc62f8bb9 tree (DOWNGRADE_1025_OLD_BUILD, a
 // .downgrade-1025-old* directory inside this checkout so this checkout's node_modules resolve, or extracted from git history) and FAILS
 // without it, never skips.
+import { extractDowngrade } from "./testing/extract-downgrade.ts";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { DatabaseSync } from "node:sqlite";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
@@ -26,18 +27,10 @@ const OLD_RELEASE = "ffc62f8bb92da768cc1da8b4727a16497d9ccfa8";
 const NEW_TREE = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 /** The 1.0.25 tree: DOWNGRADE_1025_OLD_BUILD, else extracted here from this clone's git objects (an RC run with history); a run that has
  * neither fails, never skips. */
-const OLD_PATHS = ["server", "shared", "src", "scripts", "electron", "native", "testing", "package.json", "bot-library", "skills-library", "library", "skills", "tsconfig.json"];
 let extracted: string | undefined;
 function oldTree(): string {
   let given = process.env.DOWNGRADE_1025_OLD_BUILD ?? extracted;
-  if (!given) {
-    const dir = join(NEW_TREE, `.downgrade-1025-old-${process.pid}`);
-    mkdirSync(dir, { recursive: true }); extracted = given = dir;
-    const tar = spawnSync("git", ["archive", OLD_RELEASE, ...OLD_PATHS], { cwd: NEW_TREE, maxBuffer: 1 << 30 });
-    if (tar.status !== 0) throw new Error(`H100: set DOWNGRADE_1025_OLD_BUILD or run with ${OLD_RELEASE} in git history (never a skip): ${String(tar.stderr).slice(0, 400)}`);
-    const untar = spawnSync("tar", ["-x", "-C", dir], { input: tar.stdout });
-    if (untar.status !== 0) throw new Error(`H100: extracting ${OLD_RELEASE} failed: ${String(untar.stderr).slice(0, 400)}`);
-  }
+  if (!given) extracted = given = extractDowngrade(NEW_TREE, "1025", OLD_RELEASE);
   const dir = resolve(given);
   if (!dir.startsWith(NEW_TREE + "/") || !/\/\.downgrade-1025-old[^/]*$/.test(dir)) throw new Error(`H100: ${dir} must be a .downgrade-1025-old* directory inside this checkout`);
   if (!existsSync(join(dir, "server", "index.ts")) || !existsSync(join(dir, "scripts", "installation-recovery.ts"))) throw new Error(`H100: ${dir} holds no ${OLD_RELEASE} tree`);

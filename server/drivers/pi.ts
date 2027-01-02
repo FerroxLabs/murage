@@ -1,4 +1,5 @@
 import { pinEngineAccount } from "../engine-account-env.ts";
+import { mergeModelCatalog } from "../model-catalog-refresh.ts";
 import { clearCompaction, markCompacted, pendingCompaction } from "./compaction-marks.ts";
 import { ENGINE_COMPACTED_RECOVERY, textForNativeSession } from "../turn-context.ts";
 import { noLimitsPowerRetry, SEATBELT_LAUNCH_ATTEMPTS, takeNoLimitsPowerFallbackNotice } from "../host-power.ts";
@@ -77,8 +78,12 @@ import type {
 import { EFFORT_LEVELS, newEventId, newId } from "../contracts.ts";
 import {
   decodeInjectId,
+  localTurnModel,
+  modelUnavailable,
+  ofRemovedLocalServer,
   encodeInjectId,
   hostApiKey,
+  localEntries,
   localHost,
   mergeLocalInject,
 } from "./local-inject.ts";
@@ -90,7 +95,7 @@ import { registerIntake } from "../harness/intake.ts";
 import { fromPi, toPiValue, type QuestionAnswer, type QuestionSpec } from "../question-normalize.ts";
 import { QUESTION_TIMEOUT_MS } from "../../shared/questions.ts";
 import { localContextWindow, type LocalHost } from "./local-inject.ts";
-import { isPlainObject, readNativeConfigText, readNativeJsonConfig, writeNativeConfigPrivate } from "./native-config-file.ts";
+import { displayConfigPath, NativeConfigRefusal, isPlainObject, readNativeConfigText, readNativeJsonConfig, writeNativeConfigPrivate } from "./native-config-file.ts";
 import { primeLocalContext } from "../local-server-probe.ts";
 import { approvalSummary } from "../../shared/approval-summary.ts";
 import type { PhoneAskTurn } from "../phone-calls/contracts.ts";
@@ -337,9 +342,13 @@ export function parsePiCatalog(stdout: string, fallbackDefault = ""): ModelCatal
 export function splitPiModel(id: string): { provider: string; modelId: string } | null {
   const inject = decodeInjectId(id);
   if (inject) return { provider: inject.host, modelId: inject.model };
-  if (!id.includes("/")) return null;
+  return nativePiModel(id);
+}
+
+function nativePiModel(id: string) {
+  if (!id.includes("/") || ofRemovedLocalServer(id)) return null;
   const [provider, ...rest] = id.split("/");
-  if (!provider || !rest.length) return null;
+  if (!provider || !rest[0]) return null;
   return { provider, modelId: rest.join("/") };
 }
 
@@ -386,13 +395,16 @@ export function ensurePiInjectModel(
   modelId: string,
   env: Record<string, string | undefined> = process.env,
 ): { provider: string; modelId: string } | null {
-  const split = splitPiModel(modelId);
-  if (!split) return null;
-  const inject = decodeInjectId(modelId);
-  if (!inject) return split;
-  const host = localHost(inject.host);
-  if (!host) return split;
+  const pick = localTurnModel(modelId);
+  return pick ? writePiProvider(pick, env) : nativePiModel(modelId);
+}
 
+function writePiProvider(
+  inject: NonNullable<ReturnType<typeof localTurnModel>>,
+  env: Record<string, string | undefined>,
+) {
+  const { host } = inject;
+  const split = { provider: host.id, modelId: inject.model };
   const dir = piAgentDir(env);
   mkdirSync(dir, { recursive: true });
   const path = join(dir, "models.json");
@@ -414,11 +426,12 @@ export function ensurePiInjectModel(
     }
   }
 
-  const providers =
-    root.providers && typeof root.providers === "object" && !Array.isArray(root.providers)
-      ? { ...(root.providers as Record<string, unknown>) }
-      : {};
-  const previous = providers[inject.host];
+  if (root.providers !== undefined && !isPlainObject(root.providers)) throw new NativeConfigRefusal(displayConfigPath(path, home), "unexpected-shape", "providers");
+  const providers: Record<string, unknown> = { ...root.providers };
+  const entries = localEntries(path);
+  let id = host.id;
+  for (let n = 2; Object.hasOwn(providers, id) && !entries.owns(host.id, id, providers[id]); n++) id = `${host.id}-${n}`;
+  const previous = providers[id];
   const existing: Record<string, unknown> =
     previous && typeof previous === "object" && !Array.isArray(previous)
       ? { ...(previous as Record<string, unknown>) }
@@ -449,17 +462,24 @@ export function ensurePiInjectModel(
   // smaller window never gets a reply limit it cannot fit. A row the user
   // sized differently is left alone. With no reported window, a row carrying
   // the older cap is lifted to its stored window.
-  const probed = localContextWindow(inject.host, inject.model);
+  const probed = localContextWindow(host.id, inject.model);
   const contextWindow = probed ?? PI_UNKNOWN_CONTEXT_WINDOW;
+  // A separate provider can still respect the model limits the owner chose.
+  const source = providers[host.id];
+  const sized = id !== host.id && isPlainObject(source) && Array.isArray(source.models)
+    ? source.models.find(row => isPlainObject(row) && row.id === inject.model) : undefined;
   const current = models.find((row) => row.id === inject.model);
   if (!current) {
+    const custom = Number.isSafeInteger(sized?.contextWindow) && sized.contextWindow > 0
+      && Number.isSafeInteger(sized.maxTokens) && sized.maxTokens > 0
+      && sized.maxTokens !== sized.contextWindow && sized.maxTokens !== legacyPiMaxTokens(sized.contextWindow);
     models.push({
       id: inject.model,
       name: inject.model,
       reasoning: true,
       input: ["text"],
-      contextWindow,
-      maxTokens: piMaxTokens(probed),
+      contextWindow: custom ? sized.contextWindow : contextWindow,
+      maxTokens: custom ? sized.maxTokens : piMaxTokens(probed),
     });
   } else if (
     probed &&
@@ -476,10 +496,11 @@ export function ensurePiInjectModel(
     current.maxTokens = current.contextWindow;
   }
   existing.models = models;
-  providers[inject.host] = existing;
+  providers[id] = existing;
   root.providers = providers;
   writeNativeConfigPrivate(path, `${JSON.stringify(root, null, 2)}\n`, home);
-  return split;
+  entries.record(host.id, id, existing);
+  return { provider: id, modelId: inject.model };
 }
 
 /** Spec A3: drop the provider Murage wrote for a removed local server. */
@@ -491,10 +512,14 @@ export function removePiLocalHost(
   const existing = readNativeJsonConfig(path, env.HOME || env.USERPROFILE || homedir());
   if (!existing) return "absent";
   const providers = existing.value.providers;
-  if (!isPlainObject(providers) || !Object.hasOwn(providers, host.id)) return "absent";
+  if (!isPlainObject(providers)) return "absent";
+  const entries = localEntries(path);
+  const removed = Object.keys(providers).filter(id => entries.owns(host.id, id, providers[id]));
+  if (!removed.length) return "absent";
   const next = { ...providers };
-  delete next[host.id];
+  for (const id of removed) delete next[id];
   writeNativeConfigPrivate(path, `${JSON.stringify({ ...existing.value, providers: next }, null, 2)}\n`, env.HOME || env.USERPROFILE || homedir());
+  entries.forget(removed);
   return "removed";
 }
 
@@ -602,7 +627,7 @@ const EMPTY: ModelCatalog = { default: "", options: [] };
 
 /** The parsed pi RPC event we branch on — only the fields this driver reads. */
 /** How one turn ended, closeTurn's only input. */
-type TurnEnd = { kind: "done" } | { kind: "cancelled" } | { kind: "failed"; message?: string; stopReason?: string; setup?: boolean };
+type TurnEnd = { kind: "done" } | { kind: "cancelled" } | { kind: "failed"; modelFailed?: boolean; message?: string; stopReason?: string; setup?: boolean };
 
 /** The extension requests that wait for an answer; pi floods setWidget and setStatus besides. */
 const PI_DIALOGS: ReadonlySet<string> = new Set(["select", "confirm", "input", "editor"]);
@@ -866,13 +891,13 @@ export const PiDriver: ProviderDriver<PiConfig> = {
     // The engine as Settings names this instance, for every line the chat shows.
     const ENGINE = input.displayName?.trim() || "pi";
     const { instanceId, config } = input;
-    const catalogEnv = piEnvironment({ ...process.env, ...input.environment });
     let models = EMPTY;
     const refreshModels = async () => {
+      const catalogEnv = piProbeEnv();
       let base = models;
       try {
         const resolved = await fetchPiModels(config.cli, catalogEnv);
-        if (resolved.options.length) base = resolved;
+        if (resolved.options.length) base = mergeModelCatalog(models, resolved);
       } catch {
         // Keep the last usable catalog when the probe fails.
       }
@@ -1016,24 +1041,21 @@ export const PiDriver: ProviderDriver<PiConfig> = {
       // would run pi's configured default — possibly a hosted, billed provider
       // in place of a local or private pick. Fail before anything is spawned.
       const requestedModel = typeof turn.model === "string" && turn.model ? turn.model : null;
-      const chosen = requestedModel ? splitPiModel(requestedModel) : null;
-      if (requestedModel && !chosen) {
-        e.finish({
-          ok: false,
-          stopReason: "failed",
-          error: `${ENGINE} could not select model "${requestedModel.slice(0, 200)}": it needs a provider/model id. Choose a model from its list.`,
-        });
-        return { turnId };
+      const local = localTurnModel(requestedModel);
+      const model = local?.model ?? requestedModel ?? "";
+      let chosen = requestedModel && !local ? nativePiModel(requestedModel) : null;
+      if (local) {
+        const env = piEnvironment({ ...process.env, ...input.environment });
+        await stopGate.step(e, primeLocalContext(requestedModel, env));
+        if (local.current()) chosen = writePiProvider(local, env);
       }
-
-      // Write ~/.pi/agent/models.json before creating any credential-bearing
-      // MCP temp files. If model setup fails, there is nothing sensitive to
-      // clean up yet.
-      if (requestedModel) {
-        // Read the server's loaded context first, so a new models.json row
-        // carries the real window (spec T2) even before any catalog refresh.
-        await stopGate.step(e, primeLocalContext(requestedModel, piEnvironment({ ...process.env, ...input.environment })));   // a Stop (or the close) that lands here ends the turn: models.json is not written
-        ensurePiInjectModel(requestedModel, piEnvironment({ ...process.env, ...input.environment }));
+      if (requestedModel && !chosen) {
+        const error = modelUnavailable(model);
+        if (!local && !ofRemovedLocalServer(requestedModel)) {
+          error.message = `${ENGINE} could not select model "${requestedModel.slice(0, 200)}": it needs a provider/model id. Choose a model from its list.`;
+        }
+        e.finish({ ok: false, stopReason: "failed", error });
+        return { turnId };
       }
 
       // The isolation switches depend on pi's version: read it now (a failed or backed-off probe is tried once more), before any
@@ -1156,6 +1178,7 @@ export const PiDriver: ProviderDriver<PiConfig> = {
       const turnEnv = handed.env;
       cloudTurnBot(turnEnv, turn.warmIdentity?.botId);
       const shellForm = await stopGate.step(e, piShellForm(handed.env), { onStopped: () => dropTemp(mcpTempDir) });
+      turn.onPaidBy?.(decodeInjectId(turn.model) ? "given" : "unknown");
 
       // spawnCli can throw synchronously (unresolvable CLI); if it does, the
       // 0600 temp file with the box token / composio key / comms token must
@@ -1350,7 +1373,7 @@ export const PiDriver: ProviderDriver<PiConfig> = {
           ...(!fenced && end.kind === "failed" && end.stopReason === "memory-refused" ? { final: true as const } : {}),
           ok: end.kind !== "failed",
           stopReason: end.kind === "done" ? "end_turn" : end.kind === "cancelled" ? "cancelled" : end.stopReason ?? "failed",
-          ...(end.kind === "failed" && end.message ? { error: { message: end.message, ...(end.setup !== undefined ? { setup: end.setup } : {}) } } : {}),
+          ...(end.kind === "failed" && end.message ? { error: { ...(end.modelFailed ? modelUnavailable(model) : {}), message: end.message, ...(end.setup !== undefined ? { setup: end.setup } : {}) } } : {}),
           extra: { ...(turnUsage ? { usage: turnUsage } : {}), ...(turnCost !== undefined ? { cost: turnCost } : {}) },
         }));
         if (!aborting) closeOnce();
@@ -1450,7 +1473,7 @@ export const PiDriver: ProviderDriver<PiConfig> = {
               const waiter = responseWaiters.get(evt.command)!;
               responseWaiters.delete(evt.command);
               clearTimeout(waiter.timer);
-              if (evt.success) waiter.resolve(evt.data);
+              if (evt.success === true) waiter.resolve(evt.data);
               else {
                 const reason = typeof evt.error === "string" && evt.error.trim() ? evt.error.trim() : "no reason given";
                 // The outer line names the step; this is the engine's own reason.
@@ -1829,7 +1852,7 @@ export const PiDriver: ProviderDriver<PiConfig> = {
       /** Fail the turn before the prompt is dispatched: surface why, settle
        * ok:false and stop the child (settle kills it). A no-op once the turn
        * has already settled — e.g. the child exited, or the user cancelled. */
-      const failBeforePrompt = (message: string) => { closeTurn(failed(message)); };
+      const failBeforePrompt = (message: string, modelFailed = false) => { closeTurn({ kind: "failed", message, modelFailed }); };
 
       // handshake: resume the remembered session or start a fresh one. The
       // harness persists session.started.sessionId as the resumeCursor and
@@ -1863,7 +1886,7 @@ export const PiDriver: ProviderDriver<PiConfig> = {
           ...base(threadId, turnId),
           type: "session.started",
           sessionId: sessionFile ?? hs?.sessionId ?? null,
-          model: turn.model ?? null,
+          model: null, // set_model has not answered yet
         });
       } catch (err) {
         if (retryingPower) {
@@ -1891,14 +1914,18 @@ export const PiDriver: ProviderDriver<PiConfig> = {
         try {
           const modelPromise = awaitResponse("set_model");
           NotModelRequest("Pi session setup, model/effort selection, abort or extension UI reply; no prompt is submitted", send({ type: "set_model", provider: chosen.provider, modelId: chosen.modelId }));
-          await stopGate.step(e, modelPromise);
+          const reply = await stopGate.step(e, modelPromise);
+          if (!isPlainObject(reply) || reply.provider !== chosen.provider || reply.id !== chosen.modelId) {
+            failBeforePrompt(modelUnavailable(model).message, true);
+            return { turnId };
+          }
         } catch (err) {
           // PIU: a fenced refusal of the set_model send is classified FIRST (it is not a model-selection failure)
           const refused = claimRefusal(err, "pi.setup.model");
           if (refused) { refusalOwner.closing = finishRefusal(refused); return { turnId }; }
           // Never fall back to pi's default model: that can move a local or
           // private pick onto a hosted or paid provider the user did not choose.
-          failBeforePrompt(`${ENGINE} could not select model "${requestedModel.slice(0, 200)}": ${rpcFailure(err)}`);
+          failBeforePrompt(`${ENGINE} could not select model "${requestedModel.slice(0, 200)}": ${rpcFailure(err)}`, true);
           return { turnId };
         }
         if (settled) return { turnId };
@@ -1919,6 +1946,11 @@ export const PiDriver: ProviderDriver<PiConfig> = {
       }
       // cancelled or exited while pinning: nothing left to prompt
       if (settled) return { turnId };
+
+      if (local && !local.current()) {
+        failBeforePrompt(modelUnavailable(local.model).message, true);
+        return { turnId };
+      }
 
       // the notice is cleared only when this turn ends done (closeTurn): a refused, unwritten or failed attempt keeps it for the next one
       const compactionPending = pendingCompaction(threadId);

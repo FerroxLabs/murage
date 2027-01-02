@@ -7,11 +7,9 @@
 // already complete is rolled before the claim opens, and the roll takes the lock only for rows that change (consolidate.ts rollCheckpoint).
 // The real entry point, the real database. The only hook is a probe on the roll's head read: it delegates to the real prepare and, during
 // the roll, tries BEGIN IMMEDIATE on a second connection to the same file with no busy wait.
-// q1026-wterm (MAIN-RULING :31673): since a1b7f8acb4a the turn end's 25 ms is a native SQLite deadline over the whole capture. The hooks
-// below stand for ANOTHER worker, so `otherWorker` keeps their time off the turn end's io-meter clock (the JS clock and the native grant
-// expiry move together, as terminal-materialize.test.ts drives ioMeterWallTime); W-TERM-EXPIRED is the case that limit creates.
+// MAIN-RULING :31673: the turn end's grant is 25 ms. The race fixture controls that clock as recall-fix-h-terminal-window does; the expiry case ends the real native grant at the hook.
 import { DatabaseSync } from 'node:sqlite';
-import { beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { database } from '../database.ts';
 import { InternalCapabilities } from '../internal-capabilities.ts';
 import * as native from '../io-meter.ts';
@@ -35,10 +33,14 @@ vi.mock('./consolidate.ts', async original => {
   } };
 });
 
+let observer: DatabaseSync | undefined;
+afterEach(() => { observer?.close(); observer = undefined; });
+
 beforeEach(() => {
   freshDataDir('active');
   new WritetimeFixture(database()).cert(true).ready(THREAD, true);
   probe.path = String((database().prepare('PRAGMA database_list').get() as { file: string }).file);
+  const other = observer = new DatabaseSync(probe.path, { timeout: 0 });
   const handle = database(), prepare = handle.prepare.bind(handle);
   vi.spyOn(handle, 'prepare').mockImplementation((sql: string) => {
     // W-TERM-RACE: another writer completes the job between the turn end's read and its claim (the first statement inside the claim)
@@ -52,29 +54,28 @@ beforeEach(() => {
       return statement;
     }
     if (probe.rolling && sql === 'SELECT * FROM memory_checkpoint_heads WHERE family_id=?') {
-      const other = new DatabaseSync(probe.path, { timeout: 0 });
-      try { other.exec('BEGIN IMMEDIATE'); other.exec('ROLLBACK'); probe.tries.push(true); } catch { probe.tries.push(false); } finally { other.close(); }
+      try { other.exec('BEGIN IMMEDIATE'); other.exec('ROLLBACK'); probe.tries.push(true); } catch { probe.tries.push(false); }
     }
     return prepare(sql);
   });
 });
 
-/** Another worker's time is not the turn end's: its run suspends the turn end's grant, and the turn end's io-meter clock (ioMeterWallTime and
- * the native expiry of the re-issued grant) excludes it. `expire` instead re-issues the grant already expired on the native clock: the
- * turn end's limit really runs out right after the other worker finished. */
 function otherWorker() {
-  const wall = native.ioMeterWallTime, begin = native.beginBgGrant;
-  let spent = 0, ticket: native.BgTicket | undefined;
-  const clock = vi.spyOn(native, 'ioMeterWallTime').mockImplementation(() => wall() - spent);
-  const grant = vi.spyOn(native, 'beginBgGrant').mockImplementation(issued => { ticket = issued; begin(issued); });
+  const wall = native.ioMeterWallTime, begin = native.beginBgGrant, start = wall();
+  let ticket: native.BgTicket | undefined;
+  const clock = vi.spyOn(native, 'ioMeterWallTime').mockImplementation(() => start);
+  // Only the explicit expiry hook advances the native deadline in this lock-order fixture.
+  const arm = (expired: boolean) => begin({ bytes: ticket!.bytes, expiresAt: wall() + (expired ? 0 : 3_600_000) });
+  const grant = vi.spyOn(native, 'beginBgGrant').mockImplementation(issued => {
+    expect(issued.expiresAt - start).toBe(25);
+    ticket = issued;
+    arm(false);
+  });
   return {
     run(work: () => void, after: 'resume' | 'expire' = 'resume') {
-      const live = native.ioGrantSnapshot().live, start = wall();
+      const live = native.ioGrantSnapshot().live;
       if (live) native.endBgGrant();
-      try { work(); } finally {
-        spent += wall() - start;
-        if (live) begin({ bytes: ticket!.bytes, expiresAt: after === 'expire' ? wall() : ticket!.expiresAt + spent });
-      }
+      try { work(); } finally { if (live) arm(after === 'expire'); }
     },
     restore() { clock.mockRestore(); grant.mockRestore(); },
   };
@@ -115,8 +116,13 @@ it('W-TERM-RACE: a job completed elsewhere between the turn end read and its cla
   expect(work.sourceId, 'fixture: the other claimer holds the terminal job').toBe(`message:${THREAD}:terminal`);
   let fired = false;
   const other = otherWorker();
-  probe.inClaim = () => other.run(() => { fired = true; probe.quiet = true;
-    try { publishMemoryWork(work, 'other', captureWork(work)); expect(refreshMemoryCheckpoint(work.id).status).toBe('updated'); } finally { probe.quiet = false; probe.hookEnd = performance.now(); } });
+  probe.inClaim = () => {
+    other.run(() => { fired = true; probe.quiet = true;
+      try { publishMemoryWork(work, 'other', captureWork(work)); expect(refreshMemoryCheckpoint(work.id).status).toBe('updated'); } finally { probe.quiet = false; } });
+    // Model the runner being descheduled after the other worker completes.
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 30);
+    probe.hookEnd = performance.now();
+  };
   probe.tries = []; probe.rolls = 0; probe.rollStart = 0;
   let outcome: 'complete' | 'pending';
   try { outcome = materializeTerminalMemory(t.registry, t.claim, 'terminal', id => completed.push(id)); } finally { other.restore(); }

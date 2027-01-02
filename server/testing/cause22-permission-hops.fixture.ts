@@ -12,13 +12,14 @@ import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { connect as connectSocket, createServer as createSocketServer, type AddressInfo, type Socket } from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { removeTempDirSync } from "./cleanup.ts";
 import { consumingFixture } from "./consuming-fixture.ts";
 import { createProxyReleaseAuthority, decodeReleaseEnvelope } from "../consuming-turn-ingress.ts";
 import { registerConsumingDescriptor } from "../consuming-turn-response.ts";
 import { createPermissionBroker } from "../drivers/claude.ts";
+import { brokerSocketPath } from "../procs.ts";
 import { InternalCapabilities } from "../internal-capabilities.ts";
 import { launchVerificationServer, runControlMurage, type VerificationServer } from "../../scripts/control-murage.ts";
 import { raiseLevel } from "./raise-level.ts";
@@ -60,7 +61,7 @@ export async function permission(owner: boolean, calls: Call[], answerBytes?: nu
   cleanups.push(() => removeTempDirSync(dir));
   // what the broker side was asked: the size of each ask's input text, in order; and how often its socket closed
   const asked: number[] = []; let brokerCloses = 0;
-  let socketPath = join(dir, "p.sock");
+  const socketPath = brokerSocketPath(dir, basename(dir));
   if (answerBytes) {
     const sockets = new Set<Socket>();
     const server = createSocketServer(conn => {
@@ -83,7 +84,10 @@ export async function permission(owner: boolean, calls: Call[], answerBytes?: nu
         }
       });
     });
-    await new Promise<void>(resolve => server.listen(socketPath, resolve));
+    await new Promise<void>((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(socketPath, resolve);
+    });
     cleanups.push(() => new Promise(resolve => { for (const socket of sockets) socket.destroy(); server.close(() => resolve(undefined)); }));
   } else {
     const broker = await createPermissionBroker({
@@ -91,7 +95,6 @@ export async function permission(owner: boolean, calls: Call[], answerBytes?: nu
       onAsk: ask => { asked.push(String((ask.input as { content?: string } | undefined)?.content ?? "").length); broker.answer(ask.id, "allow", "Owner decision"); },
       onResolve: () => {},
     });
-    socketPath = broker.socketPath;
     cleanups.push(() => broker.close());
   }
 
@@ -149,7 +152,7 @@ export async function brokerAsk(mib: number) {
   cleanups.push(() => removeTempDirSync(dir));
   const asked: string[] = [];
   const broker = await createPermissionBroker({
-    releaseBinding: fixture.binding, threadId: fixture.turn.threadId, socketPaths: [join(dir, "p.sock")],
+    releaseBinding: fixture.binding, threadId: fixture.turn.threadId, socketPaths: [brokerSocketPath(dir, basename(dir))],
     onAsk: ask => { asked.push(ask.id); broker.answer(ask.id, "allow", "Owner decision"); },
     onResolve: () => {},
   });
@@ -200,7 +203,7 @@ async function launchReplyServer(kind: "write" | "hook"): Promise<ReplyServer> {
  // server, so a hook that is not registered, or an ask that is not marked out of band, lets the 5 MiB allow through and the row fails.
  const original=fs.default.readFileSync;
  fs.default.readFileSync=function(file,...rest){
-  if(['/etc/claude-code/managed-settings.json','/Library/Application Support/ClaudeCode/managed-settings.json'].includes(String(file)))return JSON.stringify({env:${kind==='write'?"{MAX_MCP_OUTPUT_TOKENS:'25000'}":"{}"}});
+  if(['/etc/claude-code/managed-settings.json','/Library/Application Support/ClaudeCode/managed-settings.json','C:\\\\Program Files\\\\ClaudeCode\\\\managed-settings.json'].includes(String(file)))return JSON.stringify({env:${kind==='write'?"{MAX_MCP_OUTPUT_TOKENS:'25000'}":"{}"}});
   return original.call(this,file,...rest);
  };
  (await import('node:module')).syncBuiltinESMExports();
@@ -246,7 +249,9 @@ export async function claudeReply(kind: "write" | "hook", changedBytes: number) 
  writeFileSync(join(cwd, "rewrite.json"), JSON.stringify(changed));
  try {
   await api("POST", `/api/bots/${bot.id}/messages`, { text: "__fixture_permission_tool__", threadId: bot.threadId });
-  const waited = await runControlMurage(["wait", "--bot", bot.id, "--timeout", "20", "--url", fixture.info.url]) as { status?: string };
+  // How fast the turn is, is not asked here: its end is, and the case has its own limit (300 s). Measured for this turn on Windows:
+  // 3 to 5 s on a free computer, more than 20 s for the first turn of a fresh server on a busy hosted one.
+  const waited = await runControlMurage(["wait", "--bot", bot.id, "--timeout", "120", "--url", fixture.info.url]) as { status?: string };
   const messages = await api("GET", `/api/threads/${bot.threadId}/messages?limit=100`);
   const ends = stream.frames.map(frame => (frame as any).event ?? frame).filter((event: any) => event.threadId === bot.threadId && event.type === "turn.completed").map((event: any) => ({ ok: event.ok, stopReason: event.stopReason }));
   const texts: string[] = messages.messages.filter((m: any) => m.role === "bot" && m.kind === "text").map((m: any) => m.text);

@@ -50,6 +50,7 @@ async function withServer(env: Record<string, string>, reply: string, run: (h: {
     env: { ...(process.env.PATH ? { PATH: process.env.PATH } : {}), HOME: home, USERPROFILE: home, TZ: "UTC", MURAGE_PORT: String(port), MURAGE_WEBHOOK_PORT: String(port + 1), MURAGE_DEV_DESKTOP_SECRET: SECRET, ...env },
     stdio: ["ignore", "pipe", "pipe"],
   });
+  child.stdout!.resume(); // unread, a full pipe stops the server on Windows
   child.stderr!.on("data", (chunk) => (stderr += chunk));
   const api = async (method: string, path: string, body?: unknown) => {
     const res = await fetch(`${base}${path}`, { method, headers: { ...HEADERS, ...(body === undefined ? {} : { "content-type": "application/json" }) }, body: body === undefined ? undefined : JSON.stringify(body) });

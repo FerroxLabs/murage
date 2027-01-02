@@ -16,7 +16,7 @@ import vm from "node:vm";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DATA_DIR } from "../config.ts";
 import { closeDatabase, database } from "../database.ts";
 import { InternalCapabilities } from "../internal-capabilities.ts";
@@ -106,9 +106,10 @@ const threadCpuMs = () => { const usage = process.threadCpuUsage(); return (usag
  * collection on this thread included, still counts in full.
  */
 function loopHoldMonitor() {
-  let longest = 0, wall = performance.now(), cpu = threadCpuMs();
+  const wallNow = performance.now.bind(performance);
+  let longest = 0, wall = wallNow(), cpu = threadCpuMs();
   const sample = () => {
-    const nowWall = performance.now(), nowCpu = threadCpuMs();
+    const nowWall = wallNow(), nowCpu = threadCpuMs();
     longest = Math.max(longest, Math.min(nowWall - wall, nowCpu - cpu));
     wall = nowWall; cpu = nowCpu;
   };
@@ -158,10 +159,14 @@ describe("P1: authorization never holds the event loop", () => {
       collectGarbage();
       await new Promise<void>(resolve => setImmediate(resolve));
       const monitor = loopHoldMonitor();
+      // Deadline tests exercise wall time separately; this fixture measures the work done on this thread.
+      const start = performance.now(), cpu = threadCpuMs();
+      const workClock = vi.spyOn(performance, "now").mockImplementation(() => start + threadCpuMs() - cpu);
       let answer: Awaited<ReturnType<typeof searchMemory>>;
       try {
         answer = await searchMemory(QUERY, access, emptyBridge, { allowance, caller: "tool", limit: 20 });
       } finally {
+        workClock.mockRestore();
         longest.push(monitor.stop());
       }
       expect(answer.hits.map(hit => hit.id), `run ${run + 1}`).toEqual(["kept"]);
@@ -347,8 +352,11 @@ describe("P1: coverage, paging and cursors do not depend on how many refused rec
     readable("0-kept", scope, "quiet quay notes about the boats");
     const records = [entry("0-kept", scope, "quiet quay notes about the boats")];
     const vector: Record<string, number[]> = { "0-kept": [0.6, 0.8] };
-    bulk(() => { for (let n = 0; n < 2500; n++) { const id = `a-denied-${String(n).padStart(4, "0")}`; deniedByRead(id, scope, "x"); records.push(entry(id, scope, "x")); vector[id] = [1, 0]; } });
-    readable("z-last", scope, "quiet quay notes about the boats"); records.push(entry("z-last", scope, "quiet quay notes about the boats")); vector["z-last"] = [0.6, 0.8];
+    // Leave the recent window too large to finish, but put the readable continuation on the first page after the helper's cut.
+    bulk(() => { for (let n = 0; n < 2500; n++) { const id = `${n < 64 ? "a" : "z"}-denied-${String(n).padStart(4, "0")}`; deniedByRead(id, scope, "x"); records.push(entry(id, scope, "x")); vector[id] = [1, 0]; } });
+    readable("kept-after-cut", scope, "quiet quay notes about the boats");
+    records.push(entry("kept-after-cut", scope, "quiet quay notes about the boats"));
+    vector["kept-after-cut"] = [0.6, 0.8];
     const index = await world(records, vector);
     blockMemoryIndexReader();
     const answer = await searchMemory(QUERY, accessOf(), helper(index, [1, 0]), { allowance: LineageAllowance.tool(1_000_000_000), caller: "tool", limit: 20 });

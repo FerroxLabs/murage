@@ -15,7 +15,7 @@ export interface FakeEngine { root: string; cli: string; gate(name: string): str
 
 // `--version` waits on gate "version" (marker "version-probing"); any other start is a spawn (marker "started") speaking line-delimited JSON-RPC on stdio.
 // An ACP method listed in `holdMethods` announces "held-<method>" and waits on gate "<method>" before replying. Every received method is appended to `methods.log`.
-export interface EngineOpts { errorOn?: string[]; exitOn?: string[]; nullOn?: string[]; mcpList?: boolean; reply?: boolean }
+export interface EngineOpts { errorOn?: string[]; exitOn?: string[]; nullOn?: string[]; mcpList?: boolean; reply?: boolean; promptScope?: boolean }
 export function makeFakeEngine(holdMethods: string[] = [], holdVersion = false, opts: EngineOpts = {}): FakeEngine {
   const root = mkdtempSync(join(tmpdir(), "stop-fence-"));
   const cli = join(root, "engine.mjs");
@@ -23,6 +23,7 @@ export function makeFakeEngine(holdMethods: string[] = [], holdVersion = false, 
 import { appendFileSync, existsSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 const R = ${JSON.stringify(root)}, HOLD = new Set(${JSON.stringify(holdMethods)}), ERR = new Set(${JSON.stringify(opts.errorOn ?? [])}), EXIT = new Set(${JSON.stringify(opts.exitOn ?? [])}), NUL = new Set(${JSON.stringify(opts.nullOn ?? [])}), REPLY = ${JSON.stringify(opts.reply === true)};
+const SCOPED = ${opts.promptScope === true};
 if (process.argv.includes("--stubborn")) process.on("SIGTERM", () => {});
 const wait = async name => { while (!existsSync(R + "/gate-" + name)) await new Promise(r => setTimeout(r, 20)); };
 if (process.argv.includes("--version")) {
@@ -40,10 +41,17 @@ createInterface({ input: process.stdin }).on("line", async line => {
   if (EXIT.has(m.method)) process.exit(1);
   if (NUL.has(m.method)) { out({ jsonrpc: "2.0", id: m.id, result: null }); return; }
   if (ERR.has(m.method)) { out({ jsonrpc: "2.0", id: m.id, error: { code: -32000, message: "fixture failure" } }); return; }
-  if (m.method === "initialize") out({ jsonrpc: "2.0", id: m.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true }, authMethods: [] } });
+  if (m.method === "initialize") out({ jsonrpc: "2.0", id: m.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true,
+    ...(SCOPED ? { _meta: { "fuigo/promptScope": 1 } } : {}) }, authMethods: [], ...(SCOPED ? { _meta: { agentVersion: "1.0.51" } } : {}) } });
   else if (m.method === "session/new") out({ jsonrpc: "2.0", id: m.id, result: { sessionId: "s1" } });
   else if (m.method === "_fixture/mcp_list") out({ jsonrpc: "2.0", id: m.id, result: { servers: [{ name: "agents", session: { status: "pending" } }] } });
-  else if (m.method === "session/prompt") { if (REPLY) out({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "s1", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "ok" } } } }); out({ jsonrpc: "2.0", id: m.id, result: { stopReason: "end_turn" } }); }
+  else if (m.method === "session/prompt") {
+    const promptId = m.params?._meta?.promptId;
+    const scoped = promptId ? { _meta: { promptId, originPromptId: promptId } } : {};
+    if (REPLY) out({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "s1", ...scoped, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "ok" } } } });
+    if (promptId) out({ jsonrpc: "2.0", method: "_fuigo/session_notification", params: { sessionId: "s1", ...scoped, update: { sessionUpdate: "turn_completed", prompt_id: promptId, background: 0, stop_reason: "end_turn" } } });
+    out({ jsonrpc: "2.0", id: m.id, result: { stopReason: "end_turn" } });
+  }
   else if (m.id !== undefined) out({ jsonrpc: "2.0", id: m.id, result: {} });
 });
 setInterval(() => {}, 1000);

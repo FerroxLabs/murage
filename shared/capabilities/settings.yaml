@@ -82,11 +82,11 @@ entries:
       - What changed in this update?
     answer: >
       After an update Murage shows What's new once. To see it again, open the menu under your name at the bottom
-      of the sidebar and choose What's new, or open Settings, then About & help. Read the full release notes opens
+      of the sidebar and choose What's new, or open Settings, then About and updates. Read the full release notes opens
       the notes for the release.
     limits: >
       Desktop app, and only when the current version has a What's new page.
-    settings_path: Settings → About & help
+    settings_path: Settings → About and updates
     platforms: [mac, windows, linux]
     engines: [all]
     anchors:
@@ -126,12 +126,12 @@ entries:
       - Pair the Murage phone app
       - Use Murage from my phone
     answer: >
-      Install the Murage phone app. On the computer, open Settings, then Phone and other devices, and press Turn on.
+      In Settings, open Your phone. Use the App Store or Google Play button or scan a store code to get Murage. Then turn on phone access and show the pairing code.
       Scan the QR code with the phone app or the phone's camera, or type the six digit code.
       The code works once and lasts ten minutes. Tailscale is the recommended way for the phone to reach the computer.
     limits: >
       The computer must be on and running Murage. The phone cannot change keys, engines or apps, and can never switch on No limits.
-    settings_path: Settings → Phone and other devices
+    settings_path: Settings → Your phone
     platforms: [mac, windows, linux]
     engines: [all]
     anchors:

@@ -56,7 +56,9 @@ async function run(steps: object[], enabled = true, options: { preFrames?: objec
   const Driver = createAcpDriver(support);
   instance = await Driver.create({ instanceId: 'trip-test', displayName: 'Hermes', enabled: true, config: Driver.decodeConfig({ cli, fullAuto: !(options.card || options.duplicate) }),
     environment: { HOME: home, USERPROFILE: home, FAKE_ACP_PRE_FRAMES: JSON.stringify(options.preFrames ?? []), FAKE_ACP_MODE: 'fuigo-script', FAKE_ACP_MCP_READY: '1', FAKE_ACP_RPC_LOG: join(home, 'rpc.jsonl'), FAKE_ACP_SCRIPT_LOG: join(home, 'answers.jsonl'),
-      FAKE_ACP_SCRIPT: JSON.stringify([{ at: 1, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'working' } } }, ...steps, { at: 150, result: { stopReason: 'end_turn' } }]) } });
+      FAKE_ACP_SCRIPT: JSON.stringify([{ at: 1, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'working' } } }, ...steps,
+        // an engine that asked waits for the answer before it ends its turn
+        { at: 150, ...(options.card ? { after: 71 } : {}), result: { stopReason: 'end_turn' } }]) } });
   recorder = recordAdmittedEvents(instance.adapter);
   await instance.adapter.sendTurn({ threadId: 'trip', text: 'go', cwd: home, ...(options.resume ? { resumeCursor: 'fixture-resume' } : {}) });
   if (options.card) {

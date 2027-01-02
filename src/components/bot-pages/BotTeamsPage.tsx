@@ -13,11 +13,12 @@ import type { BotPanelCtx } from "./context";
 const TeamsSection = retryableLazy(() => import("../BotTeamsSection"));
 
 export function TeamsPart({ ctx }: { ctx: BotPanelCtx }) {
-  const { bot, section, desktop } = ctx;
+  const { bot, section, desktop, state } = ctx;
+  const active = section === undefined || section === "teams";
   return (
     <>
           <SettingsSection id="teams" active={section}>
-          <div id="bot-setting-teams" data-setting="bot.teams.teams" className="empty:hidden">{desktop === true && section === "teams" && <LazyBoundary inline onRetry={TeamsSection.retry}><Suspense fallback={<p role="status" className="text-[13px] text-ink-secondary">{t("settings.bot.teams.loading")}</p>}><TeamsSection.Component key={`teams-${bot.id}`} bot={bot} /></Suspense></LazyBoundary>}</div>
+          <div id="bot-setting-teams" data-setting="bot.teams.teams" className="empty:hidden">{desktop === true && (active || state.settingsFrame) && <LazyBoundary inline onRetry={TeamsSection.retry}><Suspense fallback={<p role="status" className="text-[13px] text-ink-secondary">{t("settings.bot.teams.loading")}</p>}><TeamsSection.Component key={`teams-${bot.id}`} bot={bot} active={active} /></Suspense></LazyBoundary>}</div>
           </SettingsSection>
     </>
   );

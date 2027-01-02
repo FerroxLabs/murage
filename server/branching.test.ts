@@ -8,9 +8,11 @@
 // two visible tails) running at once.
 //
 // Same POSIX gating as comms.test.ts (the fake CLI is a shebang script).
-import { fixtureDisplayApi } from "./testing/display-fixture.ts";
+import { fixtureDisplayApi, fixtureExecutionMessage } from "./testing/display-fixture.ts";
+import { TURN_INTERRUPTED_NOTE } from "./turn-outcome.ts";
 import { spawn, type ChildProcess } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -58,6 +60,7 @@ posixOnly("conversation branching e2e (fake ACP fleet)", () => {
   let home: string;
   let stderr = "";
   let stdout = "";
+  const firstVersion = randomUUID();
 
   const api = fixtureDisplayApi(() => join(home, ".murage", "messages.db"), async (method: string, path: string, body?: unknown, headers: Record<string, string> = DESKTOP_HEADERS): Promise<{ status: number; body: any }> => {
     const res = await fetch(`${BASE}${path}`, {
@@ -88,10 +91,32 @@ posixOnly("conversation branching e2e (fake ACP fleet)", () => {
     chmodSync(FAKE_CLAUDE, 0o755);
     home = mkdtempSync(join(tmpdir(), "murage-branch-test-"));
     mkdirSync(join(home, ".murage"), { recursive: true });
+    mkdirSync(join(home, ".fuigo"));
+    writeFileSync(join(home, ".fuigo", "auth.json"), "{}");
+    const data = join(home, ".murage");
+    const savedBots = ["fresh-fuigo", "branched-fuigo", "tainted-fuigo", "used-fuigo", "chosen-fuigo", "routine-fuigo", "queued-fuigo", "room-fuigo"];
+    writeFileSync(join(data, "bots.json"), JSON.stringify(savedBots.map(id => ({
+      id, threadId: `${id}-thread`, name: "Fixture Fuigo", title: "", description: "",
+      color: "blue", unread: false, notifications: false, createdAt: 1, resumeCursors: {},
+      modelSelection: { instanceId: "legacy-fuigo", model: "" },
+      ...(id === "tainted-fuigo" ? { resumeCursors: { "legacy-fuigo": "fake-acp-session" } } : {}),
+      // No owner line is left here, but this engine ran last.
+      ...(id === "used-fuigo" ? { tasks: [{ threadId: `${id}-thread`, title: "", createdAt: 1, resumeCursors: {}, lastInstanceId: "legacy-fuigo" }] } : {}),
+    }))));
+    const user = { id: firstVersion, role: "user", kind: "text", text: "previous question", at: Date.now() - 2_000, origin: "desktop", parentId: null };
+    const alternate = { ...user, id: randomUUID(), text: "alternate question", at: user.at + 1 };
+    writeFileSync(join(data, "messages-branched-fuigo-thread.json"), JSON.stringify({ messages: [user, alternate], activeLeafId: alternate.id }));
+    for (const id of ["tainted-fuigo", "chosen-fuigo"]) writeFileSync(join(data, `messages-${id}-thread.json`), JSON.stringify([{ ...user, id: randomUUID() }]));
+    writeFileSync(join(data, "outside-state.jsonl"), JSON.stringify({
+      k: "session", row: { threadId: "tainted-fuigo-thread", instanceId: "legacy-fuigo", tainted: true, wrote: false, edits: [] },
+    }) + "\n");
     writeFileSync(
       join(home, ".murage", "config.json"),
       JSON.stringify({
+        flux: { apiKey: ["sk", "flux", "F".repeat(43)].join("-") },
         instances: {
+          "legacy-fuigo": { driver: "fuigoAgent", environment: { FAKE_ACP_MCP_READY: "1", FAKE_ACP_MCP_READY_METHOD: "_fuigo/mcp_initialized",
+            FAKE_ACP_PROMPT_DUMP: join(home, "fuigo-prompt.json") }, config: { cli: FAKE_CLI, fullAuto: false } },
           happy: { driver: "grokAgent", environment: { ...GROK_MCP_READY, FAKE_ACP_PROMPT_DUMP: join(home, "happy-prompt.json") }, config: { cli: FAKE_CLI, fullAuto: true } },
           // a second engine for the mid-thread model switch: same fake, its
           // own instance, so it starts with no session cursor for the thread
@@ -120,7 +145,25 @@ posixOnly("conversation branching e2e (fake ACP fleet)", () => {
       MURAGE_DEV_DESKTOP_SECRET: DESKTOP_SECRET,
     };
     if (process.env.PATH) env.PATH = process.env.PATH;
-    child = spawn(process.execPath, [...fakeEngineImportArgs(), join(SERVER_DIR, "index.ts")], {
+    const spendFixture = `
+      import { appendFileSync } from "node:fs";
+      const requestLog = ${JSON.stringify(join(home, "flux-requests.jsonl"))};
+      const original = globalThis.fetch;
+      globalThis.fetch = async (input, init) => {
+        const url = new URL(input instanceof Request ? input.url : input);
+        if (url.hostname === "127.0.0.1" || url.hostname === "localhost") return original(input, init);
+        if (url.hostname !== "api.fluxrouter.ai" && url.hostname !== "fluxrouter.ai") throw new Error("Fixture fetch is isolated");
+        appendFileSync(requestLog, url.pathname + "\\n");
+        if (url.pathname.endsWith("/models")) return Response.json({ data: [{ id: "flux-auto", object: "model", owned_by: "fixture" }] });
+        if (url.pathname !== "/v1/key/limits") return new Response(null, { status: 404 });
+        const now = new Date();
+        return Response.json({ key_id: "fixture-key", spent_usd_this_month: 100, tokens_this_month: 0,
+          key_monthly_budget_usd: null, key_monthly_token_limit: null, spend_basis: "customer_billed_sale",
+          resets_at: new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1)).toISOString(), as_of: now.toISOString(),
+          account_id: "fixture-account", month: now.toISOString().slice(0, 7), account_spent_usd_this_month: 100, account_as_of: now.toISOString() });
+      };
+    `;
+    child = spawn(process.execPath, [...fakeEngineImportArgs(), "--import", `data:text/javascript,${encodeURIComponent(spendFixture)}`, join(SERVER_DIR, "index.ts")], {
       windowsHide: true,
       cwd: join(SERVER_DIR, ".."),
       env: { ...env, ...powerBlockTestEnv() },
@@ -167,7 +210,7 @@ posixOnly("conversation branching e2e (fake ACP fleet)", () => {
       const replies = async () => (await getBot(created.id)).messages.filter((m: Msg) => m.role === "bot" && m.kind === "text").length;
       const created = (await api("POST", "/api/bots")).body.bot;
       expect((await desktopApi("PATCH", `/api/bots/${created.id}`, {
-        modelSelection: { instanceId: "claude", model: "claude-sonnet-4-6" },
+        modelSelection: { instanceId: "claude", model: "claude@claude-sonnet-4-6" },
       })).status).toBe(200);
 
       expect((await api("POST", `/api/bots/${created.id}/messages`, { text: "abandoned question" })).status).toBe(202);
@@ -320,10 +363,15 @@ posixOnly("conversation branching e2e (fake ACP fleet)", () => {
       expect(midTurn.status).toBe(409);
       expect((await getBot(created.id)).messages.filter((m: Msg) => m.text === "second try")).toHaveLength(0);
 
-      // stop the turn; the queued "sneaky second" auto-runs on settle
-      // (stop-then-steer), so that drained turn must be stopped too before
-      // the thread is truly quiet enough to edit
+      // Stop holds the second send until the owner presses Send again.
       expect((await api("POST", `/api/bots/${created.id}/interrupt`)).status).toBe(200);
+      const { threadId } = bot0;
+      const held = (await api("GET", "/api/bots")).body.pendingSends[threadId];
+      expect(held).toEqual([expect.objectContaining({ text: "sneaky second", state: "refused", stopGen: expect.any(String) })]);
+      expect((await getBot(created.id)).busy).toBe(false);
+      expect((await api("POST", `/api/bots/${created.id}/messages`, {
+        threadId, text: held[0].text, sendId: held[0].sendId, resend: true, actionId: "second-again", stopGen: held[0].stopGen,
+      })).status).toBe(202);
       await waitFor(async () => {
         const b = await getBot(created.id);
         return b.busy === true && b.messages.some((m: Msg) => m.text === "sneaky second" && !m.queued);
@@ -477,4 +525,117 @@ posixOnly("conversation branching e2e (fake ACP fleet)", () => {
     },
     40_000,
   );
+
+  it("sends a first Fuigo message with the profile default", async () => {
+    const id = "fresh-fuigo";
+    expect((await desktopApi("POST", `/api/bots/${id}/messages`, { text: "first question" })).status).toBe(202);
+    await waitFor(async () => {
+      const bot = await getBot(id);
+      return !bot.busy && bot.messages.some((m: Msg) => m.role === "bot" && m.kind === "text");
+    }, "the first reply");
+    expect(readFileSync(join(home, "fuigo-prompt.json"), "utf8")).toContain("first question");
+  }, 45_000);
+
+  const fuigoPrompt = () => { const file = join(home, "fuigo-prompt.json"); return existsSync(file) ? readFileSync(file, "utf8") : ""; };
+
+  it("keeps the model the owner chose for an existing Fuigo chat", async () => {
+    const path = "/api/bots/chosen-fuigo";
+    expect(await desktopApi("POST", `${path}/messages`, { text: "before the choice" })).toMatchObject({ status: 409, body: { code: "model_unavailable" } });
+    expect((await desktopApi("PATCH", path, { modelSelection: { instanceId: "legacy-fuigo", model: "flux-auto" } })).status).toBe(200);
+    for (const text of ["after the choice", "one more"]) {
+      expect((await desktopApi("POST", `${path}/messages`, { text })).status).toBe(202);
+      await waitFor(async () => !(await getBot("chosen-fuigo")).busy && fuigoPrompt().includes(text), `the reply to ${text}`);
+    }
+    expect((await getBot("chosen-fuigo")).modelSelection).toMatchObject({ instanceId: "legacy-fuigo", model: "flux-auto" });
+  }, 60_000);
+
+  it("a routine's next run in the same Fuigo chat sends nothing and says why", async () => {
+    const created = await desktopApi("POST", "/api/routines", { botId: "routine-fuigo", name: "Fixture routine", prompt: "routine words", enabled: false,
+      schedule: { type: "interval", everyMinutes: 60, anchorAt: Date.now() } });
+    expect(created.status, JSON.stringify(created.body)).toBe(201);
+    const id = created.body.routine.id;
+    const run = async () => {
+      const started = await desktopApi("POST", `/api/routines/${id}/run`, {});
+      expect(started.status, JSON.stringify(started.body)).toBe(201);
+      let ended: any;
+      await waitFor(async () => {
+        ended = (await desktopApi("GET", "/api/routines")).body.runs.find((item: any) => item.id === started.body.run.id);
+        return ended?.status === "completed" || ended?.status === "failed";
+      }, "the routine run");
+      return ended;
+    };
+    expect(await run()).toMatchObject({ status: "completed" });
+    const prompt = fuigoPrompt();
+    expect(prompt).toContain("routine words");
+    writeFileSync(join(home, "fuigo-prompt.json"), "");
+    expect(await run()).toMatchObject({ status: "failed", error: expect.stringContaining("Choose a model") });
+    expect(fuigoPrompt()).toBe("");
+    expect((await desktopApi("GET", "/api/routines")).body.routines.find((item: any) => item.id === id)).toMatchObject({ prompt: "routine words" });
+  }, 60_000);
+
+  it("a message queued behind the first Fuigo turn stays in the chat and says why it was not sent", async () => {
+    const path = "/api/bots/queued-fuigo/messages";
+    expect((await desktopApi("POST", path, { text: "opening question" })).status).toBe(202);
+    expect(await desktopApi("POST", path, { text: "waiting question" })).toMatchObject({ status: 202, body: { queued: true } });
+    await waitFor(async () => (await getBot("queued-fuigo")).messages.some((m: Msg) => fixtureExecutionMessage(m).tool?.name?.includes("Choose a model")), "the reason");
+    const rows: Msg[] = (await getBot("queued-fuigo")).messages;
+    expect(rows.filter(m => m.role === "user").map(m => m.text)).toEqual(["opening question", "waiting question"]);
+    expect(fuigoPrompt()).toContain("opening question");
+    expect(fuigoPrompt()).not.toContain("waiting question");
+  }, 45_000);
+
+  it("a room names the Fuigo member that needs a model and the next member still answers", async () => {
+    const next = (await desktopApi("POST", "/api/bots")).body.bot;
+    expect((await desktopApi("PATCH", `/api/bots/${next.id}`, { modelSelection: { instanceId: "happy", model: "fake-model" } })).status).toBe(200);
+    const created = await desktopApi("POST", "/api/groups", { name: "Fixture room", memberIds: ["room-fuigo", next.id], setup: { bulletin: "", defaultResponder: { kind: "everyone" } } });
+    expect(created.status, JSON.stringify(created.body)).toBe(201);
+    const room = created.body.group as { id: string; threadId: string };
+    const rows = async () => (await desktopApi("GET", `/api/threads/${room.threadId}/messages?limit=100`)).body.messages as any[];
+    const answers = async () => (await rows()).filter(m => m.kind === "text" && m.from?.botId === next.id).length;
+    const send = async (text: string, responderId?: string) => {
+      const before = await answers();
+      expect((await desktopApi("POST", `/api/groups/${room.id}/messages`, { text, sendId: randomUUID(), ...(responderId ? { responderId } : {}) })).status).toBe(202);
+      await waitFor(async () => {
+        const state = (await desktopApi("GET", "/api/bots?messages=0")).body.groups.find((group: any) => group.id === room.id);
+        return !state.working && !state.busyBotId && await answers() > before;
+      }, `the next member's answer to ${text}`);
+    };
+    await send("room opening", next.id);
+    const prompt = fuigoPrompt();
+    await send("room follow-up");
+    expect((await rows()).filter(m => m.tool?.ok === false).map(m => m.tool.name)).toEqual(["Fixture Fuigo could not answer: Choose a model"]);
+    expect(fuigoPrompt()).toBe(prompt);
+  }, 60_000);
+
+  it.each(["Send after switching versions", "Send after a tainted session", "Send where Fuigo ran last", "Retry", "Send during a spending pause"])("%s asks for a model before dispatch", async action => {
+    const id = action === "Send after a tainted session" ? "tainted-fuigo" : action === "Send where Fuigo ran last" ? "used-fuigo" : "branched-fuigo";
+    const path = `/api/bots/${id}`;
+    const requestLog = join(home, "flux-requests.jsonl");
+    const prompt = join(home, "fuigo-prompt.json");
+    const observed = (file: string) => existsSync(file) ? readFileSync(file, "utf8") : "";
+    if (action === "Send after switching versions") {
+      expect((await getBot(id)).activeLeafId).not.toBe(firstVersion);
+      expect((await desktopApi("POST", `${path}/active-branch`, { messageId: firstVersion })).status).toBe(200);
+      expect((await getBot(id)).activeLeafId).toBe(firstVersion);
+    }
+    if (action === "Send during a spending pause") {
+      expect(await desktopApi("PUT", "/api/spend/limit", { monthlyLimitUsd: 50 })).toMatchObject({
+        status: 200, body: { pause: { capability: "on", held: [{ credentialId: "account", holds: [{ kind: "limit" }] }] } },
+      });
+    }
+    const before = await getBot(id);
+    const prompts = observed(prompt);
+    const requests = observed(requestLog);
+    const target = action === "Retry" ? `${path}/messages/${firstVersion}/edit` : `${path}/messages`;
+    expect(await desktopApi("POST", target, { text: "previous question" })).toMatchObject({ status: 409, body: { error: "Choose a model", code: "model_unavailable" } });
+    expect(observed(prompt)).toBe(prompts);
+    expect(observed(requestLog)).toBe(requests);
+    const known = new Set(before.messages.map((message: Msg) => message.id));
+    const after: Msg[] = (await getBot(id)).messages;
+    expect(after.filter(message => known.has(message.id)).map(message => message.id)).toEqual(before.messages.map((message: Msg) => message.id));
+    // The version switched to ends on a question from before this start: its restart line is written once, on the next Send.
+    expect(after.filter(message => !known.has(message.id)).map(message => fixtureExecutionMessage(message))).toEqual(action === "Send after switching versions"
+      ? [expect.objectContaining({ role: "bot", kind: "activity", murageLine: true, parentId: firstVersion, tool: { name: TURN_INTERRUPTED_NOTE, ok: false } })]
+      : []);
+  }, 45_000);
 });

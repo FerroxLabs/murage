@@ -1,0 +1,111 @@
+{
+  "version": 1,
+  "reviewer": {
+    "kind": "agent",
+    "name": "end-files-1029-copy-reader",
+    "account": "claude-fable-5-2, independent read-only copy read of the End project lines with the sentence about files, in eight languages; wrote none of them"
+  },
+  "author": "main-r2174",
+  "date": "2027-01-01",
+  "base": "e178dfc57ed77eaaef2002ad5ed2fc336f6a624b",
+  "scope": "End project says that files stay",
+  "strings": {
+    "en:projects.end.effects": {
+      "text": "Any active goal will stop and work folders will be disconnected. Your files stay where they are. This room becomes a channel. History stays readable.",
+      "en": "Any active goal will stop and work folders will be disconnected. Your files stay where they are. This room becomes a channel. History stays readable.",
+      "verdict": "pass",
+      "note": "\"Your files stay where they are.\" added after the folders part; rest identical"
+    },
+    "en:projects.end.effectsWithBoard": {
+      "text": "The goal will be stopped, open cards cancelled, the board made read-only, and work folders disconnected. Your files stay where they are. This room becomes a channel. History stays readable.",
+      "en": "The goal will be stopped, open cards cancelled, the board made read-only, and work folders disconnected. Your files stay where they are. This room becomes a channel. History stays readable.",
+      "verdict": "pass",
+      "note": "\"Your files stay where they are.\" added after the folders part; rest identical"
+    },
+    "de:projects.end.effects": {
+      "text": "Ein aktives Ziel wird gestoppt und die Verknüpfungen zu den Arbeitsordnern werden entfernt. Deine Dateien bleiben, wo sie sind. Dieser Raum wird zu einem Kanal. Der Verlauf bleibt lesbar.",
+      "en": "Any active goal will stop and work folders will be disconnected. Your files stay where they are. This room becomes a channel. History stays readable.",
+      "verdict": "pass",
+      "note": "Only \"Deine Dateien bleiben, wo sie sind.\" added; du form matches sibling strings; rest identical"
+    },
+    "de:projects.end.effectsWithBoard": {
+      "text": "Das Ziel wird gestoppt, offene Karten werden abgebrochen, das Board wird schreibgeschützt und die Verknüpfungen zu den Arbeitsordnern werden entfernt. Deine Dateien bleiben, wo sie sind. Dieser Raum wird zu einem Kanal. Der Verlauf bleibt lesbar.",
+      "en": "The goal will be stopped, open cards cancelled, the board made read-only, and work folders disconnected. Your files stay where they are. This room becomes a channel. History stays readable.",
+      "verdict": "pass",
+      "note": "Only \"Deine Dateien bleiben, wo sie sind.\" added; du form matches sibling strings; rest identical"
+    },
+    "es:projects.end.effects": {
+      "text": "Se detendrá el objetivo activo, si lo hay, y se desvincularán las carpetas de trabajo. Tus archivos se quedan donde están. Esta sala se convierte en un canal. El historial sigue siendo legible.",
+      "en": "Any active goal will stop and work folders will be disconnected. Your files stay where they are. This room becomes a channel. History stays readable.",
+      "verdict": "pass",
+      "note": "Only \"Tus archivos se quedan donde están.\" added; tú form matches; rest identical"
+    },
+    "es:projects.end.effectsWithBoard": {
+      "text": "Se detendrá el objetivo, se cancelarán las tarjetas abiertas, el tablero pasará a solo lectura y se desvincularán las carpetas de trabajo. Tus archivos se quedan donde están. Esta sala se convierte en un canal. El historial sigue siendo legible.",
+      "en": "The goal will be stopped, open cards cancelled, the board made read-only, and work folders disconnected. Your files stay where they are. This room becomes a channel. History stays readable.",
+      "verdict": "pass",
+      "note": "Only \"Tus archivos se quedan donde están.\" added; tú form matches; rest identical"
+    },
+    "fr:projects.end.effects": {
+      "text": "Tout objectif en cours sera arrêté et les dossiers de travail seront dissociés du projet. Tes fichiers restent où ils sont. Ce salon devient un canal. L’historique reste lisible.",
+      "en": "Any active goal will stop and work folders will be disconnected. Your files stay where they are. This room becomes a channel. History stays readable.",
+      "verdict": "pass",
+      "note": "Only \"Tes fichiers restent où ils sont.\" added; tu form matches sibling strings; rest identical"
+    },
+    "fr:projects.end.effectsWithBoard": {
+      "text": "L’objectif sera arrêté, les cartes ouvertes annulées, le tableau passera en lecture seule et les dossiers de travail seront dissociés du projet. Tes fichiers restent où ils sont. Ce salon devient un canal. L’historique reste lisible.",
+      "en": "The goal will be stopped, open cards cancelled, the board made read-only, and work folders disconnected. Your files stay where they are. This room becomes a channel. History stays readable.",
+      "verdict": "pass",
+      "note": "Only \"Tes fichiers restent où ils sont.\" added; tu form matches sibling strings; rest identical"
+    },
+    "hi:projects.end.effects": {
+      "text": "अगर कोई लक्ष्य चालू है, तो वह रुक जाएगा और कार्य फ़ोल्डर प्रोजेक्ट से अलग हो जाएँगे। आपकी फ़ाइलें जहाँ हैं, वहीं रहेंगी। यह रूम एक चैनल बन जाता है। इतिहास पढ़ने योग्य बना रहता है।",
+      "en": "Any active goal will stop and work folders will be disconnected. Your files stay where they are. This room becomes a channel. History stays readable.",
+      "verdict": "pass",
+      "note": "Only the files sentence added; आप form and फ़ाइल/फ़ोल्डर wording match; rest identical"
+    },
+    "hi:projects.end.effectsWithBoard": {
+      "text": "लक्ष्य रोक दिया जाएगा, खुले कार्ड रद्द कर दिए जाएँगे, बोर्ड केवल पढ़ने योग्य हो जाएगा और कार्य फ़ोल्डर प्रोजेक्ट से अलग हो जाएँगे। आपकी फ़ाइलें जहाँ हैं, वहीं रहेंगी। यह रूम एक चैनल बन जाता है। इतिहास पढ़ने योग्य बना रहता है।",
+      "en": "The goal will be stopped, open cards cancelled, the board made read-only, and work folders disconnected. Your files stay where they are. This room becomes a channel. History stays readable.",
+      "verdict": "pass",
+      "note": "Only the files sentence added; आप form and फ़ाइल/फ़ोल्डर wording match; rest identical"
+    },
+    "ja:projects.end.effects": {
+      "text": "進行中のゴールがあれば停止し、作業フォルダとプロジェクトの関連付けを解除します。ファイルは元の場所にそのまま残ります。このルームはチャンネルになります。履歴は引き続き読めます。",
+      "en": "Any active goal will stop and work folders will be disconnected. Your files stay where they are. This room becomes a channel. History stays readable.",
+      "verdict": "pass",
+      "note": "Only the files sentence added; natural, polite form matches; rest identical"
+    },
+    "ja:projects.end.effectsWithBoard": {
+      "text": "ゴールを停止し、未完了のカードをキャンセルします。ボードは読み取り専用になり、作業フォルダとプロジェクトの関連付けを解除します。ファイルは元の場所にそのまま残ります。このルームはチャンネルになります。履歴は引き続き読めます。",
+      "en": "The goal will be stopped, open cards cancelled, the board made read-only, and work folders disconnected. Your files stay where they are. This room becomes a channel. History stays readable.",
+      "verdict": "pass",
+      "note": "Only the files sentence added; natural, polite form matches; rest identical"
+    },
+    "pt-br:projects.end.effects": {
+      "text": "Se houver uma meta ativa, ela será interrompida, e as pastas de trabalho serão desvinculadas. Seus arquivos continuam onde estão. Esta sala se torna um canal. O histórico continua legível.",
+      "en": "Any active goal will stop and work folders will be disconnected. Your files stay where they are. This room becomes a channel. History stays readable.",
+      "verdict": "pass",
+      "note": "Only \"Seus arquivos continuam onde estão.\" added; você form matches; rest identical"
+    },
+    "pt-br:projects.end.effectsWithBoard": {
+      "text": "A meta será interrompida, os cartões em aberto serão cancelados, o quadro ficará somente leitura e as pastas de trabalho serão desvinculadas. Seus arquivos continuam onde estão. Esta sala se torna um canal. O histórico continua legível.",
+      "en": "The goal will be stopped, open cards cancelled, the board made read-only, and work folders disconnected. Your files stay where they are. This room becomes a channel. History stays readable.",
+      "verdict": "pass",
+      "note": "Only \"Seus arquivos continuam onde estão.\" added; você form matches; rest identical"
+    },
+    "zh:projects.end.effects": {
+      "text": "正在进行的目标将停止，工作文件夹将与项目解除关联。你的文件仍在原处。此房间将变为频道。历史记录仍可阅读。",
+      "en": "Any active goal will stop and work folders will be disconnected. Your files stay where they are. This room becomes a channel. History stays readable.",
+      "verdict": "pass",
+      "note": "Only \"你的文件仍在原处。\" added; 你 form matches sibling strings; rest identical"
+    },
+    "zh:projects.end.effectsWithBoard": {
+      "text": "目标将停止，未完成的卡片将取消，看板将变为只读，工作文件夹将与项目解除关联。你的文件仍在原处。此房间将变为频道。历史记录仍可阅读。",
+      "en": "The goal will be stopped, open cards cancelled, the board made read-only, and work folders disconnected. Your files stay where they are. This room becomes a channel. History stays readable.",
+      "verdict": "pass",
+      "note": "Only \"你的文件仍在原处。\" added; 你 form matches sibling strings; rest identical"
+    }
+  },
+  "files": {}
+}

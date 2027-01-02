@@ -1,5 +1,5 @@
 {
-  "@source": "1876fba36f6f3582913cf636c617e04bafd7904a",
+  "@source": "cecc7d6bfe8faad54e4361538424a0b459cb6985",
   "label.cloudPairing": "अपने Cloud होम में नया डिवाइस जोड़ना",
   "label.cloudDevicesAccount": "अपने Cloud होम के डिवाइस या खाते को बदलना",
   "label.modelSigninStart": "अपने Cloud होम पर मॉडल का साइन-इन शुरू करना",
@@ -37,8 +37,10 @@
   "label.cloudComputerControl": "बॉट के क्लाउड कंप्यूटर को नियंत्रित करना",
   "label.botHostComputer": "बॉट के होस्ट कंप्यूटर को नियंत्रित करना",
   "label.botBrowser": "बॉट की ब्राउज़र पहुँच बदलना",
+  "label.browserSetup": "मेरा ब्राउज़र कनेक्ट करें",
   "label.browserClients": "बाहरी ऐप की आपके ब्राउज़र तक पहुँच चालू या बंद करना, बाहरी ऐप जोड़ना (इससे एक बॉट जुड़ता है) या उसे हटाना",
   "label.linuxSandbox": "इस Linux कंप्यूटर पर बॉट ब्राउज़र चालू करना",
+  "label.settingsPayerChoices": "सेटिंग्स में देखें कि एआई का भुगतान कौन करता है",
   "label.projectBudgetChange": "प्रोजेक्ट का बजट बदलना",
   "label.projectBudgetSet": "प्रोजेक्ट का बजट तय करना",
   "label.projectWorkRoots": "वे फ़ोल्डर चुनना जिनमें प्रोजेक्ट काम कर सकता है",

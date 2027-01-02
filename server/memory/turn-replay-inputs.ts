@@ -40,6 +40,7 @@ export interface TurnReplayInputsArgs {
   threadId: string;
   /** the bot whose viewer reads the rows (botViewer(botId)) */
   botId: string;
+  instanceId?: string;
   routeHasTools: boolean;
   /** the task's queued external-update ids (promptRows' pending list) */
   externalUpdates: readonly string[] | undefined;
@@ -127,7 +128,7 @@ function* replayInputSteps(args: TurnReplayInputsArgs): Generator<void, TurnRepl
     // D1 (deleted-chat-reply.ts), memory on or off: a kept reply made with a deleted chat's words is replayed to no
     // bot, the one that wrote it included. The owner goes on seeing it.
     const kept = repliesKeptFromChat(database(), threadId, branchMessages);
-    activeMessages = promptRows(branchMessages.filter(row => !kept.has(row.id) && !senderWithheld(row, args.viewer)), routeHasTools, externalUpdates);
+    activeMessages = promptRows(branchMessages.filter(row => !kept.has(row.id) && !senderWithheld(row, args.viewer)), routeHasTools, externalUpdates, args.instanceId ? { botId, instanceId: args.instanceId } : undefined);
     const activeReplayIds = new Set(activeMessages.map(row => row.id));
     heldReplayIds = new Set(branchMessages.filter(row => !activeReplayIds.has(row.id)).map(row => row.id));
     for (const id of replayProof.excludedIds) heldReplayIds.add(id);

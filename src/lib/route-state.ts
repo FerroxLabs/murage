@@ -36,7 +36,7 @@ export interface RouteCredit {
   asOf?: number;
 }
 
-export type RouteInstance = Pick<InstanceInfo, "instanceId" | "displayName" | "driverKind" | "enabled" | "snapshot">;
+export type RouteInstance = Pick<InstanceInfo, "instanceId" | "displayName" | "driverKind" | "enabled" | "snapshot"> & Partial<Pick<InstanceInfo, "models">>;
 
 export interface RouteState {
   state: RouteStateName;
@@ -48,7 +48,7 @@ export interface RouteState {
 }
 
 export function unverifiedSignInLine(driverKind: string, engine: string, localHint?: boolean): string {
-  if (localHint) return t("noLimits.v1.source.notChecked");
+  if (localHint || driverKind === "fuigoAgent") return t("noLimits.v1.source.notChecked");
   if (driverKind === "copilotAgent" || driverKind === "museCode") return t("connectorHealth.unverified", { app: engine });
   return sw("settings.route.checkingSignIn", { engine });
 }
@@ -91,6 +91,9 @@ export function routeState(
   if (snap.state === "unavailable" && snap.authUnverified) {
     return { state: "checking", selectable: false, tone: "muted", line: t("connectorHealth.unverified", { app: engine }), fix: null };
   }
+  if (instance.driverKind === "minimax" && snap.state === "unavailable" && snap.setupAction !== "repair") {
+    return { state: "noKey", selectable: false, tone: "blocked", line: t("setup.miniMaxHelp"), fix: null };
+  }
   if (snap.state === "unavailable" && snap.setupAction !== "repair" && isNetworkOnly(instance)) {
     // A Models connection that serves this engine is its key: the route is ready on it (`connection` kind "key").
     if (connection?.kind !== "key") {
@@ -103,8 +106,13 @@ export function routeState(
     return { state: "repair", selectable: false, tone: "blocked", line: sw("settings.route.repair", { engine }), fix: fixFor("repair", engine) };
   }
   // Fuigo's login and credit belong to Flux. A model served on this computer uses neither.
-  if (instance.driverKind === "fuigoAgent" && selection?.instanceId === instance.instanceId && !selection.connectionId && localPickerModel(selection.model)) {
-    return { state: "ready", selectable: true, tone: "ready", line: sw("settings.route.ready.plain"), fix: null };
+  if (instance.driverKind === "fuigoAgent") {
+    const localChoice = selection?.instanceId === instance.instanceId && !selection.connectionId && localPickerModel(selection.model);
+    if (selection && localChoice && instance.models && !instance.models.options.some(row => row.id === selection.model)) {
+      return { state: "checking", selectable: false, tone: "muted", line: t("connectorHealth.unverified", { app: engine }), fix: null };
+    }
+    const localOnly = !selection && !connection && snap.authenticated === false && instance.models?.options.some(row => row.localServer && row.localTools !== "failed");
+    if (localChoice || localOnly) return { state: "ready", selectable: true, tone: "ready", line: sw("settings.route.ready.plain"), fix: null };
   }
   if (snap.renewSignIn === true) {
     return { state: "renew", selectable: true, tone: "warning", line: sw("settings.route.renew", { engine }), fix: fixFor("renew", engine) };

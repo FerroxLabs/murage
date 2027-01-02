@@ -60,6 +60,7 @@ const boot = async () => {
   })(); return;`;
   fixture = await launchVerificationServer(process.env, undefined, { serverRoot: r25Root(), instrumentationSource: `
     const fs = await import('node:fs'); const path = await import('node:path'); const { registerHooks } = await import('node:module');
+    await import(${JSON.stringify(new URL("./testing/idle-load-preload.mjs", import.meta.url).href)});
     const serverDir = (await import('node:url')).pathToFileURL(path.dirname(process.argv[1]) + '/');
     const cut = path.join(process.env.MURAGE_DATA_DIR, 'cut-here');
     // 1.0.25 only: the process dies at a named point of the chat delete, right after that point is saved
@@ -179,7 +180,11 @@ for (const [name, point, two] of [
   if (two === true) await direct(writer, "room.keepown", "KEEP [] Remind me of the stand name.", own);
   const reply = (await messages(room.threadId)).find(row => row.role === "bot" && String(row.text ?? "").includes(word));
   expect(reply, "SETUP the kept reply repeats the words").toBeTruthy();
-  expect(places(await direct(other, "room.before", ASK), word), "BEFORE the delete the other bot is handed it").toContain("search");
+  await expect.poll(() => look(db => db.prepare(
+    "SELECT j.status FROM memory_sources s JOIN memory_jobs j ON j.source_id=s.id AND j.source_revision=s.revision WHERE s.thread_id=? AND s.message_id=? AND j.stage='capture'",
+  ).get(room.threadId, reply.id)?.status), { timeout: 30_000, interval: 500, message: "SETUP the room reply is captured" }).toBe("complete");
+  const before = await direct(other, "room.before", ASK);
+  expect(places(before, word), `BEFORE the delete the other bot is handed it (${JSON.stringify(before.tools.search).slice(0, 400)})`).toContain("search");
   const flag = join(fixture.info.dataDir, "cut-here"), remove = () => api("DELETE", `/api/bots/${writer.id}/tasks/${gone}`);
   if (point) {
     if (point === "answered") { expect((await remove()).status).toBeLessThan(300); fixture.child.kill("SIGKILL"); }

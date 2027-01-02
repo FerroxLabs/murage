@@ -366,16 +366,19 @@ it("real relay pipe reaches the outer consuming writer and revocation suppresses
 // red-at-4df086541: actual spawned entries previously wrote ordinary stdout;
 // each case first delivers through authenticated issuance, then flips only after
 // the real proxy has received a permit and serialized its envelope.
-it.each(["memory", "agents", "browser", "phone", "dweb", "computer"] as const)("T-PROXY-RELEASE real %s local response classes", async role => {
+for (const quiet of [false, true]) it.for(quiet ? ["computer"] as const : ["memory", "agents", "browser", "phone", "dweb", "computer"] as const)(
+  "T-PROXY-RELEASE real %s local response classes" + (quiet ? " (within 8 seconds of each fixture launch)" : ""),
+  { timeout: 90_000, tags: quiet ? ["perf-budget"] : [] }, async (role, { signal }) => {
   const path = fileURLToPath(new URL(`./${SPAWNED_PROXY_FILES[role]}.ts`, import.meta.url));
   const script = `process.argv[1] = ${JSON.stringify(path)}; await import(${JSON.stringify(new URL(`./${SPAWNED_PROXY_FILES[role]}.ts`, import.meta.url).href)});`;
   for (const method of ["initialize", "ping", "tools/list", "unknown-method"]) {
     const request = JSON.stringify({ jsonrpc: "2.0", id: 1, method, params: {} });
-    const live = await runBoundBridge(script, [request], 1, false, { role });
+    const options = { role, signal: quiet ? undefined : signal };
+    const live = await runBoundBridge(script, [request], 1, false, options);
     expect(live).toHaveLength(1); expect(JSON.parse(live[0]!).id).toBe(1);
-    expect(await runBoundBridge(script, [request], 0, false, { role, flipBeforeDelivery: true })).toEqual([]);
+    expect(await runBoundBridge(script, [request], 0, false, { ...options, flipBeforeDelivery: true })).toEqual([]);
   }
-}, 90_000);
+});
 // red-at-4df086541: the dedicated authority seals even before a verdict can be issued.
 it("T-PROXY-SUPERVISOR-LOSS request-body transport failure seals its instance", () => {
   const f = fixture(), caps = new InternalCapabilities(); caps.begin("B", "T", f.binding.identity.dispatchGeneration);

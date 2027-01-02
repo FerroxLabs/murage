@@ -77,7 +77,7 @@ export function describe(input:RequestSnapshot|ServiceCall):ActionEvidence {
  for(const field of Object.keys(obj))if(CONTENT_FIELDS.has(field))content.push({field});
  return freeze({tool,codeIdentity:hash({tool,executables}),executables,deletes,targets:targets.slice(0,256),content});
 }
-export function describeOwnerNoLimits(input:RequestSnapshot|ServiceCall, context:WipeContext & {sessionEdits?:ReadonlySet<string>;wipeOnly?:boolean} = {}):ActionEvidence & {readonly ownerAuthority:OwnerNlAuthority} {
+export function describeOwnerNoLimits(input:RequestSnapshot|ServiceCall, context:WipeContext & {wipeOnly?:boolean} = {}):ActionEvidence & {readonly ownerAuthority:OwnerNlAuthority} {
  const tool=input.tool,engine='event'in input?input.event:undefined;
  const resolved=engine?resolveCall({...engine,engine:engine.toolEngine}):undefined;
  const effective=resolved?.kind==='engine'?resolved.name:resolved?.kind==='mcp'?`mcp__${resolved.server}__${resolved.tool}`:tool;

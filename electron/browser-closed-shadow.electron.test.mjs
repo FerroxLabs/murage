@@ -185,12 +185,12 @@ it.runIf(canRunRealElectronFixture)("protects closed-shadow values and revalidat
   const electron = require("electron");
   const sandboxAclDiagnostics = prepareWindowsElectronSandbox(electron);
   const command = xvfb || electron;
-  const args = xvfb
-    ? ["-a", electron, "--no-sandbox", fixture]
-    : [fixture];
   const diagnosticDir = process.platform === "win32"
     ? mkdtempSync(join(tmpdir(), "murage-electron-log-"))
     : null;
+  const args = xvfb
+    ? ["-a", electron, "--no-sandbox", fixture]
+    : diagnosticDir ? [fixture, diagnosticDir] : [fixture];
   const chromiumLogFile = diagnosticDir ? join(diagnosticDir, "chromium.log") : null;
   const childEnv = { ...process.env };
   delete childEnv.ELECTRON_RUN_AS_NODE;

@@ -120,7 +120,7 @@ export const DRIVERS: Record<string, SiteDriver> = {
   "skill-search.ts buildIndexFile#1": {
     conn: "own",
     why: "the skill index's private temp file (its own DatabaseSync)",
-    run: async () => { resetSkillIndex(); const stats = await skillIndexStats(); return stats.available && stats.count > 0; },
+    run: async () => { resetSkillIndex(); try { const stats = await skillIndexStats(); return stats.available && stats.count > 0; } finally { resetSkillIndex(); } },
   },
   "skill-search.ts openCatalog#1": {
     conn: "own",

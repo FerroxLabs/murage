@@ -3,10 +3,12 @@
 //
 // Looking at an engine never changes the bot. Only a model press commits a route and its payer.
 // The chip and saved announcement live in ModelPicker.tsx after this lazy dialog closes.
+import { CatalogAge } from "./ModelCatalogCheck";
 import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject } from "react";
 import { Check, ChevronDown, Info, ChevronRight, ChevronUp, Hexagon, KeyRound, LogIn, Monitor, Plus, RefreshCw, Search, Settings2, Star } from "lucide-react";
 import { computerEngineNote, engineSwitchLines } from "../../shared/engine-switch";
 import { api, useStore, type Bot, type InstanceInfo, type ModelSelection } from "@/state/store";
+import type { FluxCreditAnswer } from "../../shared/flux-credit";
 import type { PublicProviderConnection } from "../../shared/provider-connections";
 import { picturesElsewhereHint } from "@/lib/picture-hint";
 import { usePopoverClamp } from "@/lib/popover-clamp";
@@ -22,6 +24,7 @@ import { currentLocalEngineLogin, engineSignInSurface } from "@/lib/engine-signi
 import { fluxDesktopSigninEnabled } from "@/lib/feature-flags";
 import { signInFluxAgain } from "@/lib/bot-email";
 import { effortChoices, withSaved } from "@/lib/effort-label";
+import { formatDollars } from "@/lib/spend-meter";
 import { localeCode, t } from "@/lib/i18n";
 import { sw } from "@/lib/settings-words";
 import { serviceIdentity } from "../../shared/provider-service";
@@ -130,6 +133,21 @@ function resultLine(rows: ModelRow[]) {
 // An empty installation still has the Connect door. It supplies no routes.
 const emptyFuigo: InstanceInfo = { instanceId: "fuigo", driverKind: "fuigoAgent", displayName: "Fuigo", snapshot: { state: "unavailable" }, models: { default: "", options: [] } };
 
+/** The credit left on the saved Flux key, read while the picker is open, no more often than the Usage page reads its figure. Only
+ *  the owner's computer has the key's fingerprint, and an answer read with another key is never shown. */
+function useFluxCreditLeft(fingerprint: string | null | undefined): FluxCreditAnswer["credit"] {
+  const [answer, setAnswer] = useState<FluxCreditAnswer>();
+  useEffect(() => {
+    if (!fingerprint) return;
+    let open = true;
+    const ask = () => void api("/api/flux-credit").then((next: FluxCreditAnswer) => { if (open) setAnswer(next); }, () => { if (open) setAnswer(undefined); });
+    ask();
+    const timer = setInterval(ask, 60_000);
+    return () => { open = false; clearInterval(timer); };
+  }, [fingerprint]);
+  return fingerprint && answer?.fingerprint === fingerprint ? answer.credit : null;
+}
+
 /** Everything the three shapes draw from. */
 function usePicker(props: ModelPickerDialogProps) {
   const { bot, threadId, instances, connections, prefs, query, pick, refresh, locked } = props;
@@ -184,15 +202,17 @@ function usePicker(props: ModelPickerDialogProps) {
   const now = usage.clock ? planNow(usage.clock, performance.now()) : Date.now();
   useEffect(() => {
     const dates = usage.rows.flatMap(row => [row.freshUntil, ...row.windows.map(w => w.resetsAt)]);
-    for (const account of accounts) dates.push(account.connection?.signIn?.pausedUntil ?? null);
+    for (const account of accounts) dates.push(account.connection?.signIn?.pausedUntil ?? account.connection?.signIn?.retryAt ?? null);
     const next = Math.min(...dates.filter((at): at is number => at !== null && at > now));
     if (!Number.isFinite(next)) return;
     const timer = setTimeout(() => setUsage({ ...usage }), Math.min(next - now, 2_147_483_647));
     return () => clearTimeout(timer);
   }, [usage, accounts, now]);
-  const usageOf = (account: ModelAccount | undefined) => accountUsage(account, usage.rows, bot.name, now);
+  const usageOf = (account: ModelAccount | undefined) => accountUsage(account, usage.rows, bot, now);
   // Said only where the chat uses that plan.
   const usedUntil = usageOf(accounts.find((account) => account.id === inUseId)).usedUntil;
+
+  const creditLeft = useFluxCreditLeft(state.config?.spend?.keyFingerprint);
 
   const choose = (row: ModelRow) => { if (!locked) pick(row.route.selection, savedLine); };
   const flux = accounts[0]!;
@@ -214,7 +234,8 @@ function usePicker(props: ModelPickerDialogProps) {
     const keys = row.model.routes.map((route) => route.key);
     props.save({ ...prefs, favorites: row.favorite ? prefs.favorites.filter((key) => !keys.includes(key)) : [...prefs.favorites, row.route.key].slice(-100) });
   };
-  return { ...props, state, now, selection, active, accounts, inUseId, lookId, look, inUse, current, rows, found, usageOf, usedUntil, onFlux, flux, choose, useFlux, switchNotes, target, followsBot, setThinking, setEffort, keep, refresh, setLook, home, fleet, groks, byEngine, ready, fuigo };
+  const title = threadId ? t("memoryPanel.fromChat") : word("title", { bot: bot.name });
+  return { ...props, title, state, now, selection, active, accounts, inUseId, lookId, look, inUse, current, rows, found, usageOf, usedUntil, onFlux, flux, choose, useFlux, switchNotes, target, followsBot, setThinking, setEffort, keep, refresh, setLook, home, fleet, groks, byEngine, ready, fuigo, creditLeft };
 }
 type Picker = ReturnType<typeof usePicker> & { searching: RefObject<boolean> };
 const signInSurface = () => engineSignInSurface(currentLocalEngineLogin(), typeof document === "undefined" ? undefined : document);
@@ -256,7 +277,7 @@ function Accounts({ p, children }: { p: Picker; children?: ReactNode }) {
       <span className="mp-words">
         <span className="mp-name"><span>{name}</span>{engine === p.fuigo && <Recommended />}</span>
         <span className="mp-status"><span data-in-use={active || undefined} className={used ? "mp-used" : ask ? "mp-ask" : undefined}>{text}</span></span>
-        {engine.driverKind === "openclawAgent" && <span className="mp-status">{t("openclaw.picker")}</span>}
+        {engine.driverKind === "openclawAgent" && <span className="mp-status">{engine.snapshot.versionNote || t("openclaw.picker")}</span>}
       </span>
       {!columns && <Chevron size={16} aria-hidden="true" />}
     </button>;
@@ -293,7 +314,7 @@ function Row({ p, row, tabStop, onFocus, pays = false }: { p: Picker; row: Model
     <button type="button" role="radio" aria-checked={row.chosen} data-model-choice data-model-key={row.route.key} disabled={p.locked} tabIndex={tabStop ? 0 : -1} onFocus={onFocus} onClick={() => p.choose(row)}
       title={pickerRowTitle(row.route, p.instances.find((instance) => instance.instanceId === row.route.selection.instanceId)?.capabilities?.images)} className="mp-row">
       {pays ? <span className="mp-ink"><InstanceProviderMark instance={engine} size={15} /></span> : <MakerMark row={row} />}
-      <span className="mp-words"><b>{pays ? modelLabel(row.route, { kind: "connection" }) : row.label}</b>{second && <small data-row-pays={pays || undefined}>{pays && row.model.payer === "flux" && <FluxMark className="me-1 inline-block align-middle" />}{second}</small>}{pays && engine.driverKind === "openclawAgent" && <small data-warning>{t("openclaw.picker")}</small>}{note.warning && <small data-warning>{note.warning}</small>}</span>
+      <span className="mp-words"><b>{pays ? modelLabel(row.route, { kind: "connection" }) : row.label}</b>{second && <small data-row-pays={pays || undefined}>{pays && row.model.payer === "flux" && <FluxMark className="me-1 inline-block align-middle" />}{second}</small>}{pays && engine.driverKind === "openclawAgent" && <small data-warning>{engine.snapshot.versionNote || t("openclaw.picker")}</small>}{note.warning && <small data-warning>{note.warning}</small>}</span>
       {payer && <span className="sr-only">{payer}</span>}
       {row.chosen && <Check size={16} aria-hidden="true" className="shrink-0" />}
       <Cost step={step} />
@@ -388,7 +409,8 @@ function NotReady({ p, account }: { p: Picker; account: ModelAccount }) {
 function Find({ p, input }: { p: Picker; input: RefObject<HTMLInputElement | null> }) {
   useEffect(() => { if (p.searching.current) input.current?.focus(); }, []);
   return <div className="mp-find"><Search size={16} aria-hidden="true" /><input ref={input} type="search" onFocus={() => { p.searching.current = true; }} onBlur={() => { p.searching.current = false; }} value={p.query} onChange={(event) => p.setQuery(event.target.value)} placeholder={word("find")} aria-label={word("find")} autoComplete="off" spellCheck={false} />
-    <button type="button" className="grid size-8 shrink-0 place-items-center rounded-lg text-ink-secondary hover:bg-control" aria-label={t("workspacePane.refresh")} title={t("workspacePane.refresh")} disabled={p.refreshing} onClick={() => void p.refresh(true)}><RefreshCw size={15} aria-hidden="true" /></button>
+    <CatalogAge refreshing={p.refreshing} />
+    <button type="button" className="grid size-8 shrink-0 place-items-center rounded-lg text-ink-secondary hover:bg-control" aria-label={t("workspacePane.refresh")} title={t("modelPicker.checkNew")} aria-disabled={p.refreshing || undefined} onClick={() => void p.refresh(true)}><RefreshCw size={15} aria-hidden="true" /></button>
   </div>;
 }
 function ModelList({ p, rows, flux = false }: { p: Picker; rows: ModelRow[]; flux?: boolean }) {
@@ -501,7 +523,7 @@ function EngineBody({ p }: { p: Picker }) {
       const title = account.connection ? `${word("flux")} · ${account.name}` : word("flux");
       const credit = t("modelPicker.fluxCredit");
       return <section key={account.id} data-account={account.id} data-expanded="true">
-        <div className="mp-section"><b><FluxMark />{title}</b><span>{credit}</span></div>
+        <div className="mp-section"><b><FluxMark />{title}</b><span>{credit}{account.id === FLUX_ACCOUNT && p.creditLeft && <span data-flux-credit-left>{` · ${formatDollars(p.creditLeft.usd)} · ${sw("picker.usage.seen", { ago: planAgo(Date.now() - p.creditLeft.checkedAt) })}`}</span>}</span></div>
         <SectionPayer value={`${title} · ${credit}`}><FluxBlock p={p} rows={list} /></SectionPayer>
       </section>;
     })}
@@ -621,7 +643,7 @@ function Columns({ p, inPage }: { p: Picker; inPage: boolean }) {
     target.driverKind === "claudeAgent" ? word("claude") : target.driverKind === "codex" ? word("codex") : word("other", { name }),
     p.rows.some(row => row.model.payer === "flux") && word("also"),
   ].filter(Boolean).join(" ") : "";
-  const title = word("title", { bot: p.bot.name });
+  const { title } = p;
   const maxHeight = style?.maxHeight === 560 ? undefined : style?.maxHeight;
   return <div ref={ref} style={{ ...style, maxHeight }} role="dialog" aria-label={title} data-box-exempt="popover, its rows are the actions" data-model-picker-content className={`mp mp-pop${inPage ? " mp-page" : ""}`} onKeyDown={onKeyDown}>
     <div className="mp-left">
@@ -665,7 +687,7 @@ function Stack({ p }: { p: Picker }) {
     event.preventDefault();
     all[index < 0 ? 0 : (index + step + all.length) % all.length]!.focus();
   };
-  const title = word("title", { bot: p.bot.name });
+  const { title } = p;
   const body = <div ref={box} onKeyDown={onKeyDown} className={`mp mp-stack${sheet ? " mp-sheet" : " mp-in p-2"}`} data-model-picker-content {...(sheet ? {} : { role: "dialog", "aria-label": title, "data-box-exempt": "popover, its rows are the actions" })}>
     {!sheet && <h3 className="mp-head">{title}</h3>}
     <Find p={p} input={input} />
@@ -677,7 +699,7 @@ function Stack({ p }: { p: Picker }) {
     </>}</div>
     {!sheet && <Foot p={p} />}
   </div>;
-  return sheet ? <PhoneSheet title={title} onClose={p.close} footer={<div className="mp"><Foot p={p} /></div>}>{body}</PhoneSheet> : body;
+  return sheet ? <PhoneSheet title={title} onClose={p.close} onEscape={p.query ? () => p.setQuery("") : p.close} footer={<div className="mp"><Foot p={p} /></div>}>{body}</PhoneSheet> : body;
 }
 
 export function ModelPickerDialog(props: ModelPickerDialogProps) {

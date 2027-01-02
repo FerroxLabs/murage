@@ -11,6 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { DATA_DIR, ensureDirs } from './config.ts';
 import { CodexDriver, codexBackoffSeam } from './drivers/codex.ts';
+import * as stopGate from './drivers/stop-gate.ts';
 import { resetIsolationCache } from './drivers/isolation-cache.ts';
 import { consumingFixture } from './testing/consuming-fixture.ts';
 import { fixtureBoundTurn } from './testing/mcp-admission-fixture.ts';
@@ -413,7 +414,7 @@ for (const c of END_CASES) {
 
 // CXP refusal during the settle proveLiveness await (row text "refusal during :1637"): P1 is read when settle is entered, so a claim that lands
 // while a clean end waits for the hook proof is not covered by it. Schedule: gated build, the turn ends clean BEFORE the SessionStart hook (late
-// proof), so settle(ok) enters and awaits proveLiveness; the lease refused at turn/start (closer lease, the driver close is a no-op), so the
+// proof), so settle(ok) enters and awaits proveLiveness; the lease refuses at that wait (closer lease, the driver close is a no-op), so the
 // SessionStart hook's reply is the refused write: its claim joins at hook.socket.codex while settle is suspended, and the proof then resolves.
 it('CXP refusal claimed during the settle proveLiveness await after a lease-first refusal: one terminal, memory-refused, never ok:true', async () => {
   const before = new Set(fencedRefusals());
@@ -422,32 +423,43 @@ it('CXP refusal claimed during the settle proveLiveness await after a lease-firs
   resetIsolationCache(); chmodSync(FAKE_CLI, 0o755);
   const home = join(dir, 'home'); mkdirSync(home); writeFileSync(join(home, 'config.toml'), 'model = "fixture-model"\n');
   vi.stubEnv('FAKE_CODEX_VERSION', 'codex-cli 0.150.0');
-  vi.stubEnv('FAKE_CODEX_SESSION_DELAY_MS', '300'); // the clean turn/completed lands first; the proof is late
+  const sessionGate = join(dir, 'release-session-proof');
+  vi.stubEnv('FAKE_CODEX_SESSION_GATE', sessionGate);
   vi.stubEnv('FAKE_CODEX_COMPLETE_BEFORE_SESSION', '1');
   vi.stubEnv('MURAGE_CODEX_HOOK_LIVENESS_MS', '8000'); // the bound never fires: the proof, not a 68c timeout, resumes settle
   const f = consumingFixture(undefined, { threadId: 'nc-codex' });
   cleanups.push(() => f.close());
-  const originalWrite = Socket.prototype.write;
-  vi.spyOn(Socket.prototype, 'write').mockImplementation(function (this: Socket, ...args: any[]) {
-    const result = originalWrite.apply(this, args as any);
-    if (String(args[0]).includes('"turn/start"')) {
+  const createGate = stopGate.createStopGate;
+  let proofWaitEntered!: () => void;
+  const waitingForProof = new Promise<void>(resolve => { proofWaitEntered = resolve; });
+  const gateSpy = vi.spyOn(stopGate, 'createStopGate').mockImplementation((...args) => {
+    const gate = createGate(...args);
+    const cleanup = gate.cleanupStep;
+    vi.spyOn(gate, 'cleanupStep').mockImplementationOnce((entry, proof) => {
       refusalFor(new EngineInputRevoked({ state: 'checking', reason: 'not-built' }), 'test.lease', { engine: 'codex', threadId: 'nc-codex', binding: f.binding, kind: 'turn', target: null });
       f.replace();
-    }
-    return result;
-  } as any);
+      proofWaitEntered();
+      return cleanup(entry, proof);
+    });
+    return gate;
+  });
+  cleanups.push(() => { gateSpy.mockRestore(); });
   instance = await CodexDriver.create({ instanceId: 'nc-codex', displayName: 'Fixture', enabled: true, environment: { CODEX_HOME: home }, config: { cli: FAKE_CLI, fullAuto: true } });
   recorder = recordEvents(instance.adapter);
   const rec = recorder;
   const sent = await instance.adapter.sendTurn(fixtureBoundTurn({ threadId: 'nc-codex', text: 'hello', cwd: dir, releaseBinding: f.binding }));
   const mine = () => fencedRefusals().filter((r): r is FencedRefusal => !before.has(r) && (r as FencedRefusal).threadId === 'nc-codex' && typeof (r as FencedRefusal).takeClose === 'function');
-  await vi.waitFor(() => expect(rec.events.some(e => e.type === 'turn.completed' && e.turnId === sent.turnId)).toBe(true), { timeout: 10_000 });
+  await waitingForProof;
+  expect(rec.events.some(e => e.type === 'turn.completed' && e.turnId === sent.turnId)).toBe(false);
+  writeFileSync(sessionGate, '');
+  await expectMemoryRefused(rec, watch, sent.turnId);
   expect(mine(), 'exactly one refusal object (K1)').toHaveLength(1);
   expect(mine()[0]!.closer, 'the lease won the close').toBe('lease');
   expect(mine()[0]!.joins, 'the codex claim joined at the SessionStart reply, inside the await').toContain('hook.socket.codex');
-  await expectMemoryRefused(rec, watch, sent.turnId);
-  // an explicit gate: a second terminal would follow the first within this window
-  await new Promise(r => setTimeout(r, 1000));
-  expect(rec.events.filter(e => e.turnId === sent.turnId && e.type === 'turn.completed'), 'one terminal, also after the gate').toHaveLength(1);
+  await new Promise(resolve => setTimeout(resolve, 1000));
+  expect(rec.events.filter(e => e.turnId === sent.turnId && e.type === 'turn.completed'), 'one terminal while the driver remains active').toHaveLength(1);
+  await instance.dispose();
+  instance = undefined;
+  expect(rec.events.filter(e => e.turnId === sent.turnId && e.type === 'turn.completed'), 'one terminal after the driver closes').toHaveLength(1);
   expect(watch.escaped).toEqual([]);
 });

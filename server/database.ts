@@ -1,3 +1,4 @@
+import { closedAlarmStore } from "./phones/alarm-consent.ts";
 import { ensureExternalRecallEpoch, ensureRecallViewSchema, finishRecallPurge, recallErasureUnfinished, forgetFromLeftoverViews, recallPendingDropped, recallPurgeOwed } from './memory/recall-view-schema.ts';
 import { prepareReclaimSchema } from "./memory/root-set-reclaim.ts";
 import { markForgetVacuumDone } from "./memory/root-set-compaction.ts";
@@ -294,6 +295,8 @@ let handlePath: string | null = null;
 let handleInMemory = false;
 let releaseIoBudget: (() => void) | null = null;
 let savepointId = 0;
+// Memory can open the store during import, before the server entry point runs.
+export let alarmStoreBeforeOpen: string | undefined;
 let startupMarked = false; // cold-start marks fire for the first open only
 let generation = 0;
 
@@ -334,6 +337,7 @@ export function database(): DatabaseSync {
   closeDatabase();
   const firstOpen = !startupMarked; startupMarked = true;
   if (firstOpen) startupMark("database.begin");
+  alarmStoreBeforeOpen = firstOpen ? closedAlarmStore(file) : undefined;
   const freshInstallation = !existsSync(file), openedReadOnly = isReadOnly();
   const readOnlyEmpty = freshInstallation && isReadOnly();
   if (!isReadOnly()) {
@@ -676,8 +680,8 @@ export function database(): DatabaseSync {
     } if (firstOpen) startupMark("database.noteDone");
     if (firstOpen) setBootStep("database.initializers");
     if (isReadOnly() && !readOnlyEmpty) {
-      // an older build's file: the tables it did not have yet read as empty (each start step below reads them)
-      if (owesMigration) schemaStep(db, NEWER_TABLES, initializeTables);
+      // A stopped first start can have current memory but lack the last group of tables. Supply missing shapes in RAM.
+      schemaStep(db, owesMigration ? NEWER_TABLES : "room_shares", initializeTables);
       initializeOwnerSends(db); initializeOwnWriteHolds(db);
     } else {
       initializeTables(db); if (firstOpen) startupMark("database.tablesAll");
@@ -767,7 +771,7 @@ export const JOURNAL_SIZE_LIMIT_BYTES = 16 * 1024 * 1024;
 // The lock budgets, the busy error, the writer hold and the background begin live in db-busy.ts (a leaf module the slice runners import
 // without the whole server); they are re-exported here, where the rest of the server has always found them.
 export { OWNER_BUSY_MS, OWNER_SEND_QUEUE_MS, isLockBusy, retryWhileBusy, DEFAULT_BUSY_MS, BACKGROUND_BUSY_MS, backgroundSourceNow, currentBusy, DatabaseBusyError, DATABASE_BUSY_RETRY_AFTER_S, isDatabaseBusy,
-  holdWritersForIndexBuild, writersHeldForIndexBuild, awaitWriterGate, FOREGROUND_GATE_MAX_MS, awaitWriterGateForeground, gateWriteRequest,
+  holdWritersForIndexBuild, holdWritersForRewrite, writersHeldForIndexBuild, awaitWriterGate, FOREGROUND_GATE_MAX_MS, awaitWriterGateForeground, gateWriteRequest,
   setBusy, beginBackground, beginForSource, backgroundWrite } from "./db-busy.ts";
 /** Wrap a background writer (a timer tick, a sweep, a retry loop): it waits ASYNCHRONOUSLY for the revocation index build
  * to release the writer lock, then runs. A lock failure that still gets through (the build started mid-run, or another

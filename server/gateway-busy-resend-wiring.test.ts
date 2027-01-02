@@ -10,6 +10,7 @@
 //   (f) is pinned in gateway-busy-resend.test.ts (limitOutcome); the resent turn's marking is pinned here (limitTurns.begin).
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { source, wiring, wiringBlock } from "./decision-wiring/fixture.ts";
+import { storeUnstoredLine } from "./unstored-lines.ts";
 import { GatewayBusyStreaks, gatewayBusyLogLine, gatewayBusyShortReason } from "./gateway-busy-repeat.ts";
 import { BusyResends, BusyResendToken, busyResendAllowed, busyResendWaitMs, BUSY_RESEND_RUN } from "./gateway-busy-resend.ts";
 import { BUSY_RESEND_GRACE_MS } from "../shared/busy-resend.ts";
@@ -41,6 +42,7 @@ function harness() {
   const admitted: any[] = [];
   const events: string[] = [];
   const store = {
+    groupByThread: () => undefined, // a direct chat
     scanNewest: (_t: string, fn: (m: any) => boolean) => { for (const m of [...rows].reverse()) if (fn(m)) return true; return false; },
     walkActiveBranch: (_t: string, fn: (m: any) => boolean) => [...rows].reverse().some(fn),
     branchMembershipKnown: () => (id: string) => rows.some(row => row.id === id),
@@ -62,7 +64,7 @@ function harness() {
   // the real statement startTurnAdmitting runs after its last wait (spend approval, forget gate), before the turn's first write
   const check = wiringBlock("startTurn", "if (opts?.busyResend) assertBusyResend", { assertBusyResend: (item: any) => fn.assertBusyResend(item) });
   const globals: Record<string, unknown> = {
-    Date: globalThis.Date, performance: globalThis.performance, BUSY_RESEND_GRACE_MS,
+    storeUnstoredLine, Date: globalThis.Date, performance: globalThis.performance, BUSY_RESEND_GRACE_MS,
     GatewayBusyStreaks, gatewayBusyLogLine, gatewayBusyShortReason, gatewayBusyFacts, gatewayBusyLine, isGatewayBusyRow, isGatewayEngine, relayedRefusalText, gatewayBusy,
     engineFamilyOf, limitRefusal, briefRateLimit, BRIEF_ESCALATE_MS: 0, busyResendAllowed, busyResendWaitMs, BusyResendToken, busyResends: new BusyResends(), structuredClone,
     turnSucceeded: (e: any) => e.ok === true, turnStopped: (e: any) => e.stopped === true,
@@ -81,7 +83,7 @@ function harness() {
     connectedAppsListScope: () => ({ revision: 1 }), composio: { connectedAppsEpoch: () => 0, rememberedInventory: () => [] },
     hasNoLimits: () => false, cfg: {}, hiddenToolNames: () => new Set(), computerControlRevision: new Map(),
     mcpGrants: { list: () => [] }, turnWorkspacesSnapshot: () => ({}), folderTrust: { snapshot: () => ({ revision: 0 }) },
-    directThreadBusy: () => false, queuedStartPending: () => false, sendStore: { queuedCount: () => 0, outcome: () => ({ seq: 1, messageId: "u1" }) },
+    directThreadBusy: () => false, queuedStartPending: () => false, sendStore: { pending: () => [], queuedCount: () => 0, outcome: () => ({ seq: 1, messageId: "u1" }) },
     console: { warn: (line: string) => events.push(String(line)), error: () => {}, info: () => {} },
     store, murageLine: (line: any) => line,
     botForDirectThread: () => ({ id: "bot", threadId: "t1", busy: false, modelSelection: state.selection }),
@@ -111,14 +113,18 @@ function harness() {
       sent.push({ botId, text, opts });
       return { id: `v${sent.length}` };
     },
-    // the Stop button's steps around the cancel
+    // the Stop button's steps around the cancel; nothing waits in this chat
+    handOvers: { stop: (_threads: unknown, steps: () => Promise<void>) => steps() },
+    internalTurnOwners: new Map(), refusedTurnOf: () => undefined,
+    pendingRoomHolds: new Map(), waitingPresses: new Set(), closeStoppedReceipts: () => {}, stopStillOpen: () => false, setImmediate, drainQueuedSends: () => {},
     callSpeech: { invalidate: () => {} }, replyState: { invalidate: () => {} }, dropAskerWakes: () => {}, noteStopPressed: () => {}, directRuns: { get: () => undefined },
     recordStopForThread: () => {}, database: () => ({}), markSendsStopped: () => {}, botCalls: { cancel: () => {} }, stopHeldVenuePosts: () => [],
     settleVenuePostCard: () => {}, routines: { activeBotRunForThread: () => undefined }, interruptDirectThread: async () => { events.push("interrupt"); },
+    holdFollowUps: () => {}, followUpStopFailed: () => {}, // no second message in this fixture
   };
   fn = wiring(["limitTurnPreset", "gatewayBusyOfTurn", "markGatewayBusy", "putGatewayBusyRow", "busyResendSnapshot", "busyResendSource", "scheduleBusyResend",
     "busyResendReceipt", "showBusyCard", "cancelBusyResend", "busyResendStillDue", "assertBusyResend", "resendBusyTurn", "startDirectEdit", "limitRefusalInput", "briefRefusalOfTurn", "markBriefRefusal", "limitRefusalOfTurn",
-    "onDirectLimitTurnCompleted", "unsentSwitchOf", "startTurn", "stopDirectThreadForOwner"], globals);
+    "onDirectLimitTurnCompleted", "unsentSwitchOf", "startTurn", "stopDirectThreadForOwner", "stopDirectThread", "stopThenRelease", "holdPresses", "waitingSends"], globals);
   let seq = 0;
   /** One Fuigo turn that ended refused (or well), with its error row as the driver writes it and its turn.completed money. */
   const complete = (over: Record<string, unknown> = {}, ok = false, money: Record<string, unknown> = ZERO) => {
@@ -190,8 +196,8 @@ describe("the one automatic resend: when every condition holds", () => {
     const begun: any[] = [];
     const begin = wiringBlock("startTurn", "limitTurns.begin(", {
       limitTurns: { begin: (turn: any) => begun.push(turn) }, bot: { id: "bot", modelSelection: { instanceId: "fuigo", model: "m" } }, threadId: "t1", structuredClone,
-      engineNameOf: () => "Fuigo", instance: { driverKind: "fuigoAgent" }, providerRoute: undefined, modelSignIns: { has: () => false }, turnSendIds: [],
-      userMessage: { id: "u1" }, text: "hello Fuigo", ownerDirect: true, ownerDirectTurn: true, routineOrigin: false, limitTask: undefined });
+      engineNameOf: () => "Fuigo", instance: { driverKind: "fuigoAgent" }, providerRoute: undefined, modelSignIns: { has: () => false }, signInRevision: undefined, limitAccount: () => undefined, turnSendIds: [],
+      userMessage: { id: "u1" }, text: "hello Fuigo", ownerDirect: true, ownerDirectTurn: true, engineCommand: false, routineOrigin: false, limitTask: undefined });
     await begin({ busyResend: { token: new BusyResendToken() } });
     await begin({});
     expect(begun.map(t => t.busyResent === true)).toEqual([true, false]); // @T:once-marked

@@ -13,7 +13,8 @@ import { keepAwakeOffer } from "@/lib/keep-awake";
 import { isCloudHome } from "@/lib/cloud-workspace";
 import type { CompanionState } from "../PhoneSetupFlow";
 import { DeleteRoutine } from "./RoutineSheet";
-import { RoutineBotSelect } from "./NewRoutineSheet";
+import { REPEAT_TIMEOUT_MINUTES } from "../../../shared/routine-request";
+import { RoutineBotSelect, RoutineModel, sentenceRoutineBot } from "./NewRoutineSheet";
 import { ChevronDown, SlidersHorizontal, Trash2 } from "lucide-react";
 import { CalendarLifetime, useCalendarLayer, type CalendarLayerProps } from "@/components/CalendarLayer";
 import { LayerSurface } from "@/components/LayerSurface";
@@ -252,7 +253,6 @@ export function EventEditor({ lifecycle,
   seed,
   bots,
   lockedBotId,
-  defaultRunOn,
   onClose,
   onSavedCall,
   onSaved,
@@ -260,7 +260,6 @@ export function EventEditor({ lifecycle,
   seed: EventSeed;
   bots: Bot[];
   lockedBotId?: string;
-  defaultRunOn?: RoutineRunOn;
   onClose: () => void;
   onSavedCall: (call: CalendarCall) => void;
   /** So the page can say what it saved and bring it into view. */
@@ -303,14 +302,14 @@ export function EventEditor({ lifecycle,
   const date = dateEdit ?? toLocalDateInput(initialAt);
   const startTime = startTimeEdit ?? toLocalTimeInput(initialAt);
   const [durationMinutes, setDurationMinutes] = useState(existingRoutine?.durationMinutes ?? existingCall?.durationMinutes ?? seed.durationMinutes);
-  const [timeoutMinutes, setTimeoutMinutes] = useState<number | null>(
-    existingRoutine?.timeoutMinutes ?? null,
-  );
-  const [intervalTimeoutDefaultApplied, setIntervalTimeoutDefaultApplied] = useState(Boolean(existingRoutine));
+  const [timeoutEdit, setTimeoutMinutes] = useState<number | null>();
   // A repeat already chosen in the quick form is what this editor opens on.
   // Both follow the schedule until picked here, since the owner's time zone can arrive after the editor opened.
   const [recurrenceEdit, setRecurrence] = useState<RecurrenceChoice | null>(null);
   const recurrence = recurrenceEdit ?? (existingRoutine || existingCall ? undefined : seed.recurrence) ?? recurrenceFor(schedule, initialAt, ownerZone);
+  const timeoutMinutes = timeoutEdit !== undefined ? timeoutEdit
+    : existingRoutine ? existingRoutine.timeoutMinutes ?? null
+    : recurrence === "none" ? null : REPEAT_TIMEOUT_MINUTES;
   const [weekdaysEdit, setWeekdays] = useState<number[] | null>(null);
   const weekdays = weekdaysEdit ?? (schedule.type === "daily" ? moveWeekdays(schedule.weekdays, initialAt, ownerZone, "here") : [new Date(initialAt).getDay()]);
   const [intervalMinutes, setIntervalMinutes] = useState(schedule.type === "interval" ? schedule.everyMinutes : 15);
@@ -321,7 +320,7 @@ export function EventEditor({ lifecycle,
   const botLimitKey = botSelection ? engineKey(botSelection) : "";
   const [routineTarget, setRoutineTarget] = useState<RoutineTarget>(existingRoutine?.target ?? "bot");
   const [groupId, setGroupId] = useState(existingRoutine?.groupId ?? "");
-  const [runOn, setRunOn] = useState<RoutineRunOn>(existingRoutine?.runOn ?? defaultRunOn ?? "ember");
+  const [runOn, setRunOn] = useState<RoutineRunOn>(existingRoutine?.runOn ?? "ember");
   const [overlap, setOverlap] = useState<"skip" | "queue">(existingRoutine?.overlap ?? "skip");
   const [deliverTo, setDeliverTo] = useState<"chat" | "list">(existingRoutine?.deliverTo === "list" ? "list" : "chat");
   const [permissionMode, setPermissionMode] = useState<RoutineLevelChoice>(existingRoutine ? routineLevelChoice(existingRoutine) : seed.permissionMode ?? "inherit");
@@ -360,10 +359,6 @@ export function EventEditor({ lifecycle,
       setIntervalStartAt(firstAt);
       setDate(toLocalDateInput(firstAt));
       setStartTime(toLocalTimeInput(firstAt));
-    }
-    if (choice === "interval" && !intervalTimeoutDefaultApplied) {
-      setTimeoutMinutes((current) => current ?? 30);
-      setIntervalTimeoutDefaultApplied(true);
     }
     setRecurrence(choice);
   };
@@ -521,6 +516,7 @@ export function EventEditor({ lifecycle,
     <p className="mb-1.5 font-medium">{label}</p>
     {candidates.length > 5 && !lockedBotId && <Field type="search" label={t("ux.face-g1b.searchBots")} placeholder={t("ux.face-g1b.searchBots")} value={botSearch} onChange={event => setBotSearch(event.target.value)} />}
     <RoutineBotSelect bots={candidates.filter(bot => candidates.length <= 5 || bot.id === botIds[0] || bot.name.toLowerCase().includes(botSearch.trim().toLowerCase()))} label={label} value={botIds[0]} locked={!!lockedBotId} onChange={id => setBotIds([id])} />
+    {!isRoomGoal && <RoutineModel botId={botIds[0]} runOn={runOn} />}
   </div>;
   return <LayerSurface handle={layer}>
     <div className="overlay-inset fixed inset-x-0 top-0 flex h-[var(--vvh,100dvh)] items-center justify-center bg-black/50 p-3" onMouseDown={event => event.target === event.currentTarget && close()}>
@@ -667,7 +663,7 @@ export function EventEditor({ lifecycle,
                 </FormRow>}
                 {isRoomGoal ? <FormRow label="Runs on this computer" help="Murage keeps the channel and its member hand-offs together for the full goal." /> :
                   <FormRow label={t("ux.face-g1b.runsOn")} help={!cloudReady ? t("ux.face-g1b.cloudOff") : attachments.length ? t("ux.face-g1b.localFiles") :
-                    runOn === "cloud" ? "Switches to the Box runner, not your VPS. Murage must stay running to launch it." : "Keeps its model and configured computer, including a self-hosted VPS."}>
+                    runOn === "cloud" ? t("routines.cloudUnavailable") : "Keeps its model and configured computer, including a self-hosted VPS."}>
                     <Select label={t("ux.face-g1b.runsOn")} value={runOn} onChange={event => setRunOn(event.target.value as RoutineRunOn)}>
                       <option value="ember">Bot’s current setup</option>
                       <option value="cloud" disabled={!cloudReady || !!attachments.length}>Box-hosted runner</option>
@@ -752,13 +748,16 @@ export function QuickComposer({ lifecycle,
   onSavedCall: (call: CalendarCall) => void;
   onSaved?: (saved: { name: string; schedule: RoutineSchedule | CalendarCall["schedule"] }) => void;
 } & CalendarLayerProps) {
-  const { dispatch } = useStore();
+  const { state, dispatch } = useStore();
   // SP12: the composer can open before the owner-zone answer lands; Save waits for it.
   const { zone: ownerZone, settled: ownerSettled } = useOwnerTimeZone();
-  const [initial] = useState<QuickFields>(() => ({
-    kind: seed.kind, name: seed.name ?? "", description: seed.description ?? "", recurrence: seed.recurrence ?? "none",
-    botIds: seed.botIds.length ? seed.botIds : bots[0] ? [bots[0].id] : [],
-  }));
+  const [initial] = useState<QuickFields>(() => {
+    const bot = seed.kind === "routine" ? sentenceRoutineBot(bots, state.selectedId) : bots[0];
+    return {
+      kind: seed.kind, name: seed.name ?? "", description: seed.description ?? "", recurrence: seed.recurrence ?? "none",
+      botIds: seed.botIds.length ? seed.botIds : bot ? [bot.id] : [],
+    };
+  });
   const read = () => quickDrafts.get(draftKey);
   const draft = useSyncExternalStore(quickDrafts.subscribe, read);
   const { fields = initial, working = false, error, runNowOffer } = draft ?? {};
@@ -816,6 +815,7 @@ export function QuickComposer({ lifecycle,
             enabled: true,
             schedule: makeCalendarSchedule(recurrence, seed.at, [localWeekday(seed.at, ownerZone)], ownerZone),
             durationMinutes: seed.durationMinutes,
+            ...(recurrence !== "none" ? { carryLastReport: true, timeoutMinutes: REPEAT_TIMEOUT_MINUTES } : {}),
             attachments: [],
             ...(runNow ? { runNow: true } : {}),
           } satisfies RoutineInput),
@@ -902,6 +902,10 @@ export function QuickComposer({ lifecycle,
             <div className="min-w-0 flex-1"><BotPicker bots={bots} selected={botIds} multiple onChange={botIds => edit({ botIds })} /></div>
           )}
         </div>
+        {kind === "routine" && <RoutineModel botId={botIds[0]} />}
+        {kind === "routine" && recurrence !== "none" && <p className="text-[11.5px] text-ink-secondary">
+          {t("routines.carryLastReport")} · {t("ux.l5b.limit.after", { time: t("ux.l5b.limit.minutes", { count: REPEAT_TIMEOUT_MINUTES }) })}
+        </p>}
         <div className="flex items-start gap-3">
           <FileText size={16} className="mt-2.5 shrink-0 text-ink-secondary" />
           <div className="min-w-0 flex-1">
@@ -924,7 +928,6 @@ interface RoutineEditorProps {
   routine?: Routine;
   bots: Bot[];
   lockedBotId?: string;
-  defaultRunOn?: RoutineRunOn;
   onClose: () => void;
 }
 
@@ -941,7 +944,7 @@ function RoutineEditorUnavailable({ onClose, lifecycle }: Pick<RoutineEditorProp
     </div>
   </div></LayerSurface>;
 }
-function RoutineEditorBranch({ routine, bots, lockedBotId, defaultRunOn, onClose, lifecycle }: RoutineEditorProps & CalendarLayerProps) {
+function RoutineEditorBranch({ routine, bots, lockedBotId, onClose, lifecycle }: RoutineEditorProps & CalendarLayerProps) {
   const canEdit = useDesktopSurface() === true;
   if (!canEdit) return <RoutineEditorUnavailable onClose={onClose} lifecycle={lifecycle} />;
   const at = routine?.schedule.type === "once"
@@ -951,5 +954,5 @@ function RoutineEditorBranch({ routine, bots, lockedBotId, defaultRunOn, onClose
       : routine?.schedule.type === "interval"
         ? routine.schedule.anchorAt
       : nextHour();
-  return <EventEditor lifecycle={lifecycle} seed={{ kind: "routine", at, durationMinutes: routine?.durationMinutes ?? 30, botIds: lockedBotId ? [lockedBotId] : routine ? [routine.botId] : [], routine }} bots={bots} lockedBotId={lockedBotId} defaultRunOn={defaultRunOn} onClose={onClose} onSavedCall={() => {}} />;
+  return <EventEditor lifecycle={lifecycle} seed={{ kind: "routine", at, durationMinutes: routine?.durationMinutes ?? 30, botIds: lockedBotId ? [lockedBotId] : routine ? [routine.botId] : [], routine }} bots={bots} lockedBotId={lockedBotId} onClose={onClose} onSavedCall={() => {}} />;
 }

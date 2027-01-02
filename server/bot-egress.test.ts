@@ -154,7 +154,11 @@ describe("the hand-off boundary reaches the store only through its ports", () =>
     ]);
   });
   it("imports only listed modules", () => {
-    expect(imports.map(entry => entry.from).filter(from => !ALLOWED.has(from))).toEqual([]);
+    // Only the pure sender projection crosses this boundary, never the database helpers beside it.
+    expect(imports.filter(entry => !ALLOWED.has(entry.from))).toEqual([
+      { typeOnly: false, names: "{ senderFields }", from: "./sender-subject-store.ts" },
+    ]);
+    expect(moduleReferences(source).filter(name => name.includes("sender-subject-store"))).toEqual(['"./sender-subject-store.ts"']);
   });
   // Every module a source reaches, read from its syntax tree (comments, whitespace and line breaks cannot hide one): static imports,
   // re-exports, import("...") and require("...").

@@ -275,12 +275,12 @@ describe("Bot settings > Email section", () => {
     expect(source("BotEmailSettings.tsx")).toMatch(/readFailed\s*\n?\s*\? <SettingsStub[^>]*state="could-not-check"[^>]*couldNotRead\(bot\.name\)/);
   });
 
-  it("the Email row is always listed, marked Off while email is off, and unmarked while on", () => {
+  it("the Email row is always listed, marked Coming soon when the rollout is off, and unmarked while on", () => {
     fixture.email = { kind: "off" };
     let html = render(BotSettingsDialog, { bot: { id: "nova", name: "Nova" } });
     expect(html).toContain(">Email<");
     expect(html).toContain('data-gated-row="email"');
-    expect(html).toContain('<option value="email">Email (Off)</option>');
+    expect(html).toContain('<option value="email">Email (Coming soon)</option>');
     fixture.email = { kind: "error" };
     html = render(BotSettingsDialog, { bot: { id: "nova", name: "Nova" } });
     expect(html).not.toContain("data-gated-row");
@@ -308,7 +308,7 @@ describe("cards that need this computer, in the Cloud window", () => {
 
   it("paths name the page and the fold", () => {
     expect(settingsCardPath("startup-heading")?.path).toBe("General > Advanced > Start at login and run in the background");
-    expect(settingsCardPath("setup-heading")?.path).toBe("About & help > Run setup again");
+    expect(settingsCardPath("setup-heading")?.path).toBe("About and updates > Run setup again");
   });
 });
 

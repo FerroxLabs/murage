@@ -15,17 +15,21 @@
 // (MC63). The window work both hand to chat-windows.ts (hideChatLinesOffline, forgetNoteSourcesOffline: offline, no host read, as that
 // design places it; a window holding a hidden line is cut again from its other lines, not only dropped) = cl-desktoprestore-src1 (MC63).
 // Offline: no runtime configuration, server database or Store imports (door.ts opens the live server's files and is not imported here).
+import { forgetInOwnerSends } from "../send-store.ts";
 import { beginWrite, endWrite, undoWrite } from "../write-tx.ts";
 import { existsSync, lstatSync } from "node:fs";
 import { join } from "node:path";
 import { InstallationSnapshotError } from "../installation-snapshot-error.ts";
 import { openSqlite, type DatabaseSync } from "../sqlite-open.ts";
-import { CORE_ID_TOMBSTONE, CORE_ID_TOMBSTONE_SQL, FORGET_CORE_IDS, FORGET_MARKS, FORGET_OWED, forgetRows, holdsDigest, putCoreId, putMark, putOwed, putPhrase } from "../memory/forgotten-phrases.ts";
+import { CORE_ID_TOMBSTONE, CORE_ID_TOMBSTONE_SQL, FORGET_CORE_IDS, FORGET_MARKS, FORGET_OWED, forgetRows, holdsDigest, maskDigests, putCoreId, putMark, putOwed, putPhrase } from "../memory/forgotten-phrases.ts";
 import { RECORD_TOMBSTONE_AFFECTED, RECORD_TOMBSTONE_REVOCATION_SCAN_TAIL } from "../memory/revocation.ts";
 import { withSecureDelete } from "../secure-delete.ts";
+import { BUMP_EPOCH_SQL } from "./note-store.ts";
 import { MemoryIndex } from "./index.ts";
 import { forgetNoteSourcesOffline, hideChatLinesOffline } from "./chat-windows.ts";
-import { forgottenLineKeys } from "../memory/line-keys.ts";
+import { createHash } from "node:crypto";
+import { chunksFor } from "../memory/chunks.ts";
+import { forgottenLineKeys, phraseLineKey, selectedNotebookKeys, WHOLE_RECORD_TOMB } from "../memory/line-keys.ts";
 import { carryFluxForgets } from "../flux-forget-carry.ts";
 import { newForgetStamp } from "../memory/forget-stamp.ts";
 
@@ -61,14 +65,14 @@ export function coreForgetsRefusal(cause: unknown, direction: "restore" | "undo"
  *  downgrade (CORE_ID_TOMBSTONE) is not one. */
 type Tomb = { id: string; revision: number | null };
 const readTombs = (db: DatabaseSync): Tomb[] => has(db, "memory_tombstones")
-  ? (db.prepare(`SELECT target_id AS id,revision FROM memory_tombstones WHERE target_type='record' AND reason<>'${CORE_ID_TOMBSTONE}'`).all() as Array<{ id: string; revision: number | null }>).map(row => ({ id: String(row.id), revision: row.revision === null ? null : Number(row.revision) }))
+  ? (db.prepare(`SELECT target_id AS id,revision FROM memory_tombstones WHERE target_type='record' AND reason<>'${CORE_ID_TOMBSTONE}' AND ${WHOLE_RECORD_TOMB}`).all() as Array<{ id: string; revision: number | null }>).map(row => ({ id: String(row.id), revision: row.revision === null ? null : Number(row.revision) }))
   : [];
 const has = (db: DatabaseSync, table: string) => Boolean(db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?").get(table));
 
 /** A database of a stopped installation: absent (null), or one plain file (anything else refuses, as the messages.db merge does). */
-function plainFile(dir: string, name: string): string | null {
+function plainFile(dir: string, name: string, skipped?: Set<string>): string | null {
   const path = join(dir, name);
-  if (!existsSync(path)) return null;
+  if (!existsSync(path)) { skipped?.add(path); return null; }
   const stat = lstatSync(path);
   if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1) fail(`${name} is not a plain file`);
   return path;
@@ -84,10 +88,10 @@ function checkedCore(path: string): DatabaseSync {
 /** What `dir` forgot through the core: its phrase list (with each phrase's mark), its unfinished call rows, the ids its core forgets took out
  *  (`words`: those a forget of words took out, index.ts forget), and the note ids its core file still holds. A hidden chat line id (kind
  *  line) is carryHiddenLines's. Any read that fails throws (fail closed). */
-function readForgets(dir: string) {
-  const out = { phrases: [] as Phrase[], owed: [] as Row[], notes: [] as string[], records: [] as string[], live: new Map<string, number>(), tombs: [] as Tomb[], words: new Set<string>(), cuts: new Map<string, number>() };
-  const put = (row: { kind: string; id: string }) => { if (row.kind !== "line") (row.kind === "record" ? out.records : out.notes).push(String(row.id)); };
-  const messages = plainFile(dir, "messages.db");
+function readForgets(dir: string, skipped?: Set<string>) {
+  const out = { selected: new Set<string>(), phrases: [] as Phrase[], owed: [] as Row[], notes: [] as string[], records: [] as string[], live: new Map<string, number>(), tombs: [] as Tomb[], words: new Set<string>(), cuts: new Map<string, number>() };
+  const put = (row: { kind: string; id: string }) => { if (row.kind !== "line" && row.kind !== "notebook") (row.kind === "record" ? out.records : out.notes).push(String(row.id)); };
+  const messages = plainFile(dir, "messages.db", skipped);
   if (messages) {
     const db = openSqlite(messages, { readOnly: true, timeout: 1000 });
     try {
@@ -104,9 +108,10 @@ function readForgets(dir: string) {
       // the same ids after a downgrade dropped that table: it kept them as tombstones, which every older build keeps (MC63 n2)
       if (has(db, "memory_tombstones")) for (const row of db.prepare(CORE_ID_TOMBSTONE_SQL).all() as Array<{ kind: string; id: string }>) put(row);
       out.tombs = readTombs(db);
+      if (has(db, "memory_tombstones")) out.selected = selectedNotebookKeys(db);
     } finally { db.close(); }
   }
-  const core = plainFile(dir, CORE);
+  const core = plainFile(dir, CORE, skipped);
   if (core) {
     const db = checkedCore(core);
     try {
@@ -129,8 +134,8 @@ function readForgets(dir: string) {
  * moved by the caller) when a file cannot be read or written. `claimTarget` (the separate-install Undo, electron/main.mjs) takes `to`'s
  * lease before the first write there.
  */
-export function carryHiddenLines(from: string, to: string, claimTarget?: () => void): number {
-  const hidden = hiddenLinesOf(from);
+export function carryHiddenLines(from: string, to: string, claimTarget?: () => void, skipped?: Set<string>): number {
+  const hidden = hiddenLinesOf(from, skipped);
   // the Undo of a separate installation claims the original only when a line moves (Astra r135): one it hides already is left unclaimed
   if (hidden.size && claimTarget) {
     if (readsTrue(() => hidesEveryLine(to, hidden))) return 0;
@@ -157,9 +162,9 @@ export function carryHiddenLines(from: string, to: string, claimTarget?: () => v
 }
 /** The chat line ids `dir` hid for good: its core's win_hidden, and those its messages.db keeps (forgotten_core_ids kind line, or their
  *  tombstones after a downgrade). */
-function hiddenLinesOf(dir: string): Set<string> {
+export function hiddenLinesOf(dir: string, skipped?: Set<string>): Set<string> {
   const ids = new Set<string>();
-  const messages = plainFile(dir, "messages.db");
+  const messages = plainFile(dir, "messages.db", skipped);
   if (messages) {
     const db = openSqlite(messages, { timeout: 1000 });
     try {
@@ -167,7 +172,7 @@ function hiddenLinesOf(dir: string): Set<string> {
       if (has(db, "memory_tombstones")) for (const row of db.prepare(CORE_ID_TOMBSTONE_SQL).all() as Array<{ kind: string; id: string }>) if (row.kind === "line") ids.add(String(row.id));
     } finally { db.close(); }
   }
-  const core = plainFile(dir, CORE);
+  const core = plainFile(dir, CORE, skipped);
   if (core) {
     const db = checkedCore(core);
     try { if (has(db, "win_hidden")) for (const row of db.prepare("SELECT id FROM win_hidden").all() as Array<{ id: string }>) ids.add(String(row.id)); }
@@ -281,7 +286,7 @@ export function claimWithForgetStamp(to: string, claimTarget: () => void): () =>
  *    written in the same transaction: a carry cut off before its COMMIT runs again whole.
  * Answers what it carried; throws (nothing moved by the caller) when a file cannot be read or written, or a note could not be taken out.
  */
-export function carryCoreForgets(from: string, to: string, claimTarget?: () => void): { phrases: number; owed: number; notes: number; records: number; flux: number } {
+export function carryCoreForgets(from: string, to: string, claimTarget?: () => void, skipped?: Set<string>): { phrases: number; owed: number; notes: number; records: number; flux: number } {
   // H211 (b2) S4: a folder that becomes live never shows an old Forget stamp again: a fresh one on `to`'s messages.db, first, before any early
   // return (memory/forget-stamp.ts); with no messages.db there the first read makes one
   // The Undo of a separate installation (claimTarget) gets it with its first claim instead, before the first write (claimWithForgetStamp)
@@ -290,7 +295,7 @@ export function carryCoreForgets(from: string, to: string, claimTarget?: () => v
     const stampAt = plainFile(to, "messages.db");
     if (stampAt) { const db = openSqlite(stampAt, { timeout: 1000 }); try { newForgetStamp(db); } finally { db.close(); } }
   }
-  const core = carryCoreOwnForgets(from, to, claimTarget);
+  const core = carryCoreOwnForgets(from, to, claimTarget, skipped);
   // the Flux Memory forgets `from` owes or marked (flux-forget-carry.ts; MC63 restore carry item 1): with the memory core off too, every path
   // that carries the core's forgets carries them, before anything moves
   return { ...core, flux: carryFluxForgets(from, to, claimTarget) };
@@ -317,11 +322,98 @@ function appliesEveryId(corePath: string | null, source: ReturnType<typeof readF
     return !(has(db, "entries") && db.prepare("SELECT 1 FROM entries WHERE id IN (SELECT value FROM json_each(?)) LIMIT 1").get(records));
   } finally { db.close(); }
 }
-function carryCoreOwnForgets(from: string, to: string, claimTarget?: () => void): { phrases: number; owed: number; notes: number; records: number } {
+/** Restore and Undo still have the original bytes here, before either notebook sweep. */
+export function cutSelectedCopies(dir: string, legacy: DatabaseSync, keys: ReadonlySet<string>, notebooks: (visit: (text: string) => void) => void) {
+  const path = plainFile(dir, CORE);
+  if (!path) return;
+  const core = checkedCore(path);
+  const changes = new Map<string, { bot: string; text: string }>();
+  try {
+    if (!has(core, "notes")) return;
+    // Corrections have a new version and no evidence of their own. Never inherit a position through an edit.
+    const origins = new Map<string, string>();
+    const link = (row: Record<string, unknown>) => origins.set(`legacy:${row.record_id}:${row.record_version}`, `${row.source_id}:${row.source_revision}`);
+    for (const row of legacy.prepare(`WITH RECURSIVE copies(record_id,record_version,source_id,source_revision) AS (
+      SELECT record_id,record_version,source_id,source_revision FROM memory_evidence WHERE source_id LIKE 'legacy:%'
+      UNION SELECT d.child_id,1,c.source_id,c.source_revision FROM copies c JOIN memory_derivations d
+        ON d.parent_id=c.record_id AND d.parent_version=c.record_version WHERE d.child_version=1
+    ) SELECT * FROM copies`).iterate()) link(row);
+    if (has(core, "legacy_forget_keys")) for (const row of core.prepare("SELECT * FROM legacy_forget_keys WHERE source_id LIKE 'legacy:%'").iterate()) link(row);
+    if (has(core, "legacy_forget_reach")) for (const row of core.prepare("SELECT * FROM legacy_forget_reach WHERE source_id LIKE 'legacy:%' AND record_version=1").iterate()) link(row);
+
+    const files = new Map<string, string[]>();
+    const cuts = new Map<string, Map<string, string | null>>();
+    const digest = (text: string) => createHash("sha256").update(text).digest("hex");
+    function source(id: string, text: string) {
+      const blank = text.split("\n").map(line => keys.has(phraseLineKey(line)) ? " ".repeat(Buffer.byteLength(line)) : line).join("\n");
+      if (blank === text) return;
+      const bytes = Buffer.from(blank), parts = new Map<string, string | null>();
+      for (const [i, part] of chunksFor(text).entries()) {
+        const next = bytes.subarray(part.startByte, part.endByte).toString();
+        parts.set(i + ":" + part.text, next);
+        // A promoted copy has no position. All identical pieces must agree.
+        const copy = ":" + part.text;
+        parts.set(copy, parts.has(copy) && parts.get(copy) !== next ? null : next);
+      }
+      cuts.set(id, parts);
+    }
+    for (const row of legacy.prepare("SELECT source_id,revision,content_hash,payload FROM memory_source_versions WHERE source_id LIKE 'legacy:%'").iterate()) {
+      const text = JSON.parse(String(row.payload))?.text;
+      if (typeof text === "string" && digest(text) === row.content_hash) source(`${row.source_id}:${row.revision}`, text);
+    }
+    // A purge keeps the source hash and revision, but drops the import payload.
+    for (const row of legacy.prepare("SELECT id,revision,content_hash FROM memory_sources WHERE id LIKE 'legacy:%'").iterate()) {
+      const hash = String(row.content_hash), id = `${row.id}:${row.revision}`;
+      if (!cuts.has(id)) files.set(hash, [...files.get(hash) ?? [], id]);
+    }
+    if (files.size) notebooks(text => {
+      // An append can supply the newline after a formerly unterminated last line. Prove that EOF with the import hash.
+      const hash = createHash("sha256");
+      let start = 0;
+      for (const newline of text.matchAll(/\r?\n/g)) {
+        const line = text.slice(start, newline.index);
+        hash.update(line);
+        if (keys.has(phraseLineKey(line))) {
+          for (const id of files.get(hash.copy().digest("hex")) ?? []) source(id, text.slice(0, newline.index));
+        }
+        hash.update(newline[0]);
+        start = newline.index + newline[0].length;
+      }
+      for (const id of files.get(hash.update(text.slice(start)).digest("hex")) ?? []) source(id, text);
+    });
+    for (const row of core.prepare("SELECT id,bot,record,text FROM notes WHERE record LIKE 'legacy:%' OR idem LIKE 'stepback:%'").iterate()) {
+      const record = String(row.record), text = String(row.text), origin = origins.get(record);
+      const position = /^legacy:legacy:[^:]+:chunk:(\d+):\d+$/.exec(record)?.[1];
+      const verified = cuts.get(origin ?? "")?.get((position ?? "") + ":" + text);
+      // Only an original chunk zero proves the start without source bytes. Corrections can keep the chunk id.
+      const startsFile = origin && position === "0";
+      const piece = position !== undefined || !!origin;
+      const next = verified ?? text.split("\n").map((line, i, lines) => {
+        if (piece && ((!i && !startsFile) || i === lines.length - 1)) return line;
+        return keys.has(phraseLineKey(line)) ? " ".repeat(Buffer.byteLength(line)) : line;
+      }).join("\n");
+      if (next !== text) changes.set(String(row.id), { bot: String(row.bot), text: next });
+    }
+  } finally { core.close(); }
+  if (!changes.size) return;
+  const index = new MemoryIndex(path);
+  try {
+    const db = index.database;
+    index.atomic(() => {
+      for (const [id, { bot, text }] of changes) {
+        if (text.trim()) db.prepare("UPDATE notes SET text=? WHERE id=?").run(text, id);
+        else db.prepare("DELETE FROM notes WHERE id=?").run(id);
+        db.prepare(BUMP_EPOCH_SQL).run(bot);
+      }
+    });
+    if (Number(db.prepare("PRAGMA wal_checkpoint(TRUNCATE)").get()?.busy) !== 0) fail("a notebook copy is still in the log");
+  } finally { index.close(); }
+}
+function carryCoreOwnForgets(from: string, to: string, claimTarget?: () => void, skipped?: Set<string>): { phrases: number; owed: number; notes: number; records: number } {
   const none = { phrases: 0, owed: 0, notes: 0, records: 0 };
-  const source = readForgets(from);
+  const source = readForgets(from, skipped);
   // the chat lines `from` hid for good, before anything else (resetcarry3 Q1-C): they hold no phrase or note id this carry reads
-  carryHiddenLines(from, to, claimTarget);
+  carryHiddenLines(from, to, claimTarget, skipped);
   const hasSourceForgets = Boolean(source.phrases.length || source.owed.length || source.notes.length || source.records.length);
   const corePath = plainFile(to, CORE);
   if (!hasSourceForgets && !corePath) return none;
@@ -350,7 +442,7 @@ function carryCoreOwnForgets(from: string, to: string, claimTarget?: () => void)
     if (!tombstoned.length) return none;
     if (claimTarget) {
       claimTarget();
-      return carryCoreOwnForgets(from, to);
+      return carryCoreOwnForgets(from, to, undefined, skipped);
     }
   }
   const carried = source.phrases.filter(row => row.mark === null || marks.get(`${row.bot}\n${row.digest}`) !== row.mark);
@@ -432,7 +524,9 @@ function carryCoreOwnForgets(from: string, to: string, claimTarget?: () => void)
         // or an entry names no bot: every bot's (fails closed)
         for (const note of [...gone, ...entries]) if (note.byId) {
           const bot = note.bot === "" ? "*" : note.bot, keys = notebookLines.get(bot) ?? new Set<string>();
-          for (const key of forgottenLineKeys(note.text)) keys.add(key);
+          // a line the owner ticked is kept by its exact words, so another number stays
+          const exact = phraseLineKey(note.text);
+          for (const key of source.selected.has(exact) ? [exact] : forgottenLineKeys(note.text)) keys.add(key);
           notebookLines.set(bot, keys);
         }
         // the ids a forget of words took out stay marked so here, and so do the notes this carry takes out for a phrase
@@ -465,6 +559,14 @@ function carryCoreOwnForgets(from: string, to: string, claimTarget?: () => void)
         for (const row of carried) { putPhrase(db, row.bot, row.digest, row.units, cutOf(row), Math.max(0, (kept.get(`${row.bot}\n${row.digest}`) ?? Number.MAX_SAFE_INTEGER) - 1)); putOwed(db, row.bot, row.digest, row.units); }
         for (const row of source.owed) putOwed(db, row.bot, row.digest, row.units);
         for (const [bot, keys] of notebookLines) for (const key of keys) putOwed(db, bot, key, 0);
+        // A held send can be sent again. Apply the same rewrite as a live Forget before saving its mark.
+        if (has(db, "owner_sends")) {
+          for (const bot of new Set(carried.map(row => row.bot))) {
+            const phrases = carried.filter(row => row.bot === bot);
+            const threads = db.prepare("SELECT DISTINCT thread_id FROM owner_sends WHERE kind='bot' AND owner_id=?").all(bot);
+            if (threads.length) forgetInOwnerSends(db, (text, left) => maskDigests(text, phrases, left), threads.map(row => String(row.thread_id)));
+          }
+        }
         for (const row of carried) if (row.mark !== null) putMark(db, row.bot, row.digest, row.mark);
         // the forgotten ids, kept in messages.db too: with no core file here they live only in this table until the bring-over of its next
         // core copies them (legacy-v14.ts bringOverLegacyV14), and they outlast a core file that is rebuilt or stepped back (MC63 n1)

@@ -76,6 +76,7 @@ beforeAll(async () => {
     const cli = path.join(process.cwd(), 'server/testing/fake-acp-cli.ts'); fs.chmodSync(cli, 0o755);
     fs.mkdirSync(path.join(process.env.HOME, '.fuigo'), { recursive: true }); fs.writeFileSync(path.join(process.env.HOME, '.fuigo', 'auth.json'), '{}');
     const file = path.join(process.env.MURAGE_DATA_DIR, 'config.json'); const cfg = JSON.parse(fs.readFileSync(file, 'utf8'));
+    if (process.platform === "win32") cfg.features = { ...cfg.features, warmS2r: false };
     cfg.instances.fuigo = { driver: 'fuigoAgent', config: { cli, fullAuto: false }, environment: { FAKE_ACP_MODE: 'folder-trust', FAKE_ACP_MCP_READY: '1' } };
     fs.writeFileSync(file, JSON.stringify(cfg));
   ` });
@@ -226,8 +227,8 @@ it("W-P04-PIN: on 1.0.25 data the update pins a desktop-trusted project folder o
   rmSync(updatesFile(), { force: true });
   await restart();
   const seen: Record<string, unknown> = {};
-  const full = "This project now uses the new layout. Your old board is listed under Threads, your files are in one folder, and the bots now work in the project folder without asking.";
-  const short = "This project now uses the new layout. Your old board is listed under Threads and your files are in one folder.";
+  const full = "This project now uses the new layout. Your files are in one folder, and the bots now work in the project folder without asking.";
+  const short = "This project now uses the new layout. Your files are in one folder.";
   seen["trusted: pinned, line, write in folder"] = [Boolean(pin(trusted.id)), await line(trusted.threadId), await decided(trusted.id, sides.trusted, { file_path: join(trusted.folder, "a.md"), content: "a" }, 11)];
   seen["untrusted: pinned, line, write in folder"] = [Boolean(pin(untrusted.id)), await line(untrusted.threadId), await decided(untrusted.id, sides.untrusted, { file_path: join(untrusted.folder, "a.md"), content: "a" }, 12)];
   // the owner trusts the folder later on the desktop (a desktop pick writes folder trust, index.ts rememberPickedFolder), not through Saves here
@@ -369,8 +370,7 @@ it("W-PROJTRUST-NOSOURCE: a pinned project folder with no source writes by the i
   seen["swapped, pinned and trusted: write in folder"] = [Boolean(pinned), await write(swapped, 53)];
   const move = () => renameSync(swapped.folder, `${swapped.folder}-moved`);
   if (process.platform === "win32") {
-    // Locking the desktop retires the idle engine holding this directory open, keeping the server's trust state live.
-    await setup("POST", "/api/presence", { clientId: "project-fixture", seq: 1, visible: false, state: "locked" });
+    // The single-use engine releases its cwd when its process closes.
     await expect.poll(move, { timeout: 5_000 }).toBeUndefined();
   } else move();
   mkdirSync(swapped.folder);
@@ -945,11 +945,15 @@ it("W-P10D: after the update a goal budget still stops bot-started work with no 
   await startWake("held");
   await expect.poll(() => runOf("held"), { timeout: 60_000 }).toBe("running");
   await expect.poll(() => existsSync(join(fixture.info.dataDir, "budget-started")), { timeout: 15_000 }).toBe(true);
-  await new Promise(resolve => setTimeout(resolve, 5_000)); // the held wake's running time takes the goal over its 100 min
-  for (const name of ["next", "doneTagged", "settled", "done", "shared"] as const) await startWake(name);
+  await expect.poll(async () => (await setup("GET", `/api/groups/${running.id}/project`)).budgets.find((entry: any) => entry.id === "p10d-b4")?.state, { timeout: 5_000 }).toBe("paused");
+  await startWake("next");
+  // The next wake must reach admission before the same worker starts the finished goal's wake in another room.
+  await expect.poll(() => outcome("next"), { timeout: 60_000 }).toMatch(/^not started: (budget_reached|project_paused)$/);
+  seen.next = outcome("next");
+  for (const name of ["doneTagged", "settled", "done", "shared"] as const) await startWake(name);
   // A missing stop must fail on the durable request, not time out waiting for the busy lead.
   await expect.poll(() => ["done", "doneTagged", "shared"].every(key => ran(runOf(key)) === "started"), { timeout: 60_000 }).toBe(true).catch(() => undefined);
-  for (const name of ["settled", "done", "shared", "next", "doneTagged"]) seen[name] = outcome(name);
+  for (const name of ["settled", "done", "shared", "doneTagged"]) seen[name] = outcome(name);
   // the stop is deferred out of the admission check (project-budgets.ts evaluate), and the project timer evaluates every 30 s too
   const heldNow = () => { const row = runRow("held"); return row?.state === "running" ? "still running" : `${row?.state}: ${row?.note}`; };
   await expect.poll(heldNow, { timeout: 45_000, interval: 500 }).not.toBe("still running").catch(() => undefined);
@@ -1206,7 +1210,11 @@ const remember = async (actionId: string, text: string) => {
   return String(reply.body.record.id);
 };
 const forgetRecord = (id: string) => api("POST", "/api/memory/action", { action: "forget", kind: "record", id });
-const idle = () => expect.poll(async () => (await setup("GET", "/api/bots")).bots.find((b: any) => b.id === botId)?.busy === true, { timeout: 30_000 }).toBe(false);
+const roomIdle = (groupId: string, threadId: string) => expect.poll(async () => {
+  const { groups } = await setup("GET", "/api/bots?messages=0");
+  const group = groups.find((row: { id: string }) => row.id === groupId);
+  return group && !group.workingThreads[threadId];
+}, { timeout: 30_000 }).toBe(true);
 
 it("W-P04B-ROWS (a): the copy holds the updated project's prior goal state, queued request, settings and groups.json fields, and no free text", async () => {
   const p = await oldProject("Rows copy", 0);
@@ -1275,9 +1283,9 @@ it("W-P04B-RETRY (ASTRA 6d5ee27d67): a parked queued request the update cancels 
 
 it("W-P04B-NOWORDS (b)+(g): no chat line, memory row, forgotten line or deleted conversation's owner send is in any byte of the copy or of what the Cloud backup selects from it", async () => {
   const p = await oldProject("No words", 0);
-  await setup("POST", `/api/groups/${p.id}/messages`, { text: "Chat marker Brindlewick stays in the chat.", threadId: p.threadId }); await idle();
+  await setup("POST", `/api/groups/${p.id}/messages`, { text: "Chat marker Brindlewick stays in the chat.", threadId: p.threadId }); await roomIdle(p.id, p.threadId);
   const side = (await setup("POST", `/api/groups/${p.id}/tasks`, { title: "Side" })).task.threadId as string;
-  await setup("POST", `/api/groups/${p.id}/messages`, { text: "Deleted send Corvellane goes with its chat.", threadId: side }); await idle();
+  await setup("POST", `/api/groups/${p.id}/messages`, { text: "Deleted send Corvellane goes with its chat.", threadId: side }); await roomIdle(p.id, side);
   const kept = await remember("p04b-kept", "The kept line says Dunmarrow.");
   const forgotten = await remember("p04b-forgotten", "The forgotten line says Ashkettle.");
   expect((await forgetRecord(forgotten)).status, "setup: the owner forgets a line before the update").toBe(200);
@@ -1590,7 +1598,7 @@ it("W-P04B-CAPTURE: a captureBotDeletion error after replacing the roster still 
   } finally { p04Sql("messages.db", "DROP TRIGGER p04_capture"); }
 }, 90_000);
 
-it("W-P04B-OWED: removal failure after DELETE is reported and the next erase retries", async () => {
+it("W-P04B-OWED: removal failure after DELETE is reported and the next erase retries", () => withP04RunningFixture(async () => {
   const bot = await newCopyBot("Copy owed bot");
   const first = await remember("p04-owed-first", "Linden guide.");
   const retry = await remember("p04-owed-retry", "Alder guide.");
@@ -1606,8 +1614,13 @@ it("W-P04B-OWED: removal failure after DELETE is reported and the next erase ret
       "delete stands and Forget reports the copy still owed").toEqual({ deleted: 200, warning: true, listed: false, forgot: 200, pending: true, copy: before });
   } finally { rmSync(fault, { force: true }); }
   const after = await forgetRecord(retry);
-  expect({ status: after.status, pending: after.body?.pending ?? [], copy: copyBytes() }, "later erase clears the recovery copy debt").toEqual({ status: 200, pending: [], copy: [] });
-}, 90_000);
+  expect({ status: after.status, copy: copyBytes() }, "later erase clears the recovery copy").toEqual({ status: 200, copy: [] });
+  // The erase commits before the background revocation walk finishes.
+  expect([[], ["derived"]], "only asynchronous derived cleanup may remain at the erase reply").toContainEqual(after.body?.pending ?? []);
+  await expect.poll(async () => (await setup("GET", "/api/memory/status")).forget, { timeout: 15_000 })
+    .toMatchObject({ finished: true, pending: [] });
+  expect(copyBytes()).toEqual([]);
+}), 90_000);
 
 it("W-P04B-KEPT-LINK: matching only a retained place link then rolling back keeps the copy", async () => {
   const id = await remember("p04-retained-link", "The fir lane.");
@@ -1740,19 +1753,35 @@ describe("P04b Settings core Forget", () => {
     expect(copyBytes(), "the committed note erasure already removed the copy").toEqual([]);
   }, 90_000);
 
-  it("W-P04B-W5: chat redaction takes the copy before a later note-epoch failure", async () => {
+  it("W-P04B-W5: chat redaction takes the copy before a later note-epoch failure", async ({ onTestFinished }) => {
+    // Phrase Forget checks all chats, so it needs a profile without the other cases' pending work.
+    const previous = { fixture, headers };
+    const isolated = await launchVerificationServer(process.env, undefined, { instrumentationSource: 'process.env.MURAGE_MEMCORE = "1";' });
+    fixture = isolated;
+    onTestFinished(async () => {
+      ({ fixture, headers } = previous);
+      await isolated.close();
+    });
+    headers = { "x-murage-surface": "desktop", "x-murage-surface-secret": (await (await fetch(`${fixture.info.url}/api/desktop-secret`)).json() as { secret: string }).secret };
     const bot = await newCopyBot("Chat phrase");
-    await setup("POST", `/api/bots/${bot.id}/messages`, { text: "Hazel crossing", threadId: bot.threadId });
-    await expect.poll(async () => (await botsLive()).find(row => row.id === bot.id)?.busy, { timeout: 15_000 }).not.toBe(true);
-    const conversation = await setup("GET", `/api/threads/${bot.threadId}/messages?limit=20`);
-    const line = conversation.messages.find((row: { text: string }) => row.text === "Hazel crossing");
-    expect(line?.id, "setup: the owner’s line is stored").toBeDefined();
+    const text = "Hazel crossing";
+    await setup("POST", `/api/bots/${bot.id}/messages`, { text, threadId: bot.threadId });
+    const storedLine = async () => {
+      const conversation = await setup("GET", `/api/threads/${bot.threadId}/messages?limit=20`);
+      return conversation.messages.find((row: { role: string; text: string }) => row.role === "user" && row.text === text);
+    };
+    await expect.poll(async () => (await storedLine())?.id, { timeout: 15_000, message: "setup: the owner's line is stored" }).toBeDefined();
+    // Phrase Forget requires every turn to be closed before it can change stored words.
+    await restart();
+    const line = await storedLine();
+    expect(line?.id, "setup: the owner’s line survived restart").toBeDefined();
+    await setup("POST", "/api/memory/action", { action: "notes-list" });
     p04Sql("memcore.db", "CREATE TRIGGER p04_epoch BEFORE INSERT ON note_epoch BEGIN SELECT RAISE(ABORT,'fixture: note epoch publication'); END");
     ensureEraseCopy();
-    const action = { action: "notes-forget", phrase: "Hazel crossing", idempotencyKey: `${Date.now()}-p04-w5` };
+    const action = { action: "notes-forget", phrase: text, idempotencyKey: `${Date.now()}-p04-w5` };
     try {
       const forgotten = await ownerMemory(action);
-      expect(forgotten).toMatchObject({ status: 400, body: { error: expect.stringContaining("note epoch publication") } });
+      expect(forgotten, JSON.stringify(forgotten)).toMatchObject({ status: 400, body: { error: expect.stringContaining("note epoch publication") } });
       const ref = `forget_ref:${bot.threadId}\u0001message\u0001${line.id}`;
       expect(p04Count("messages.db", "SELECT count(*) AS n FROM transcript_index_state WHERE name=?", ref)).toBe(1);
       expect(copyBytes(), "a committed chat redaction takes the copy even when the epoch write fails").toEqual([]);

@@ -56,6 +56,7 @@ async function boot(code: string | null, incomplete = false, empty = false, leas
       const req = typeof input === 'string' || input instanceof URL ? null : input;
       const url = new URL(req ? req.url : String(input));
       if (url.hostname === 'api.fluxrouter.ai' || url.hostname === 'fluxrouter.ai') {
+        if (url.pathname === '/v1/memory/status') return Response.json({ status: 'on', account: 'a'.repeat(16) });
         if (url.pathname === '/v1/chat/completions') {
           const sse = (${JSON.stringify(empty)} ? '' : 'data: ' + JSON.stringify({ id: 'c1', object: 'chat.completion.chunk', choices: [{ index: 0, delta: { role: 'assistant', content: ${JSON.stringify(incomplete ? SECRET_REPLY : REPLY)} } }] }) + '\\n\\n') +
             'data: ' + JSON.stringify({ id: 'c1', object: 'chat.completion.chunk', choices: [{ index: 0, delta: {}, finish_reason: 'stop' }], usage: { prompt_tokens: 5, completion_tokens: 5, total_tokens: 10 } }) + '\\n\\n' + 'data: [DONE]\\n\\n';
@@ -75,9 +76,9 @@ async function boot(code: string | null, incomplete = false, empty = false, leas
   ` });
 }
 
-// The assistant part of each recorded capture body (flux-memory-capture.ts: "User: ...\n\nAssistant: <reply>").
-const assistantParts = (wireFile: string) => existsSync(wireFile) ? readFileSync(wireFile, "utf8").split("\n").filter(Boolean)
-  .map(line => String((JSON.parse(JSON.parse(line).body || "{}") as { text?: string }).text ?? "").split("\n\nAssistant: ")[1]) : [];
+// The text of each recorded capture body (flux-memory-capture.ts: the owner's own words, never the reply).
+const captured = (wireFile: string) => existsSync(wireFile) ? readFileSync(wireFile, "utf8").split("\n").filter(Boolean)
+  .map(line => String((JSON.parse(JSON.parse(line).body || "{}") as { text?: string }).text ?? "")) : [];
 
 it.each(CASES)("W20: a capture 409 %s reaches the owner as a plain line naming the Flux code, and capture is not retried", async (code, words) => {
   const fixture = await boot(code);
@@ -100,8 +101,8 @@ it.each(CASES)("W20: a capture 409 %s reaches the owner as a plain line naming t
     const captures = () => existsSync(wireFile) ? readFileSync(wireFile, "utf8").split("\n").filter(Boolean).length : 0;
     expect((await api("POST", `/api/bots/${bot.id}/messages`, { text: "my sister is called Ana", threadId: bot.threadId })).status).toBeLessThan(300);
     await expect.poll(captures, { timeout: 60_000 }).toBeGreaterThan(0);
-    // q1026-ownerverb S13: the capture carries this ordinary openai-compat turn's reply (a dropped or held reply cannot pass)
-    expect(assistantParts(wireFile)[0], "assistant part of the capture body").toBe(REPLY);
+    // the whole capture body text: the owner's words and nothing of the reply
+    expect(captured(wireFile)[0], "text of the capture body").toBe("User: my sister is called Ana");
     // key_bound_to_other_principal switches off the bot's space (Settings: spaceBoundText); every other code switches the key off (keyOff.text)
     const bound = code === "key_bound_to_other_principal", forgotten = code === "memory_thread_forgotten";
     const field = bound ? "spaceBoundText" : forgotten ? "threadForgottenText" : null;
@@ -120,12 +121,18 @@ it.each(CASES)("W20: a capture 409 %s reaches the owner as a plain line naming t
     expect((await api("POST", `/api/bots/${bot.id}/messages`, { text: "and my brother is Ben", threadId: bot.threadId })).status).toBeLessThan(300);
     await new Promise(resolve => setTimeout(resolve, 4000));
     expect(captures(), "a capture 409 is never retried").toBe(sent);
+    if (!field) {
+      const checked = (await api("GET", "/api/memory/flux-memory?check=1")).body;
+      const resumed = code === "memory_account_not_enabled" || code === "memory_consent_disabled";
+      expect({ account: checked.account, blocked: Boolean(checked.keyOff), captures: captures() })
+        .toEqual({ account: "on", blocked: !resumed, captures: sent });
+    }
   } finally { await fixture.close(); }
 }, 240_000);
 
 // q1026-ownerverb S13 (MAIN-RULING :35815 (4)(c)): the openai-compat driver ends an ordinary successful turn with stopReason null
 // (drivers/openai-chat.ts:1707, contracts.ts:154). A turn with nothing to mask stores its strict row as the reply, byte for byte, and
-// Flux Memory receives that reply; the held-back line in the stored row or a missing capture fails here.
+// Flux Memory receives the owner's words of it; the held-back line in the stored row or a missing capture fails here.
 async function ownerTurn(incomplete: boolean, leaseFree = false) {
   const fixture = await boot(null, incomplete, false, leaseFree);
   try {
@@ -158,18 +165,18 @@ async function ownerTurn(incomplete: boolean, leaseFree = false) {
     if (!incomplete && !leaseFree) {
       // the stored (strict) row is released at the turn's end, not left as the held-back line
       await expect.poll(stored, { timeout: 15_000 }).toEqual([{ text: REPLY, ownerMasked: undefined }]);
-      await expect.poll(() => assistantParts(wireFile), { timeout: 30_000 }).toEqual([REPLY]);
+      await expect.poll(() => captured(wireFile), { timeout: 30_000 }).toEqual(["User: my sister is called Ana"]);
     } else {
       // a list that is not whole, or an end no lease proves (R6), never releases: the stored row stays the held-back line and no capture
       // leaves the computer (W-NULLSTOP-ROW is the pair's proven end: the same reply released and captured)
       await new Promise(resolve => setTimeout(resolve, 5000));
-      expect(assistantParts(wireFile), "no capture of an unproven turn").toEqual([]);
+      expect(captured(wireFile), "no capture of an unproven turn").toEqual([]);
       expect(stored()).toEqual([{ text: HELD, ownerMasked: true }]);
     }
   } finally { await fixture.close(); }
 }
 
-it("W-NULLSTOP-ROW an ordinary openai-compat owner turn stores its reply byte for byte and sends it to Flux Memory", () => ownerTurn(false), 240_000);
+it("W-NULLSTOP-ROW an ordinary openai-compat owner turn stores its reply byte for byte and sends the owner's words to Flux Memory", () => ownerTurn(false), 240_000);
 // q1026-ownerverb F1 R4/R6 + S13 (Astra 650c45233c NOTE): the lease-free pair's capture side; the reply ends only by a turn.completed under a
 // foreign turn id, which no dispatch lease proves (index.ts:14111, :15561), so its words reach neither the stored row nor Flux Memory
 it("W-LEASEFREE-FLUX an owner turn whose only end no lease proves keeps its stored row held and sends no capture", () => ownerTurn(false, true), 240_000);

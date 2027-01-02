@@ -507,17 +507,21 @@ import {createRequire,syncBuiltinESMExports,stripTypeScriptTypes} from 'node:mod
 import {execFileSync} from 'node:child_process';
 import {pathToFileURL} from 'node:url';
 import {resolve} from 'node:path';
-it.each((['waitJob','waitHandoff','claimClosedCheck'] as const).flatMap(method=>(['open','fsync'] as const).map(failure=>({method,failure}))))('T-side-sync: actual directory $failure EIO after $method rename retains the installed record',({method,failure})=>{
+it.each((['waitJob','waitHandoff','claimClosedCheck'] as const).flatMap(method=>(['open','fsync'] as const).map(failure=>({method,failure}))))('T-side-sync: POSIX directory $failure EIO after $method rename retains the installed record',({method,failure})=>{
  const f=waitFixture();const fs=createRequire(import.meta.url)('node:fs') as typeof import('node:fs');
  if(method==='waitHandoff')f.c.prepareHandoff(f.c.status().job!.id,f.intent());
  if(method==='claimClosedCheck'){f.c.waitJob(f.c.status().job!.id,spaceWait);f.advance(900000);}
  const id=f.c.status().job!.id,nextAt=f.c.status().waiting?.nextAt;
+ // Windows cannot open a directory for fsync. Exercise the POSIX barrier with a real file descriptor there.
+ const windows=process.platform==='win32';
+ const fresh=windows?()=>new BackupCoordinator({...f.options,sideSync:file=>syncParentDirectory(file,'linux')}):f.fresh;
+ const writer=windows?fresh():f.c;
  const originalOpen=fs.openSync,originalSync=fs.fsyncSync,originalClose=fs.closeSync;let directoryFd=-1,directoryOpens=0;
  const failing=()=>method!=='claimClosedCheck'||directoryOpens>1;
- fs.openSync=((file,...args)=>{if(String(file)===f.stateDirectory){directoryOpens++;if(failure==='open'&&failing())throw Object.assign(Error('directory open'),{code:'EIO'});directoryFd=originalOpen(file,...args);return directoryFd;}return originalOpen(file,...args);}) as typeof fs.openSync;
+ fs.openSync=((file,...args)=>{if(String(file)===f.stateDirectory){directoryOpens++;if(failure==='open'&&failing())throw Object.assign(Error('directory open'),{code:'EIO'});directoryFd=windows?originalOpen(f.side,"r+"):originalOpen(file,...args);return directoryFd;}return originalOpen(file,...args);}) as typeof fs.openSync;
  fs.closeSync=(fd:number)=>{if(fd===directoryFd)directoryFd=-1;originalClose(fd);};
  fs.fsyncSync=(fd:number)=>{if(fd===directoryFd&&failure==='fsync'&&failing())throw Object.assign(Error('directory fsync'),{code:'EIO'});return originalSync(fd);};syncBuiltinESMExports();
- try{const result=method==='claimClosedCheck'?f.c.claimClosedCheck(id,nextAt!):method==='waitHandoff'?f.c.waitHandoff(id,spaceWait,f.room):f.c.waitJob(id,spaceWait);expect(result.outcome).toBe('replaced-sync-pending');expect(f.c.status().phase).toBe('waiting');expect(f.fresh().reconcileStartup().blocked).toBe(true);}
+ try{const result=method==='claimClosedCheck'?writer.claimClosedCheck(id,nextAt!):method==='waitHandoff'?writer.waitHandoff(id,spaceWait,f.room):writer.waitJob(id,spaceWait);expect(result.outcome).toBe('replaced-sync-pending');expect(f.c.status().phase).toBe('waiting');expect(fresh().reconcileStartup().blocked).toBe(true);}
  finally{fs.openSync=originalOpen;fs.fsyncSync=originalSync;fs.closeSync=originalClose;syncBuiltinESMExports();}
  expect(f.fresh().reconcileStartup().phase).toBe('waiting');
 });

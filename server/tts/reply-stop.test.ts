@@ -37,15 +37,16 @@ it("S-remote real owner Stop wiring revokes completed playback subscriptions bef
     const cancel = vi.fn();
     const cancelBusyResend = vi.fn();
     const stop = extract("stopDirectThreadForOwner", {
-      noteStopPressed: vi.fn(), cancelBusyResend, replyState: state, callSpeech, interruptDirectThread: interrupt, dropAskerWakes: () => {}, recordStopForThread: () => {}, database: () => db,
-      markSendsStopped: () => {}, botCalls: { cancel }, stopHeldVenuePosts: () => [], settleVenuePostCard: () => {},
+      handOvers: { stop: (_threads: unknown, steps: () => Promise<void>) => steps() },
+      noteStopPressed: vi.fn(), holdFollowUps: vi.fn(), followUpStopFailed: vi.fn(), cancelBusyResend, replyState: state, callSpeech, interruptDirectThread: interrupt, dropAskerWakes: () => {}, recordStopForThread: () => {}, database: () => db,
+      stopThenRelease: (_thread: string, _viewer: undefined, steps: () => Promise<boolean>) => steps(), markSendsStopped: () => {}, botCalls: { cancel }, stopHeldVenuePosts: () => [], settleVenuePostCard: () => {},
       routines: { activeBotRunForThread: () => undefined },
     });
     broken = true;
     await expect(stop({ id: "bot" }, "thread")).rejects.toMatchObject({ status: 503, code: "durable_stop_failed" });
     expect(cancelBusyResend).toHaveBeenCalledWith("thread", "stop");
     expect(send).toHaveBeenCalledWith({ kind: "speech.sessionClosed", sessionId: session.sessionId, bootId: state.bootId, reason: "durable_stop_failed" });
-    expect(interrupt).toHaveBeenCalledWith("bot", "thread");
+    expect(interrupt).toHaveBeenCalledExactlyOnceWith("bot", "thread", undefined, undefined, "stop");
     expect(cancel).toHaveBeenCalledWith({ bot: "bot" }, "stop");
     expect(player.stop).toHaveBeenCalled();
     expect(() => callSpeech.claim("call", "owner", "thread", ready.replyId)).toThrow();
@@ -59,7 +60,7 @@ it("S-late real generation-specific interrupt checks replacement before durable 
     let generation = "current";
     const release = vi.fn(async () => { expect(state.generation("thread", "provider")?.state).toBe("invalid"); generation = "new"; });
     const stop = extract("interruptDirectThread", {
-      noteStopPressed: vi.fn(), replyState: state, callSpeech: { invalidate: vi.fn() }, directRuns: { get: () => ({ generation }) }, internalTurnOwners: new Map(),
+      noteStopPressed: vi.fn(), confirmFollowUpStop: vi.fn(), followUpStopFailed: vi.fn(), replyState: state, callSpeech: { invalidate: vi.fn() }, directRuns: { get: () => ({ generation }) }, internalTurnOwners: new Map(),
       botForDirectThread: () => ({ modelSelection: { instanceId: "fixture" } }), cancelDirectTurnDispatch: () => ({ phase: "dispatching" }),
       ownerLimitContinuations: { cancel: vi.fn() }, limitApplications: { cancel: vi.fn() },
       sealDirectAttempts: vi.fn(), randomUUID: () => "fixture-stop", ownWriteHolds: { stop: vi.fn() }, bus: { captureTurnCancellation: () => vi.fn() },

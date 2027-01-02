@@ -9,7 +9,7 @@
 // before its server and the process is not handed on.
 import { fileURLToPath as fixtureFilePath } from "node:url";
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdtempSync, readFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -20,11 +20,11 @@ import type { ProviderInstance, RuntimeEvent, SendTurnInput } from "../../contra
 import { removeTempDir } from "../../testing/cleanup.ts";
 import { recordAdmittedEvents as recordEvents, type EventRecorder } from "../../testing/admitted-events.ts";
 import { fixtureBotFolder } from "../../testing/bot-folder-fixture.ts";
-import { SPAWNED_PROXIES } from "../../proxy-paths.ts";
 import { setWarmAcpReuseSource } from "../warm-acp-reuse-flag.ts";
 import { setWarmS2rSource } from "../warm-s2r-flag.ts";
 import { HELD_RELAY_PID, holdBotRelay } from "../../testing/held-relay-fixture.ts";
 import { CliMountRelay } from "../cli-mount-relay.ts";
+import * as processTree from "../process-tree.ts";
 import { createAcpDriver, resetAcpMcpReadinessForTests, type AcpSupport } from "./core.ts";
 
 // r22 H1 row: an earlier relay of the bot whose stop never confirms (held-relay-fixture). The stand-in pid is "alive" and never stopped.
@@ -78,7 +78,7 @@ describe.skipIf(process.platform === "win32")("P15 mounted Fuigo reuse (real ACP
   const toolRows = () => lines(join(scratch, "tools.log")).map((line) => JSON.parse(line) as { prompt: number; kind: string; held: boolean; ok: boolean; text: string });
   const connector = () => ({ command: process.execPath, args: [IDLE_MCP, "fixture-memory-tools", join(scratch, "upstream.log")], env: {} });
   const scandroid = (): Mounts => ({ agents: server({ MURAGE_COMMS_TOKEN: "fixture-turn-token" }), memory: server({ MURAGE_MEMORY_TOKEN: "fixture-turn-token" }),
-    browser: server({ MURAGE_BROWSER_TOKEN: "fixture-turn-token" }), custom: { tvlike: connector(), urllike: { command: process.execPath, args: [SPAWNED_PROXIES.remoteMcp], env: {} } } });
+    browser: server({ MURAGE_BROWSER_TOKEN: "fixture-turn-token" }), custom: { tvlike: connector(), urllike: server() } }); // a live second connector: one that cannot start is never kept
   const bruce = (): Mounts => ({ ...scandroid(), composio: server({ MURAGE_COMPOSIO_TOKEN: "fixture-turn-token" }) });
   /** MAIN-RULING n4:20700 (4): the browser term is not lifted (its three booted-path proofs are not built), so R1 runs on
    *  Scandroid's set with the built-in browser switched off; the full set is the browser guard row below. */
@@ -86,13 +86,13 @@ describe.skipIf(process.platform === "win32")("P15 mounted Fuigo reuse (real ACP
   beforeEach(() => {
     ensureDirs(); chmodSync(FAKE_CLI, 0o755); scratch = mkdtempSync(join(tmpdir(), "murage-acpwarm-"));
     Object.assign(process.env, { FAKE_ACP_SPAWN_LOG: join(scratch, "spawns.log"), FAKE_ACP_TOOL_LOG: join(scratch, "tools.log"), FAKE_ACP_MCP_READY: "1",
-      MURAGE_ACP_POOL: "1", FAKE_ACP_MCP_CONNECT: "1", FAKE_ACP_PROMPT_SCOPE: "1", FAKE_ACP_PSCOPE_MCP_CALL: "tvlike:memory_search",
+      MURAGE_ACP_POOL: "1", FAKE_ACP_MCP_CONNECT: "1", FAKE_ACP_MCP_READY_AFTER_LIST: "1", FAKE_ACP_PROMPT_SCOPE: "1", FAKE_ACP_PSCOPE_MCP_CALL: "tvlike:memory_search",
       FAKE_ACP_MCP_READY_METHOD: "_fuigo/mcp_initialized" });
     setWarmAcpReuseSource(() => ({ warmAcpReuse: true }));
     setWarmS2rSource(() => ({ warmS2r: true }));
   });
   afterEach(async () => {
-    for (const name of ["FAKE_ACP_SPAWN_LOG", "FAKE_ACP_TOOL_LOG", "FAKE_ACP_MCP_READY", "MURAGE_ACP_POOL", "FAKE_ACP_MCP_CONNECT", "FAKE_ACP_PROMPT_SCOPE",
+    for (const name of ["FAKE_ACP_SPAWN_LOG", "FAKE_ACP_TOOL_LOG", "FAKE_ACP_MCP_READY", "FAKE_ACP_MCP_READY_AFTER_LIST", "MURAGE_ACP_POOL", "FAKE_ACP_MCP_CONNECT", "FAKE_ACP_PROMPT_SCOPE",
       "FAKE_ACP_PSCOPE_MCP_CALL", "FAKE_ACP_PSCOPE_ORIGINS", "FAKE_ACP_PSCOPE_STALE_CALL", "FAKE_ACP_PSCOPE_BATCH_CALL", "FAKE_ACP_MCP_READY_METHOD",
       "FAKE_ACP_PROMPT_SERVERS_LOG", "FAKE_ACP_IDLE_CALL"]) delete process.env[name];
     setWarmAcpReuseSource(() => undefined); setWarmS2rSource(() => undefined);
@@ -194,15 +194,17 @@ describe.skipIf(process.platform === "win32")("P15 mounted Fuigo reuse (real ACP
   // unchanged-servers shortcut (core.ts `!boundMounted`; the memory alias is per chat since H104 (1)), so session/load hands the shims and the turn waits for the
   // engine's fresh `_fuigo/mcp_initialized` (Fuigo emits it when the swapped generation finished). A mount switched off between
   // turns changes the spawn contract (mountedOwner mounts), so that turn starts cold. RED when the re-apply is skipped.
-  it("guard U1: on the reused process every prompt runs on this turn's own relay shims and a mount dropped between turns is gone", async () => {
+  it("guard U1: on the reused process every prompt runs on this turn's own servers and a mount dropped between turns is gone", async () => {
     process.env.FAKE_ACP_PROMPT_SERVERS_LOG = join(scratch, "prompt-servers.log");
     const withoutUrl = (): Mounts => { const mounts = scandroidNoBrowser(); const { urllike: _url, ...custom } = mounts.custom!; return { ...mounts, custom }; };
     const oks = await run(3, (i) => (i === 2 ? withoutUrl() : scandroidNoBrowser()));
     expect(oks).toEqual([true, true, true]);
     const prompts = lines(join(scratch, "prompt-servers.log")).map((line) => JSON.parse(line) as { names: string[]; tickets: string[] });
     expect(prompts).toHaveLength(3);
-    // no connection the engine holds at the reused turn's prompt carries the earlier turn's relay ticket
-    expect(prompts[1]!.tickets.filter((ticket) => prompts[0]!.tickets.includes(ticket))).toEqual([]);
+    // 1.0.29: the connections stay with the engine; the turn's own servers are behind them (turn 1's are stopped before its park), so the
+    // reused turn's call is answered by its own
+    expect(prompts[1]!.tickets).toEqual(prompts[0]!.tickets);
+    expect(toolRows().map((row) => [row.prompt, row.kind, row.ok])).toEqual([[1, "current", true], [2, "current", true], [1, "current", true]]);
     // the mount switched off between turns is not held when that turn's prompt arrives (the memory alias may change on a reset turn)
     const stable = (names: string[]) => names.map((name) => name.replace(/^murage-memory-[a-f0-9]+$/, "murage-memory"));
     expect(stable(prompts[0]!.names).filter((name) => name.includes("urllike"))).toHaveLength(1);
@@ -247,24 +249,26 @@ describe.skipIf(process.platform === "win32")("P15 mounted Fuigo reuse (real ACP
       // abaa38c381 builds no idle browser engine and is RED at the reuse count below (:218); the tip with the relay fences removed is
       // RED here (idle calls reach the browser); either fence alone stays green (REDUNDANT-PAIR); the hazard is attempted at :221-222.
       expect(lines(browserLog())).toEqual([]);
-      // P15-BR-B-REUSE: one engine, idle between turns
-      expect(spawns()).toHaveLength(1);
-      // the line above is not vacuous: the idle engine wrote its browser call over a connection it held, after turns 1 and 2, and
-      // each was answered as failed: the park cut its connection
-      expect(toolRows().filter((row) => row.kind === "idle-sent" && row.prompt < 3).map((row) => [row.prompt, row.held])).toEqual([[1, true], [2, true]]);
-      expect(toolRows().filter((row) => row.kind === "idle" && row.prompt < 3).map((row) => [row.prompt, row.ok, row.text])).toEqual([[1, false, "shim gone"], [2, false, "shim gone"]]);
+      // P15-BR-B-CLOSED (1.0.29): the engine keeps its connection between messages, so its idle call is seen: the engine is closed for it
+      // and the next message starts its own
+      expect(spawns()).toHaveLength(3);
+      // not vacuous: each idle engine wrote its browser call over a connection it held, and none was answered with a result
+      expect(toolRows().filter((row) => row.kind === "idle-sent").slice(0, 2).map((row) => [row.prompt, row.held])).toEqual([[1, true], [1, true]]);
+      expect(toolRows().filter((row) => row.kind === "idle" && row.ok)).toEqual([]);
     });
 
-    it("BR-C: the next turn's browser rides its own relay, and with the browser switched off between turns that turn has no browser tool", async () => {
+    it("BR-C: the next turn's browser is its own server behind the kept connection, and with the browser switched off between turns that turn has no browser tool", async () => {
       process.env.FAKE_ACP_PROMPT_SERVERS_LOG = join(scratch, "prompt-servers.log");
       const release = hook(async () => true);
       const { browser: _browser, ...noBrowser } = withBrowser();
       const oks = await run(3, (i) => (i === 2 ? noBrowser : withBrowser()), "owner", undefined, "bot-acpwarm", (i) => `m${i}`, release.extra);
       expect(oks).toEqual([true, true, true]);
       const prompts = lines(join(scratch, "prompt-servers.log")).map((line) => JSON.parse(line) as { names: string[]; tickets: string[] });
-      // P15-BR-C-REUSE: turn 2 runs on turn 1's engine, every connection on turn 2's own relay ticket
+      // P15-BR-C-REUSE: turn 2 runs on turn 1's engine
       expect(spawns()).toHaveLength(2);
-      expect(prompts[1]!.tickets.filter((ticket) => prompts[0]!.tickets.includes(ticket))).toEqual([]);
+      // 1.0.29: the engine keeps its connections between messages, and behind them each turn has its own servers
+      expect(prompts[1]!.tickets).toEqual(prompts[0]!.tickets);
+      expect(toolRows().map((row) => [row.prompt, row.kind, row.ok])).toEqual([[1, "current", true], [2, "current", true], [1, "current", true]]);
       // P15-BR-C-OFF: the browser switched off -> turn 3's engine holds no browser
       expect(prompts[0]!.names.filter((name) => name.includes("browser"))).toHaveLength(1);
       expect(prompts[2]!.names.filter((name) => name.includes("browser"))).toEqual([]);
@@ -390,14 +394,23 @@ describe.skipIf(process.platform === "win32")("P15 mounted Fuigo reuse (real ACP
   // at the spawn count below (the turn ends without an engine; r26 runs/mut-LEFTOVER-RETRY-DROP.log).
   it("LEFTOVER-RELAY: a child the parked engine started after its park check rejects it before the prompt; the replacement's own call reaches the connector", async () => {
     const childPid = join(scratch, "later.pid");
-    const env = { FAKE_ACP_CHILD_PID_FILE: childPid, FAKE_ACP_CHILD_DELAY_MS: "800" };
+    const releaseChild = join(scratch, "start-later-child");
+    const env = { FAKE_ACP_CHILD_PID_FILE: childPid, FAKE_ACP_CHILD_START_GATE: releaseChild };
     Object.assign(process.env, env);
     const info: string[] = [];
     const spy = vi.spyOn(console, "info").mockImplementation((...args: unknown[]) => { info.push(args.map(String).join(" ")); });
-    // turn 2 starts once the late child runs, well before the 5 s parked sweep
-    const oks = await run(2, scandroidNoBrowser, "owner", async (i) => { if (i === 1) await until(() => lines(childPid).length > 0, "the late child to start"); },
+    const parkProbe = vi.spyOn(processTree, "untrackedIdentified");
+    const oks = await run(2, scandroidNoBrowser, "owner", async (i) => {
+      if (i !== 1) return;
+      await until(() => parkProbe.mock.settledResults.some(result =>
+        result.type === "fulfilled" && result.value?.fresh.size === 0), "the parked engine's tree check");
+      // Let the driver publish the probe result before the child's gate opens.
+      await new Promise<void>(resolve => setImmediate(resolve));
+      writeFileSync(releaseChild, "");
+      await until(() => lines(childPid).length > 0, "the late child to start");
+    },
       "bot-acpwarm-leftover", (i) => (i ? `m${i}` : "m0 __fixture_child_later__"))
-      .finally(() => { spy.mockRestore(); for (const name of Object.keys(env)) delete process.env[name]; });
+      .finally(() => { parkProbe.mockRestore(); spy.mockRestore(); for (const name of Object.keys(env)) delete process.env[name]; });
     // the site was reached: the reused engine was closed for the leftover in turn 2's setup, not by the park check
     expect(info.some((line) => line.includes("reason=pre-prompt-leftover")), "closed for the pre-prompt leftover").toBe(true);
     expect(info.some((line) => line.includes("reason=post-turn-descendant")), "not caught by the park check").toBe(false);

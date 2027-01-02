@@ -77,7 +77,7 @@ describe("ACP sub agents (fake CLI)", () => {
     const subs = recorder.events.filter((e) => e.type === "turn.subtask") as any[];
     expect(subs.filter((e) => e.subtask.status === "started").map((e) => e.subtask.id)).toEqual(["sub-1", "sub-2", "sub-3"]);
     expect(subs.filter((e) => e.subtask.status === "done").map((e) => e.subtask.id)).toEqual(["sub-1", "sub-2", "sub-3"]);
-    expect(subs.find((e) => e.subtask.status === "running").subtask).toMatchObject({ id: "sub-1", toolCount: 1 });
+    expect(subs.find((e) => e.subtask.status === "running").subtask).toMatchObject({ id: "sub-1", toolCount: 1, activity: "read" });
     expect(subs.every((e) => e.turnId === turnId)).toBe(true);
     const lastSub = recorder.events.map((e) => e.type).lastIndexOf("turn.subtask");
     expect(lastSub).toBeLessThan(recorder.events.findIndex((e) => e.type === "turn.completed"));

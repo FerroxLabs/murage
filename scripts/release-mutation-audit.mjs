@@ -54,6 +54,7 @@ export function auditReleaseMutations(root, overrides = new Map(), files = track
     if (!releaseGetOnly && file !== 'scripts/release-guard.mjs' && /https:\/\/(?:api|uploads)\.github\.com\//.test(source) &&
         /\b(?:curl|wget|Invoke-RestMethod|Invoke-WebRequest)\b/.test(source) &&
         /(?:-X\s*|--(?:request|method)[=\s]+|-Method\s+)["']?(?:POST|PATCH|PUT|DELETE)\b|--(?:data(?:-\w+)?|json|post-data|post-file)\b/.test(source)) add(file, 'GitHub API URL with mutating shell command', line, owner, guarded);
+    if (!releaseGetOnly && !/release|publish/i.test(source)) return;
     const urls = new Map([...source.matchAll(/^\s*(?:export\s+)?(\w+)=["']?(https:\/\/[^\s"']+)/gm)].map(m => [m[1], m[2]]));
     for (let command of source.split(/[\n;]/)) {
       if (/^\s*#/.test(command)) continue;
@@ -104,6 +105,7 @@ export function auditReleaseMutations(root, overrides = new Map(), files = track
       // split a release URL marker before the parser joins it.
       if (!/release|\bgh\b|\bpublish\b|\\(?:[ux]|[\r\n\u2028\u2029])/i.test(source)) return;
       const tree = parseTree();
+      const releaseApi = /releases\b|\\/.test(source);
       const variables = new Map();
       function collect(node) {
         if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer) variables.set(node.name.text, node.initializer);
@@ -118,8 +120,7 @@ export function auditReleaseMutations(root, overrides = new Map(), files = track
         if (ts.isArrayLiteralExpression(node)) return node.elements.map(n => value(n, depth + 1)).join(' ');
         return node.getText(tree);
       }
-      function visit(node) {
-        if (!ts.isPropertyAssignment(node) && !ts.isCallExpression(node)) { ts.forEachChild(node, visit); return; }
+      function location(node) {
         let owner = node.parent;
         while (owner && !ts.isFunctionLike(owner)) owner = owner.parent;
         const guarded = ts.isFunctionDeclaration(owner ?? tree) &&
@@ -127,26 +128,30 @@ export function auditReleaseMutations(root, overrides = new Map(), files = track
           /const \{ assertSignalReleaseReady \} = await import\(["']\.\/signal-release-prerequisites\.mjs["']\)/.test(source);
         const label = owner?.name?.getText(tree);
         const line = tree.getLineAndCharacterOfPosition(node.getStart(tree)).line + 1;
+        return [line, label, guarded];
+      }
+      function visit(node) {
         if (ts.isPropertyAssignment(node) && node.name.getText(tree).replace(/["']/g, '') === 'publish' &&
-            (/\bprovider\s*[:=]/.test(value(node.initializer)) || /^(github|gitlab|s3|spaces|generic|keygen|snapStore|bitbucket)$/.test(value(node.initializer)))) add(file, 'builder publisher', line, label, guarded);
+            (/\bprovider\s*[:=]/.test(value(node.initializer)) || /^(github|gitlab|s3|spaces|generic|keygen|snapStore|bitbucket)$/.test(value(node.initializer)))) add(file, 'builder publisher', ...location(node));
         if (ts.isCallExpression(node)) {
           const name = node.expression.getText(tree), args = node.arguments;
-          if (/(?:\.|\[\s*["'])(?:createRelease|updateRelease|uploadReleaseAsset|deleteRelease|deleteReleaseAsset)(?:["']\s*\])?$/.test(name)) add(file, 'octokit mutation', line, label, guarded);
+          if (/(?:\.|\[\s*["'])(?:createRelease|updateRelease|uploadReleaseAsset|deleteRelease|deleteReleaseAsset)(?:["']\s*\])?$/.test(name)) add(file, 'octokit mutation', ...location(node));
           // Command wrappers (including this repository's checked/run helpers).
-          if (/^(?:gh|curl|wget|electron-builder)$/.test(value(args[0]))) shell(file, `${value(args[0])} ${value(args[1])}`, line, label, guarded);
-          else if (/(?:^|\.)(?:exec(?:File)?(?:Sync)?|spawn(?:Sync)?|run|checked|execa(?:Sync)?|system|execute)$/.test(name) && args[0]) shell(file, value(args[0]), line, label, guarded);
-          const call = args.map(n => value(n)).join(' ');
-          const methodOption = args.some(arg => {
-            const options = ts.isIdentifier(arg) ? variables.get(arg.text) : arg;
-            return options && ts.isObjectLiteralExpression(options) && options.properties.some(property =>
-              ts.isPropertyAssignment(property) && property.name.getText(tree).replace(/["']/g, '') === 'method' &&
-              (releaseGetOnly ? value(property.initializer) !== 'GET' : /^(POST|PATCH|PUT|DELETE)$/i.test(value(property.initializer))));
-          });
-          if (releaseGetOnly && /\/releases\b/.test(call) && (
-            /^(?!GET(?:\s|$))[A-Z]+(?:\s|$)/.test(value(args[0])) ||
-            /\.(?:head|options)$/.test(name))) add(file, 'release API requires GET', line, label, guarded);
-          if (/\/releases\b/.test(call) && (methodOption || /\.(?:post|patch|put|delete)$/.test(name) ||
-              (/request$/.test(name) && /^(?:POST|PATCH|PUT|DELETE)\s+.*\/releases\b/.test(value(args[0]))))) add(file, 'REST mutation', line, label, guarded);
+          const first = value(args[0]);
+          if (/^(?:gh|curl|wget|electron-builder)$/.test(first)) shell(file, `${first} ${value(args[1])}`, ...location(node));
+          else if (/(?:^|\.)(?:exec(?:File)?(?:Sync)?|spawn(?:Sync)?|run|checked|execa(?:Sync)?|system|execute)$/.test(name) && args[0]) shell(file, first, ...location(node));
+          if (releaseApi && args.some(arg => /\/releases\b/.test(value(arg)))) {
+            const methodOption = args.some(arg => {
+              const options = ts.isIdentifier(arg) ? variables.get(arg.text) : arg;
+              return options && ts.isObjectLiteralExpression(options) && options.properties.some(property =>
+                ts.isPropertyAssignment(property) && property.name.getText(tree).replace(/["']/g, '') === 'method' &&
+                (releaseGetOnly ? value(property.initializer) !== 'GET' : /^(POST|PATCH|PUT|DELETE)$/i.test(value(property.initializer))));
+            });
+            if (releaseGetOnly && (/^(?!GET(?:\s|$))[A-Z]+(?:\s|$)/.test(first) ||
+                /\.(?:head|options)$/.test(name))) add(file, 'release API requires GET', ...location(node));
+            if (methodOption || /\.(?:post|patch|put|delete)$/.test(name) ||
+                (/request$/.test(name) && /^(?:POST|PATCH|PUT|DELETE)\s+.*\/releases\b/.test(first))) add(file, 'REST mutation', ...location(node));
+          }
         }
         ts.forEachChild(node, visit);
       }

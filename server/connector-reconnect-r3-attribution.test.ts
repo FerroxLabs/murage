@@ -92,6 +92,6 @@ it("No limits mixed account results preserve the connected account without a too
   expect(body.result.isError).not.toBe(true);
   const text=body.result.content.map((block:any)=>block.text??"").join("\n");
   expect(text).toContain("connected-account-result");
-  expect(text).toContain("is disconnected; turn it on in App Settings");
+  expect(text).toContain("is disconnected; turn it on in Settings → Connected apps.");
   expect(onReconnect).not.toHaveBeenCalled();expect(calls).toHaveLength(1);expect(marked()).toEqual(["A"]);
 });

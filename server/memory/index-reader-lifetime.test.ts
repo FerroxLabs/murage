@@ -29,6 +29,13 @@ const shmFds = (suffix: string) => readdirSync("/proc/self/fd").map(fd => { try 
 
 async function initWorker(indexPath: string, authorityPath: string, check: (sent: Array<Record<string, unknown>>) => void, reset?: { resetId: number; resets: number; kind: "open" }) {
   vi.resetModules();
+  const sqlite = await import("../sqlite-open.ts"), openSqlite = sqlite.openSqlite;
+  const databases = new Set<DatabaseSync>();
+  const openSpy = vi.spyOn(sqlite, "openSqlite").mockImplementation((...args) => {
+    const db = openSqlite(...args);
+    if (args[0] !== ":memory:") databases.add(db);
+    return db;
+  });
   const timers: ReturnType<typeof setTimeout>[] = [];
   const realSetTimeout = globalThis.setTimeout;
   const timeoutSpy = vi.spyOn(globalThis, "setTimeout").mockImplementation(((...args: Parameters<typeof setTimeout>) => {
@@ -50,7 +57,10 @@ async function initWorker(indexPath: string, authorityPath: string, check: (sent
     check(sent);
   } finally {
     try { await listeners.get("disconnect")?.(undefined); }
-    finally { timers.forEach(clearTimeout); timeoutSpy.mockRestore(); vi.unstubAllGlobals(); vi.resetModules(); }
+    finally {
+      timers.forEach(clearTimeout); timeoutSpy.mockRestore(); vi.unstubAllGlobals(); openSpy.mockRestore(); vi.resetModules();
+      for (const db of databases) if (db.isOpen) db.close();
+    }
   }
 }
 

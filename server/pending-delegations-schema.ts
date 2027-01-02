@@ -8,6 +8,7 @@ import { DATA_DIR } from "./config.ts";
 import { botDeleted, ownerDeletedThread } from "./owner-deletions.ts";
 import type { BlockingHeartbeat } from "./memory/blocking-heartbeat.ts";
 import { deletedChatRepliesKeptFrom } from "./memory/deleted-chat-reply.ts";
+import type { ForgetLine } from "./memory/forget-words-places.ts";
 import { syncDirectory as syncDirectoryBarrier } from "./atomic.ts";
 
 /** Handoffs a bot queued for a peer that have not finished yet (server/delegations.ts), one row each.
@@ -363,9 +364,9 @@ export function runOwnerHandoffMigration(db: DatabaseSync): boolean {
 /** FORGET FENCE W2 (ARB-FENCE6 ONE-BUILD; owner MC63 cl-fencebuild7): the word Forget's `delegations` place, run inside the Forget's messages.db
  * transaction (memory/forget-words-places.ts carry). A hand-off keeps the words its sender wrote in `pending_delegations.item` (JSON: `message`, `reason`
  * and `doneWhen`, the teammate's brief): a row of a source chat in reach whose item holds the words gets them scrubbed and the Forget hold `forgetHeld`
- * in the same item, so the dispatch (handoff-dispatch.ts launch) closes it with no words and no resend, after any wait it was parked in. Scoped by
+ * in the same item, so the dispatch (handoff-dispatch.ts launch) closes it with no words and no resend, after any wait it was parked in. Words that cannot be taken out hold it unchanged. Scoped by
  * `source_thread_id` only: a stored destination grants no ownership (W3). An item that is not JSON is left to the dispatch's own unreadable rule. */
-export function forgetInDelegations(db: DatabaseSync, line: (text: string) => string, threadIds: readonly string[] | null): { held: string[] } {
+export function forgetInDelegations(db: DatabaseSync, line: ForgetLine, threadIds: readonly string[] | null): { held: string[] } {
   if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='pending_delegations'").get()) return { held: [] };
   const rows = db.prepare(`SELECT id, item FROM pending_delegations WHERE item IS NOT NULL${threadIds ? " AND source_thread_id IN (SELECT value FROM json_each(?))" : ""}`)
     .all(...(threadIds ? [JSON.stringify(threadIds)] : [])) as Array<{ id: string; item: string }>;
@@ -377,7 +378,7 @@ export function forgetInDelegations(db: DatabaseSync, line: (text: string) => st
     for (const key of ["message", "reason", "doneWhen"] as const) {
       const value = item[key];
       if (typeof value !== "string") continue;
-      const next = line(value);
+      const next = line(value, () => { changed = true; });
       if (next !== value) { item[key] = next; changed = true; }
     }
     if (!changed) continue;

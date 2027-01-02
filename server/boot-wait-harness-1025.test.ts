@@ -38,7 +38,7 @@ function start(home: string, port: number, budgetMs: number | undefined, busyLog
   children.push(child);
   // stderr is kept apart for the raw check
   child.stdout!.on("data", c => { out += c; }); child.stderr!.on("data", c => { out += c; err += c; });
-  const exited = new Promise<number | null>(resolve => child.once("exit", code => resolve(code)));
+  const exited = new Promise<number | null>(resolve => child.once("close", code => resolve(code)));
   return { child, exited, out: () => out, err: () => err };
 }
 async function health(port: number, ms: number, exited: Promise<unknown>): Promise<boolean> {
@@ -121,13 +121,14 @@ async function run(name: string, plan: Plan, opts: { budgetMs?: number; prepare?
   // deadline, at most 1 s (r19, Astra pass 1: seed 4's 8779 ms = a swallowed floor + a floor the holder ended early + the terminal floor).
   const lines = existsSync(busyLog) ? readFileSync(busyLog, "utf8").split("\n") : [];
   const firstWaitAbs = Number(lines.find(l => l.startsWith("firstwait "))?.split(" ")[1]);
+  const childExitAt = Number(lines.find(l => l.startsWith("exit "))?.split(" ")[1]);
   const deadline = firstWaitAbs + (opts.budgetMs ?? BUDGET_MS);
   const busy = lines.filter(l => l.startsWith("busy ")).map(l => l.split(" ").slice(1).map(Number)).filter(([, end]) => end <= endAt).sort((a, b) => a[1] - b[1]);
   const terminal = !listened && code === 1 ? busy.at(-1) : undefined;
   const floors = busy.filter(c => c !== terminal && c[2] === 1_000 && c[1] - c[0] >= 900 && c[1] > deadline);
   const got = lines.filter(l => l.startsWith("wait ")).map(l => l.split(" ").slice(1).map(Number)).filter(([, end, wait]) => end <= endAt && wait === 1_000 && end > deadline);
   const swallowed = floors.length; const credit = [...floors, ...got].reduce((ms, c) => ms + Math.min(1_000, c[1] - Math.max(c[0], deadline)), 0);
-  // MAIN-RULING n4:15542: H1 bounds lock WAITING, not boot speed (G1 gates that). A run that ended on exit 1 is measured to its exit, unchanged; a
+  // MAIN-RULING n4:15542 and r2202: measure an exit 1 using the boot child's exit clock, before the parent sees the closed pipes; a
   // run that LISTENED is measured to the end of its last lock wait, or to its first boot wait when it never waited. A lock wait is a lock-busy
   // call, a BEGIN IMMEDIATE that waited and got the lock, or any other statement that got the lock after waiting: a "slow" call (50 ms or more,
   // no error) during which the other program let go of a hold (a LET inside the call; r20 seeds 9/12: a 1.3 s wait in a plain statement).
@@ -138,10 +139,11 @@ async function run(name: string, plan: Plan, opts: { budgetMs?: number; prepare?
   const lets = held.split("\n").filter(l => l.startsWith("LET ")).map(l => Number(l.split(" ")[1]));
   const lockWaits = [...lines.filter(l => l.startsWith("busy ") || l.startsWith("wait ")).map(l => l.split(" ").slice(1).map(Number)),
     ...lines.filter(l => l.startsWith("slow ")).map(l => l.split(" ").slice(1).map(Number)).filter(([at, end]) => lets.some(t => t >= at && t <= end))];
-  const measuredAt = listened ? Math.max(firstWaitAbs, ...lockWaits.filter(([, end]) => end <= endAt).map(c => c[1])) : endAt;
+  const measuredAt = listened ? Math.max(firstWaitAbs, ...lockWaits.filter(([, end]) => end <= endAt).map(c => c[1])) : childExitAt;
   const hidden = listened && endAt - measuredAt > launchMs ? endAt - measuredAt : 0;
   // every lock-busy call, as [start, end] ms from the deadline and its busy_timeout (the log only)
   const observed = { waited: measuredAt - firstWaitAbs, swallowed, got: got.length, credit, listenAfterWaits: listened ? endAt - measuredAt : null,
+    exitAfterFinalWait: terminal ? childExitAt - terminal[1] : null, parentObservedAfterExit: listened ? null : endAt - childExitAt,
     hidden, busy: busy.map(([at, end, wait]) => [at - deadline, end - deadline, wait]) };
   console.log(`[boot-harness ${name}] listened=${listened} code=${code} end=${endMs} ms launch=${launchMs} ms tail=${endMs - launchMs - (opts.budgetMs ?? BUDGET_MS)} ms clean=${clean} observed=${JSON.stringify(observed)}\n` +
     out.split("\n").filter(l => /startup|locked|SQLITE|open turns|Error/.test(l)).slice(0, 12).join("\n"));

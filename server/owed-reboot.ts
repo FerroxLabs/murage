@@ -25,11 +25,11 @@ export function prepareRebootRelease(dataDir: string, earlierOwner: string | nul
   try { stored = (JSON.parse(readFileSync(file, "utf8")) as { boot?: unknown } | null)?.boot; } catch { /* no note yet, or unreadable: held */ }
   const knownBoot = validBoot(current);
   let releases: CleanupEffect[] = [];
-  if (knownBoot && validBoot(stored) && stored !== current
-    && earlierOwner !== undefined && earlierOwner !== current) {
+  const rebooted = knownBoot && validBoot(stored) && stored !== current && earlierOwner !== undefined && earlierOwner !== current;
+  if (rebooted) {
     try { releases = pending(); } catch { /* fail closed, never rescan after admission */ }
   }
-  return (free: (release: CleanupEffect) => void) => {
+  return Object.assign((free: (release: CleanupEffect) => void) => {
     try {
       if (!knownBoot) throw new Error("no boot id");
       for (const release of releases) free(release);
@@ -37,5 +37,5 @@ export function prepareRebootRelease(dataDir: string, earlierOwner: string | nul
     } catch {
       try { rmSync(file, { force: true }); } catch { /* the next start reads what is left */ }
     } finally { releases = []; }
-  };
+  }, { rebooted });
 }

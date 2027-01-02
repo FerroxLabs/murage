@@ -121,6 +121,22 @@ describe('R2 command handles', () => {
     expect(JSON.stringify(first)).not.toContain('TAILSECRET');
     expect(resolveCommandHandle(restarted, 'bot-1', 'codex', first.commands[0].handle, '  exact\n args  ')).toEqual({ ok: true, command: { name: 'plugin:DoThing', args: '  exact\n args  ' } });
   });
+  it("shows owner menu prose around a credential and keeps the shared menu strict", async () => {
+    const { displayEngineCommands, resolveCommandHandle } = await import("./engine-commands.ts");
+    const cache = new EngineCommandCache(dir);
+    const credential = ["fixture", "value", "7329"].join("");
+    cache.record("bot-1", "codex", [
+      { name: "review", description: `Start with api_key=${credential} then review`, hint: "the area to review" },
+      { name: "compact", description: "Save a recap before compressing" },
+    ]);
+    const shared = displayEngineCommands(cache, "bot-1", "codex");
+    expect(shared.commands[0]).toMatchObject({ label: "Command 1", description: "«redacted»", hint: "«redacted»" });
+    const owner = displayEngineCommands(cache, "bot-1", "codex", undefined, true);
+    expect(owner.commands[0]).toMatchObject({ label: "review", description: `Start with api_key=«redacted ${credential.length} chars» then review`,
+      hint: "the area to review", handle: shared.commands[0].handle });
+    expect(owner.commands[1].description).toBe("Save a recap before compressing");
+    expect(resolveCommandHandle(cache, "bot-1", "codex", "obsolete", "", true)).toMatchObject({ ok: false, view: owner });
+  });
   it('execution.handle-stale-provider-command', async () => {
     const { displayEngineCommands, resolveCommandHandle } = await import('./engine-commands.ts');
     const cache = new EngineCommandCache(dir);

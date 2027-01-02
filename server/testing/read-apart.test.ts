@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // readApart: a test may look at the bytes of a SQLite file it has open without taking SQLite's own locks away from this process.
 import { mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import childProcess from "node:child_process";
+import { syncBuiltinESMExports } from "node:module";
 import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { removeTempDirSync } from "./cleanup.ts";
 import { holdingApart, readApart } from "./read-apart.ts";
 
@@ -27,4 +29,30 @@ it("gives every file's bytes, null for a missing one, and leaves this process's 
     expect(holdingApart([path, `${path}-wal`, shm], "nowhere", "orchid fixture")).toEqual([`${path}-wal`]);
     if (process.platform !== "win32") expect(() => readApart([root])).toThrow();
   } finally { db.close(); removeTempDirSync(root); }
+});
+
+it("reads the complete file after a busy read", () => {
+  const root = mkdtempSync(join(tmpdir(), "read-apart-busy-")), file = join(root, "fixture");
+  const exec = childProcess.execFileSync;
+  const busyFirst = vi.spyOn(childProcess, "execFileSync").mockImplementationOnce((command, args, options) => {
+    const [, read, ...files] = args as string[];
+    const busy = `const fixtureFs = require("node:fs"), original = fixtureFs.readFileSync;
+      fixtureFs.readFileSync = () => {
+        fixtureFs.readFileSync = original;
+        throw Object.assign(new Error("Fixture busy read"), { code: "EBUSY" });
+      };`;
+    return exec(command, ["-e", busy + read, ...files], options);
+  });
+  syncBuiltinESMExports();
+  try {
+    writeFileSync(file, "fixture contents");
+    let captured: ReturnType<typeof readApart> | undefined;
+    expect(() => { captured = readApart([file]); }).not.toThrow();
+    expect(captured).toEqual([Buffer.from("fixture contents")]);
+    expect(busyFirst).toHaveBeenCalledOnce();
+  } finally {
+    busyFirst.mockRestore();
+    syncBuiltinESMExports();
+    removeTempDirSync(root);
+  }
 });

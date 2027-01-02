@@ -16,7 +16,7 @@ export interface SignInProviderStatus {
   /** Grok's consent page sometimes shows a code to paste instead of redirecting. */
   acceptsCode: boolean;
   /** Set while a "sign in with a code" flow waits: show the code and the page to open. */
-  device?: { userCode: string; verificationUrl: string };
+  device?: { userCode: string; verificationUrl: string; renewed?: boolean };
   email?: string;
   plan?: string;
 }
@@ -30,6 +30,8 @@ export interface SignInConnectionInfo {
   unofficial: boolean;
   email?: string;
   plan?: string;
-  /** Epoch ms. Set while a plan usage limit pauses work on this connection. */
+  /** Provider reset in epoch ms, when known. */
   pausedUntil?: number;
+  /** Local expiry of an undated pause. Never display this as a reset. */
+  retryAt?: number;
 }

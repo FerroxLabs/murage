@@ -29,7 +29,7 @@ it.each(["en", "de", "es", "fr", "hi", "ja", "pt-br", "zh"])("SE30 %s: the no-vo
   const view = mount(createElement(BotCallsSettings, { botId: "bot-1", botName: "Nova" }));
   await settle(); await settle();
   const help = view.container.querySelector("#bot-setting-calls")?.textContent ?? "";
-  expect(help).toContain(words["settings.page.models"]);
+  expect(help).toContain(words["settings.ai.models"]);
   expect(help).not.toMatch(/Settings > Models\.|Einstellungen > Modelle einen|Ajustes > Modelos\.|Réglages > Modèles\.|सेटिंग > मॉडल में|「設定 > モデル」|Configurações > Modelos\.|“设置 > 模型”/);
   if (code === "en") expect(help).toContain(`this bot's ${en["settings.section.voice"]} settings`);
 });
@@ -44,7 +44,7 @@ it("SE30 a turn-on the server refuses with no_voice says the same places", async
   await act(async () => { view.container.querySelector<HTMLButtonElement>("[role=switch], button")!.click(); });
   await settle(); await settle();
   const alert = view.container.querySelector("[role=alert]")?.textContent ?? "";
-  expect(alert).toContain(`Settings > ${en["settings.page.models"]}`);
+  expect(alert).toContain(`Settings > ${en["settings.ai.models"]}`);
   expect(alert).toContain(`this bot's ${en["settings.section.voice"]} settings`);
 });
 
@@ -58,6 +58,6 @@ it("SE30 Call me when this finishes, refused with no_voice, says the same places
   await act(async () => { view.container.querySelector<HTMLButtonElement>("button")!.click(); });
   await settle(); await settle();
   const shown = view.container.textContent ?? "";
-  expect(shown).toContain(`Settings > ${en["settings.page.models"]}`);
+  expect(shown).toContain(`Settings > ${en["settings.ai.models"]}`);
   expect(shown).toContain(`this bot's ${en["settings.section.voice"]} settings`);
 });

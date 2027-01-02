@@ -20,7 +20,7 @@ import { chmodSync, existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSyn
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFailed, vi } from "vitest";
 
 import { createServer, type Server } from "node:http";
 import { InternalCapabilities } from "../internal-capabilities.ts";
@@ -60,6 +60,7 @@ const probe = vi.hoisted(() => ({
   forceHangs: false,
   /** a pid whose forced stop reports "not confirmed" while every other tree is really stopped (one test only) */
   forceFailPid: null as number | null,
+  spawnedEngine: null as { threadId: string; pid: number } | null,
   /** true: every tree-stop confirmation reports "not confirmed" (one test only) */
   stopFails: false,
   /** true: the lifecycle proves every tree stopped while each caller-facing confirmation says "not confirmed", and every call is counted (one test only) */
@@ -106,7 +107,9 @@ vi.mock("../procs.ts", async (original) => {
       // that boundary, not by corrupting the CLI shim's mount-name argument.
       const lost = process.env.FAKE_CLAUDE_PERM_SOCKET;
       if (lost && args[1][0] === SPAWNED_PROXIES.permission) args[1] = [args[1][0], lost, ...args[1].slice(2)];
-      return actual.spawnCli(...args);
+      const child = actual.spawnCli(...args);
+      if (args[5] && child.pid !== undefined) probe.spawnedEngine = { threadId: args[5].threadId, pid: child.pid };
+      return child;
     },
     killCliTree: (...args: Parameters<typeof actual.killCliTree>) => {
       if (args[0].pid === heldRelayPid) return;
@@ -251,6 +254,14 @@ describe("ClaudeDriver warm process (fake CLI)", () => {
   };
 
   beforeEach(() => {
+    const started = Date.now();
+    probe.spawnedEngine = null;
+    onTestFailed(() => {
+      const phases = recorder?.events
+        .filter(e => Date.parse(e.createdAt) >= started && (e.type === "session.started" || e.type === "turn.completed"))
+        .map(e => `${e.threadId} ${e.type} +${Date.parse(e.createdAt) - started}ms`);
+      console.info("Claude fixture phases", phases);
+    });
     ensureDirs();
     chmodSync(FAKE_CLI, 0o755);
     sessions.clear();
@@ -404,7 +415,7 @@ describe("ClaudeDriver warm process (fake CLI)", () => {
   recycled("a different bot", "bot", () => ({ warmIdentity: identity("b2") }));
   // Rule 69b: bypassPermissions is acceptEdits plus the broker on every turn, so the stop line no longer changes the mode
   recycled("a change of routed asks", "routeAsks", () => ({ routeAsks: true }), { permissionMode: "default" });
-  recycled("a model change", "model", () => ({ model: "claude-other" }));
+  recycled("a model change", "model", () => ({ model: "claude@claude-other" }));
   const route = (revision: string) => ({ connectionId: "c1", revision, preset: "anthropic", protocol: "anthropic", baseUrl: "https://api.anthropic.com", apiKey: "fixture-only-not-real", model: "claude-fixture" }) as unknown as SendTurnInput["providerRoute"];
   recycled("a provider-route change", "providerRoute", () => ({ providerRoute: route("r2") }), {}, { ...base, model: "claude-fixture", providerRoute: route("r1") });
   recycled("a credential kind change (a memory token appears)", "mcp", () => ({ integrations: { ...agents("tok-1"), memory: { command: process.execPath, args: ["m"], env: { MURAGE_MEMORY_TOKEN: "mem-1" } } } }));
@@ -565,13 +576,18 @@ describe("ClaudeDriver warm process (fake CLI)", () => {
     const one = await runOpen("t-dead");
     let release: () => void = () => {};
     probe.treeGate = new Promise<void>((resolve) => { release = resolve; });
-    process.kill(one.pid, "SIGKILL");
-    // Wait for the close handler itself (it starts the tree confirmation), so
-    // the reset below always lands after "close" fired, never before it.
-    await vi.waitFor(() => expect(probe.treeGated).toBeGreaterThan(0), { timeout: 5_000, interval: 10 });
-    const started = Date.now();
-    const reset = instance.adapter.resetSession!("t-dead").then(() => "reset", (error: unknown) => String(error));
-    setTimeout(() => { probe.treeGate = null; release(); }, 500);
+    let reset: Promise<string>;
+    let started: number;
+    try {
+      process.kill(one.pid, "SIGKILL");
+      // The tree confirmation starts in the close handler.
+      await vi.waitFor(() => expect(probe.treeGated).toBeGreaterThan(0), { timeout: 5_000, interval: 10 });
+      started = Date.now();
+      reset = instance.adapter.resetSession!("t-dead").then(() => "reset", (error: unknown) => String(error));
+    } finally {
+      probe.treeGate = null;
+      release();
+    }
     expect(await reset).toBe("reset");
     expect(Date.now() - started).toBeLessThan(5_000);
     const two = await run("t-dead", "two", base);
@@ -735,11 +751,20 @@ describe("ClaudeDriver warm process (fake CLI)", () => {
     const refused = await instance.adapter.sendTurn({ cwd: fixtureBotFolder(), threadId: "t-sl2-send", text: "again", ...base }).then(() => undefined, (error: unknown) => error instanceof Error ? error.message : String(error));
     expect(refused?.startsWith("CLAUDE_SESSION_NOT_STOPPED"), String(refused)).toBe(true);
     expect(describeTurnError(refused ?? "", "Helper", { canRetry: true })).toEqual({ text: W4("Claude"), recovery: "retry" });
-    // the way out the sentence offers: a new chat with the same bot runs while the old one is still held
+    // Keep the earlier tree held while allowing the new chat to settle its own tree.
+    const earlier = probe.spawnedEngine;
+    expect(earlier?.threadId).toBe("t-sl2-send");
+    probe.forceFailPid = earlier!.pid;
+    probe.stopFails = false;
+    probe.forceFails = false;
     const fresh = await run("t-sl2-new-chat", "hello", base);
     expect(fresh.pid).toBeGreaterThan(0);
-    probe.stopFails = false; await probe.releaseStops();
-    probe.forceFails = false; await probe.releaseStops();
+    expect(probe.spawnedEngine?.threadId).toBe("t-sl2-new-chat");
+    expect(probe.spawnedEngine?.pid).not.toBe(earlier!.pid);
+    expect(JSON.stringify(fresh.seen.prompt)).toContain("hello");
+    expect(recorder.events.find(e => e.type === "turn.completed" && e.threadId === "t-sl2-new-chat")).toMatchObject({ ok: true });
+    probe.forceFailPid = null;
+    await probe.releaseStops();
   }, 30_000);
   // Per-site row :3998 (OPUS n4:22567 M2): the earlier process's forced stop is still pending when the send's wait runs out,
   // so the refusal is thrown after the confirmation attempt (awaitResetUnblocked's second deadline check), not at its loop top.
@@ -1559,7 +1584,7 @@ describe("ClaudeDriver warm process (stale frames and shutdown)", () => {
    * once it waits; `sent` is how its own send ends. */
   const replacing = async (threadId: string, text: string): Promise<{ sent: Promise<string> }> => {
     const before = mine(), replaced = () => closes.filter(line => line.includes("reason=spawn contract changed")).length, earlier = replaced();
-    const sent = instance.adapter.sendTurn({ cwd: fixtureBotFolder(), threadId, text, warmIdentity: identity, resumeCursor: "mini-session", model: "claude-other" }).then(() => "sent", (error: Error) => error.message);
+    const sent = instance.adapter.sendTurn({ cwd: fixtureBotFolder(), threadId, text, warmIdentity: identity, resumeCursor: "mini-session", model: "claude@claude-other" }).then(() => "sent", (error: Error) => error.message);
     await vi.waitFor(() => expect(replaced()).toBe(earlier + 1), { timeout: 5_000 });
     await new Promise(resolve => setTimeout(resolve, 300));
     expect(mine()).toEqual(before);
@@ -1800,7 +1825,7 @@ describe("ClaudeDriver warm process (stale frames and shutdown)", () => {
     instance.adapter.sendTurn = input => send({ ...input, draftOnly: true, integrations: undefined });
     await turn("t-interleave", "one");
     const [old] = mine();
-    await turn("t-interleave", "two", { model: "claude-other" });
+    await turn("t-interleave", "two", { model: "claude@claude-other" });
     const current = mine().find((pid) => pid !== old)!;
     probe.forceFailPid = old!; // A's forced stop reads "not stopped" at its deadline
     let confirmA: (value: true) => void = () => {};
@@ -2194,6 +2219,7 @@ describe("ClaudeDriver intent prewarm (fake CLI)", () => {
     it("a parked spare holding another cursor is refused at dispatch: spawned reason=cursor", async () => {
       await create();
       await goColdNative("t-fence-wrong");
+      process.env.MURAGE_WARM_ACTIVITY_WINDOW_MS = "60000"; // the send comes inside the prewarm's time, however slow the machine
       expect(await instance.adapter.prewarm!("t-fence-wrong", { fence: () => {} })).toBe(true);
       await run("t-fence-wrong", "two", { ...native, resumeCursor: "another-session" });
       expect(dispatches().at(-1)).toContain("spawned reason=cursor");
@@ -2303,7 +2329,7 @@ describe("ClaudeDriver intent prewarm (fake CLI)", () => {
     await create();
     await goCold("t-pw-key");
     expect(await instance.adapter.prewarm!("t-pw-key")).toBe(false);
-    await run("t-pw-key", "two", { ...base, model: "claude-other" });
+    await run("t-pw-key", "two", { ...base, model: "claude@claude-other" });
     expect(dispatches()).toHaveLength(2);
     expect(dispatches()[1]).toContain("process=spawned reason=no-process");
     // routeAsks is a permission change too

@@ -192,8 +192,7 @@ export function TeamMapPage() {
         <PageArea>
           {read === "failed" && error && (
             <Notice tone="bad" title="Could not read the team map." text={everRead ? "This is what Murage read last." : undefined} action={<Button action={refresh}>Try again</Button>}>
-              {/* 44 px for a finger with the line drawn where it was: the padding is taken back by the margins. */}
-              <details className="lk-meta mt-1"><summary className="relative -mb-3 -mt-2 w-fit cursor-pointer pb-4 pt-3">Details</summary><p className="mt-3 break-words">{error}</p></details>
+              <details className="lk-meta mt-1"><summary className="relative -mt-2 w-fit cursor-pointer pb-4 pt-3">Details</summary><p className="mt-3 break-words">{error}</p></details>
             </Notice>
           )}
           {memoryOpen && <div className="max-w-3xl"><MemorySettings /></div>}

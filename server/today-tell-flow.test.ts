@@ -133,6 +133,7 @@ describe.skipIf(process.platform === "win32")("the Today Tell box reaches the Ch
       },
       stdio: ["ignore", "pipe", "pipe"],
     });
+    child.stdout!.resume(); // unread, a full pipe stops the server on Windows
     child.stderr!.on("data", (c) => (stderr += c));
     const deadline = Date.now() + 20_000;
     for (;;) {

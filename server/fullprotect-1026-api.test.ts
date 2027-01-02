@@ -92,7 +92,7 @@ function placeLinks(botId: string, threadId: string) {
   fixtureLink(systemBin, join(folder, 'usrbin-link'), "dir");
 }
 /** A bot at `level` with one routine; the bot's thread and the routine's run thread each hold the links. */
-async function botAt(name: string, level: object) {
+async function freshBot(name: string, level: object) {
   const bot = (await ok('POST', '/api/bots', { name, modelSelection: { instanceId: 'verification', model } }, 201)).bot;
   await ok('PATCH', `/api/bots/${bot.id}`, { computer: 'off', browser: false, composio: false, autoReview: 'off' });
   if ('fullAccess' in level) {
@@ -101,6 +101,11 @@ async function botAt(name: string, level: object) {
   } else if (Object.keys(level).length) await ok('PATCH', `/api/bots/${bot.id}`, { settingsScope: 'defaults', ...level });
   placeLinks(bot.id, bot.threadId);
   const routine = (await ok('POST', '/api/routines', { botId: bot.id, name: `${name} routine`, prompt: '__fixture_permission_tool__ fp routine', schedule: { type: 'once', at: Date.now() + 3_600_000 } }, 201)).routine;
+  return { bot, routine };
+}
+
+async function botAt(name: string, level: object) {
+  const { bot, routine } = await freshBot(name, level);
   // one priming run (a plain `echo`) names the routine's run thread, which every later run of it reuses
   ask('Bash', 'echo fixture'); const before = (await decisionsOf(bot.id)).length;
   await ok('POST', `/api/routines/${routine.id}/run`, {}, 201);
@@ -141,6 +146,24 @@ async function routineRun(botId: string, routineId: string, tool: string, comman
   return firstRow(botId, before);
 }
 const rows = (commands: readonly string[], outcome: string) => commands.map(command => `${command} => ${outcome}`);
+
+it('PowerShell profile reads respect the manual routine level on a fresh turn', async () => {
+  const { bot, routine } = await freshBot('Profile', FULL);
+  const profile = 'Get-Content ~/.zshrc';
+  const mixed = 'Get-Content ~/.zshrc,~/Documents/notes.txt';
+  expect(await routineRun(bot.id, routine.id, 'PowerShell', profile)).toBe('auto-approved');
+  expect(await typed(bot, 'PowerShell', profile, false)).toBe('card-shown');
+  expect(await routineRun(bot.id, routine.id, 'PowerShell', mixed)).toBe('card-shown');
+  expect(await typed(bot, 'PowerShell', mixed, false)).toBe('card-shown');
+}, 60000);
+
+it('PowerShell cleanup needs a proven in-folder target at Auto', async () => {
+  const { bot } = await freshBot('Cleanup', AUTO);
+  await ok('PATCH', `/api/bots/${bot.id}/tasks/${bot.threadId}`, AUTO);
+  expect(await typed(bot, 'PowerShell', "Remove-Item -Recurse -Force .\\build")).toBe('auto-approved');
+  expect(await typed(bot, 'PowerShell', "ri -Recurse -Force './build cache'")).toBe('auto-approved');
+  expect(await typed(bot, 'PowerShell', 'Remove-Item -Recurse -Force ~/Documents/old')).toBe('card-shown');
+}, 60000);
 
 it('(c) the owner\'s proven Full access turn: a PowerShell script launch through a link into /etc or /usr/bin cards; the harmless unreadable row runs', async () => {
   const { bot } = await botAt('FP owner', FULL);

@@ -28,7 +28,7 @@ const click = async (label: string) => {
   await act(async () => button!.click());
 };
 
-function desktop({ kind = "headless", driverKind = "claudeAgent", instanceId = "claude", key = false, fail = false, unreachable = false, limited = false, refusal = "" } = {}) {
+function desktop({ kind = "headless", driverKind = "claudeAgent", instanceId = "claude", key = false, fail = false, unreachable = false, limited = false, refusal = "", accountCommand = "", waiting = 0 } = {}) {
   const events = new EventEmitter();
   const sender = Object.assign(new EventEmitter(), { send: (channel: string, value: unknown) => events.emit(channel, value) });
   const children: EventEmitter[] = [];
@@ -44,8 +44,8 @@ function desktop({ kind = "headless", driverKind = "claudeAgent", instanceId = "
     if (refusal && path.endsWith("setup-check")) return { status: 200, body: { result: "refused", line: refusal } };
     if (limited && path.endsWith("setup-check")) return { status: 200, body: { result: "limit", line: "Plan limit reached." } };
     if (path.endsWith("setup-check")) return { status: 200, body: { result: signed ? "ready" : "signin" } };
-    if (path.endsWith("recipe")) return { status: 200, body: { kind, driverKind, argv: ["fixture"], env: {}, label: "Claude", accountRoot: "/accounts/fixture" } };
-    return { status: 200, body: { authenticated: signed || key, apiKeyConfigured: key } };
+    if (path.endsWith("recipe")) return { status: 200, body: { kind, driverKind, argv: ["fixture"], env: {}, label: "Claude", accountRoot: "/accounts/fixture", ...(accountCommand && { accountCommand }) } };
+    return { status: 200, body: { authenticated: signed || key, apiKeyConfigured: key, ...(waiting && { waiting }) } };
   });
   const killTree = vi.fn((child: EventEmitter) => { queueMicrotask(() => child.emit("close", null)); });
   const runner = createLocalEngineLogin({ platform: "darwin", api, launchTerminal: launch, killTree, spawn() {
@@ -82,6 +82,35 @@ function desktop({ kind = "headless", driverKind = "claudeAgent", instanceId = "
     close: (code: number) => act(async () => { children.at(-1)!.emit("close", code); }),
   };
 }
+
+it.each([1, 2])("Cancel keeps a failed stop visible after %i presses", async presses => {
+  const app = desktop();
+  await app.begin();
+  const answer = Promise.withResolvers<Awaited<ReturnType<LocalEngineLoginBridge["stop"]>>>();
+  app.bridge.stop = () => answer.promise;
+  for (let i = 0; i < presses; i++) await click("Cancel");
+  await act(async () => answer.resolve({ ok: false, code: "stop-failed", message: "" }));
+  expect(words() ?? "").toContain("Murage couldn't confirm your Claude sign-in");
+});
+
+it.each([
+  [1, "You're signed in. 1 question is waiting in your chat. Open it and press Send again."],
+  [3, "3 questions are waiting in your chats. Open each one and press Send again."],
+])("a sign-in that leaves %i waiting says so and stays open until Done", async (waiting, line) => {
+  const app = desktop({ waiting });
+  await app.begin();
+  app.grant();
+  await app.close(0);
+  await settle();
+  expect(dialog()?.querySelector('[role="status"]')?.textContent).toBe(line);
+  expect(words()).not.toContain("closes by itself");
+  await tick(10000);
+  expect(words()).toContain(line);
+  expect(refreshInstances).not.toHaveBeenCalled();
+  await click("Done");
+  expect(dialog()).toBeNull();
+  expect(refreshInstances).toHaveBeenCalledTimes(1);
+});
 
 it("one desktop press starts once, reveals the folder and focuses reopen", async () => {
   const app = desktop();
@@ -167,14 +196,16 @@ it("program failure offers retry without output", async () => {
   await click("Try again");
   expect(words()).toContain("Nothing has changed.");
 });
-it("a timed out attempt stops at fifteen minutes and can start over", async () => {
+it("a timed out attempt stops at twenty-five minutes and can start over", async () => {
   const app = desktop();
   await app.begin();
   await tick(899999);
   expect(app.killTree).not.toHaveBeenCalled();
+  await tick(600000);
+  expect(app.killTree).not.toHaveBeenCalled();
   await tick(1);
-  expect(words()).toContain("Stopped after 15 minutes");
-  expect(words()).toContain("Murage stopped waiting after 15 minutes. Check your sign-in before trying again.");
+  expect(words()).toContain("Stopped after 25 minutes");
+  expect(words()).toContain("Murage stopped waiting after 25 minutes. Check your sign-in before trying again.");
   expect(app.killTree).toHaveBeenCalledOnce();
   await click("Start again");
   expect(app.children).toHaveLength(2);
@@ -237,6 +268,14 @@ it.each([undefined, "fixture login"])("a button without a sign-in program explai
   expect(app.children).toHaveLength(0);
   await click("Close");
   expect(dialog()).toBeNull();
+});
+
+it("the fallback shows the command for the chat account", async () => {
+  const accountCommand = "CLAUDE_CONFIG_DIR=/accounts/fixture claude auth login";
+  const app = desktop({ kind: "none", accountCommand });
+  await app.button("claude auth login");
+  expect(dialog()?.querySelector("code")?.textContent).toBe(accountCommand);
+  expect(app.children).toHaveLength(0);
 });
 
 it("a slow preview shows the window immediately and can be cancelled", async () => {
@@ -371,4 +410,18 @@ it("retrying a failed preview still waits for the sign-in press", async () => {
   expect(app.children).toHaveLength(0);
   await click("Sign in to Claude");
   expect(app.children).toHaveLength(1);
+});
+
+it("a failed confirmation and refresh leave Send to the owner", async () => {
+  const app = desktop();
+  const confirm = vi.fn(async () => { throw new Error("Confirmation unavailable"); });
+  await app.preview(confirm);
+  await click("Sign in to Claude");
+  app.grant();
+  refreshInstances.mockRejectedValueOnce(new Error("Refresh unavailable"));
+  await app.close(0);
+  expect(confirm).toHaveBeenCalledOnce();
+  expect(refreshInstances).toHaveBeenCalledOnce();
+  expect(words()).toContain("If a message is still waiting for Claude, open the chat and press Send.");
+  expect(words()).not.toContain("being sent");
 });

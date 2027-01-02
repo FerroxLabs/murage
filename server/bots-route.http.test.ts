@@ -90,30 +90,45 @@ posixOnly("ENGINE-DEFAULT shutdown", () => {
     const w = await boot(true, "claude", { ...residentOptions, configure: (config, home) => {
       residentConfig(config, home);
       if (variant === "c") {
-        config.instances["claude-y"] = { ...config.instances.claude, config: { ...config.instances.claude.config, configDir: join(home, "y") }, environment: { ...config.instances.claude.environment, FAKE_CLAUDE_SIGTERM_DELAY_MS: "800", FAKE_CLAUDE_SIGTERM_GATE: join(home, "y-term-gate") } };
-        config.instances["claude-z"] = { ...config.instances.claude, config: { ...config.instances.claude.config, configDir: join(home, "z") }, environment: { ...config.instances.claude.environment, FAKE_CLAUDE_SIGTERM_DELAY_MS: "2200" } };
+        // The gates hold both closes through the required events inside the server's real shutdown budget.
+        for (const account of ["y", "z"]) {
+          const claude = config.instances.claude;
+          config.instances[`claude-${account}`] = {
+            ...claude, config: { ...claude.config, configDir: join(home, account) },
+            environment: { ...claude.environment, FAKE_CLAUDE_SIGTERM_DELAY_MS: "1", FAKE_CLAUDE_SIGTERM_GATE: join(home, `${account}-term-gate`) },
+          };
+        }
       }
     } });
+    const direct = { ...w, headers: { ...w.headers, connection: "close" } };
     const sockets: Array<{ destroy(): void }> = [];
     try {
-      const chief = await chiefOnClaude(w);
-      if (variant !== "c") await heldTurn(w, chief);
+      const chief = await chiefOnClaude(direct);
+      if (variant !== "c") await heldTurn(direct, chief);
       else for (const id of ["claude-y", "claude-z"]) {
-        const bot = (await call(w, "POST", "/api/bots", { name: id, modelSelection: { ...chief.modelSelection, instanceId: id } })).body.bot;
-        await heldTurn(w, bot, join(w.home, id.slice("claude-".length)));
+        const bot = (await call(direct, "POST", "/api/bots", { name: id, modelSelection: { ...chief.modelSelection, instanceId: id } })).body.bot;
+        await heldTurn(direct, bot, join(w.home, id.slice("claude-".length)));
       }
       const post = await parked(w, "POST", "/api/bots", {}); sockets.push(post.socket);
       const patch = variant === "b" ? await parked(w, "PATCH", "/api/config", { language: "fr" }) : null;
       if (patch) sockets.push(patch.socket);
       let reloaded = false;
+      let shutdownAt: number | undefined;
       const start = eventsOf(w).length;
-      const reload = variant === "c" ? call(w, "PATCH", "/api/instances/claude-y", { enabled: true }).then(result => { reloaded = true; appendFileSync(join(w.home, "process-events.jsonl"), JSON.stringify({ event: "patch-complete", account: join(w.home, "y") }) + "\n"); return result; }) : null;
+      const reload = variant === "c" ? call(direct, "PATCH", "/api/instances/claude-y", { enabled: true }).then(result => { reloaded = true; appendFileSync(join(w.home, "process-events.jsonl"), JSON.stringify({ event: "patch-complete", account: join(w.home, "y") }) + "\n"); return result; })
+        .catch(error => {
+          const steps = w.stderr.match(/event=server-shutdown step=[a-z-]+/g) ?? [];
+          const age = shutdownAt === undefined ? "before shutdown" : `${Math.round(performance.now() - shutdownAt)} ms after shutdown signal`;
+          const events = eventsOf(w).slice(start).map(e => `${e.account === join(w.home, "y") ? "Y" : "Z"}:${e.event}`).join(", ");
+          throw new Error(`reload request failed (${age}; child exit ${w.child.exitCode ?? w.child.signalCode ?? "pending"}; ${events}; ${steps.join(", ")})`, { cause: error });
+        }) : null;
       void reload?.catch(() => {});
       if (reload) {
         await until(() => eventsOf(w).slice(start).some(e => e.event === "term" && e.account === join(w.home, "y")), "Y reload disposal");
         expect(reloaded).toBe(false);
       }
       const shutdownStart = eventsOf(w).length;
+      shutdownAt = performance.now();
       w.child.kill("SIGTERM");
       const account = variant === "c" ? join(w.home, "z") : "default";
       await until(() => eventsOf(w).slice(shutdownStart).some(e => e.event === "term" && e.account === account), "fresh shutdown disposal");
@@ -122,6 +137,7 @@ posixOnly("ENGINE-DEFAULT shutdown", () => {
         expect(reloaded, "Y PATCH must still be pending after Z shutdown disposal starts").toBe(false);
         const yTerm = eventsOf(w).slice(start).find(e => e.event === "term" && e.account === join(w.home, "y"));
         expect(eventsOf(w).some(e => e.event === "close" && e.pid === yTerm.pid)).toBe(false);
+        expect(() => process.kill(yTerm.pid, 0), "Y is still alive before its release").not.toThrow();
         writeFileSync(join(w.home, "y-term-gate"), "release");
         const result = await reload;
         const ordered = eventsOf(w).slice(start);
@@ -136,12 +152,17 @@ posixOnly("ENGINE-DEFAULT shutdown", () => {
       expect(result.body.bot).toMatchObject({ modelSelection: { instanceId: "", model: "" }, engineAutoPicked: true });
       expect(onDisk(w, result.body.bot.id)).toMatchObject({ modelSelection: { instanceId: "" }, engineAutoPicked: true });
       expect(eventsOf(w).some(e => e.event === "close" && e.pid === term.pid)).toBe(false);
+      if (variant === "c") {
+        expect(() => process.kill(term.pid, 0), "Z is still alive at the persisted birth").not.toThrow();
+        writeFileSync(join(w.home, "z-term-gate"), "release");
+      }
       await waitForExit(w.child);
       const restarted = await boot(true, "claude", { home: w.home });
       try { expect(["", "fuigo"]).toContain(onDisk(restarted, result.body.bot.id).modelSelection.instanceId); }
       finally { await waitForExit(restarted.child, { signal: "SIGTERM" }); }
     } finally {
       for (const socket of sockets) socket.destroy();
+      if (variant === "c") for (const instance of ["y", "z"]) writeFileSync(join(w.home, `${instance}-term-gate`), "release");
       await waitForExit(w.child, { signal: "SIGTERM" }); await removeTempDir(w.home);
     }
   }, 60000);

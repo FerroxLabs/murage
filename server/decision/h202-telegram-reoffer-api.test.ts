@@ -220,6 +220,7 @@ describe.skipIf(process.platform === "win32")("H202 Telegram re-offer of a renew
 describe.skipIf(process.platform === "win32")("H202 Telegram re-offer of a renewal whose wipe target changed", () => {
   // Its own server and channel thread, so R6 reaches its assertions whether or not R1-R5 passed (base RED is its own).
   telegramFixture();
+  beforeAll(async () => { await ok("POST", "/api/memory/action", { action: "configure", mode: "off" }); });
   // ASTRA 9b9fefd520: the renewal refreshed the evidence but kept the old card's warning (action.held), which is what Telegram
   // shows (server/index.ts channelApprovalActions summary). The target is a link the command follows: the whole filesystem when
   // the card is offered, the fixture home (the server's HOME, a temp folder) when Allow is tapped. Nothing is ever executed.
@@ -229,8 +230,8 @@ describe.skipIf(process.platform === "win32")("H202 Telegram re-offer of a renew
     await expect.poll(async () => {
       const run = (await channelRuns()).find(item => String(item.prompt ?? "").includes("H202_TELEGRAM_RETARGET"));
       threadId = run?.threadId ?? "";
-      return run && !["queued", "running", "waiting"].includes(run.status);
-    }, { timeout: 30_000, interval: 200 }).toBe(true);
+      return { status: run?.status, settled: !!run && !["queued", "running", "waiting"].includes(run.status) };
+    }, { timeout: 30_000, interval: 200 }).toMatchObject({ settled: true });
     const raised = await raiseLevel(async (method, path, body) => await api(method, path, body), chiefId, { noLimits: true, acknowledgeNoLimits: true });
     if (raised.status !== 200) throw new Error(`setup: raising to No limits answered ${raised.status} ${JSON.stringify(raised.body)}`);
     const link = join(cwd, "h202-target");

@@ -1,0 +1,2175 @@
+{
+  "version": 1,
+  "reviewer": {
+    "kind": "agent",
+    "name": "desktop-words-reader",
+    "account": "gpt-6.3-astra read-only, independent desktop interface and help review"
+  },
+  "author": "usage-page-builder",
+  "date": "2026-12-31",
+  "base": "e99594e983509f7e0a563b53973e7693b2e3f307",
+  "scope": "Usage and cost",
+  "strings": {
+    "en:settings.usagePage.limits": {
+      "text": "Your limits right now",
+      "en": "Your limits right now",
+      "verdict": "pass"
+    },
+    "en:settings.usagePage.reached": {
+      "text": "At the limit: {names}.",
+      "en": "At the limit: {names}.",
+      "verdict": "pass"
+    },
+    "en:settings.usagePage.close": {
+      "text": "Near the limit: {names}.",
+      "en": "Near the limit: {names}.",
+      "verdict": "pass"
+    },
+    "en:settings.usagePage.highest": {
+      "text": "Highest current reading: {name}.",
+      "en": "Highest current reading: {name}.",
+      "verdict": "pass"
+    },
+    "en:settings.usagePage.noCurrent": {
+      "text": "No current limit readings.",
+      "en": "No current limit readings.",
+      "verdict": "pass"
+    },
+    "en:settings.usagePage.refreshHint": {
+      "text": "Refresh checks running engines. It starts no reply.",
+      "en": "Refresh checks running engines. It starts no reply.",
+      "verdict": "pass"
+    },
+    "en:settings.usagePage.fluxLimit": {
+      "text": "Monthly Flux limit",
+      "en": "Monthly Flux limit",
+      "verdict": "pass"
+    },
+    "en:settings.usagePage.editLimit": {
+      "text": "Edit limit",
+      "en": "Edit limit",
+      "verdict": "pass"
+    },
+    "en:settings.usagePage.setLimit": {
+      "text": "Set a limit",
+      "en": "Set a limit",
+      "verdict": "pass"
+    },
+    "en:settings.usagePage.fluxUsed": {
+      "text": "Flux Router reports {amount} used of your {limit} monthly limit.",
+      "en": "Flux Router reports {amount} used of your {limit} monthly limit.",
+      "verdict": "pass"
+    },
+    "en:settings.usagePage.fluxNoLimit": {
+      "text": "Flux Router reports {amount} used in its billing month. No limit set.",
+      "en": "Flux Router reports {amount} used in its billing month. No limit set.",
+      "verdict": "pass"
+    },
+    "en:settings.usagePage.payerGroups": {
+      "text": "Who pays",
+      "en": "Who pays",
+      "verdict": "pass"
+    },
+    "en:settings.usagePage.plans": {
+      "text": "Included in your subscriptions",
+      "en": "Included in your subscriptions",
+      "verdict": "pass"
+    },
+    "en:settings.usagePage.covered": {
+      "text": "Covered",
+      "en": "Covered",
+      "verdict": "pass"
+    },
+    "en:settings.usagePage.coveredBy": {
+      "text": "Covered · {name}",
+      "en": "Covered · {name}",
+      "verdict": "pass"
+    },
+    "en:settings.usagePage.planExtras": {
+      "text": "Your provider may charge for extra usage if you switched that on.",
+      "en": "Your provider may charge for extra usage if you switched that on.",
+      "verdict": "pass"
+    },
+    "en:settings.usagePage.keys": {
+      "text": "Your own API keys",
+      "en": "Your own API keys",
+      "verdict": "pass"
+    },
+    "en:settings.usagePage.keyBilled": {
+      "text": "{names} bills your key usage directly. The charges and limits are in your provider account.",
+      "en": "{names} bills your key usage directly. The charges and limits are in your provider account.",
+      "verdict": "pass"
+    },
+    "en:settings.usagePage.payerHistory": {
+      "text": "Grouped by how each bot’s usage is billed today. Murage does not record who paid for a past reply.",
+      "en": "Grouped by how each bot’s usage is billed today. Murage does not record who paid for a past reply.",
+      "verdict": "pass"
+    },
+    "en:settings.usagePage.groupOne": {
+      "text": "Bots today: {n} · Replies from this bot this month: {replies}.",
+      "en": "Bots today: {n} · Replies from this bot this month: {replies}.",
+      "verdict": "pass"
+    },
+    "en:settings.usagePage.groupMany": {
+      "text": "Bots today: {n} · Replies from these bots this month: {replies}.",
+      "en": "Bots today: {n} · Replies from these bots this month: {replies}.",
+      "verdict": "pass"
+    },
+    "en:settings.usagePage.unknown": {
+      "text": "Not known",
+      "en": "Not known",
+      "verdict": "pass"
+    },
+    "en:settings.usagePage.unknownPayers": {
+      "text": "Current payer unknown for: {names}.",
+      "en": "Current payer unknown for: {names}.",
+      "verdict": "pass"
+    },
+    "en:settings.usagePage.checking": {
+      "text": "Checking accounts…",
+      "en": "Checking accounts…",
+      "verdict": "pass"
+    },
+    "en:settings.usagePage.noPlans": {
+      "text": "No subscription account is signed in.",
+      "en": "No subscription account is signed in.",
+      "verdict": "pass"
+    },
+    "en:settings.usagePage.noKeys": {
+      "text": "No bot answers with an API key of yours.",
+      "en": "No bot answers with an API key of yours.",
+      "verdict": "pass"
+    },
+    "en:settings.usagePage.noFlux": {
+      "text": "Flux Router is not connected.",
+      "en": "Flux Router is not connected.",
+      "verdict": "pass"
+    },
+    "en:settings.usagePage.repliesPerDay": {
+      "text": "Replies per day: about {n}",
+      "en": "Replies per day: about {n}",
+      "verdict": "pass"
+    },
+    "en:settings.usagePage.counted": {
+      "text": "Replies counted since {date}: {replies} over {days} days.",
+      "en": "Replies counted since {date}: {replies} over {days} days.",
+      "verdict": "pass"
+    },
+    "en:settings.usagePage.countedOne": {
+      "text": "Replies counted on {date}, the first counted day: {replies}.",
+      "en": "Replies counted on {date}, the first counted day: {replies}.",
+      "verdict": "pass"
+    },
+    "en:settings.usagePage.noReplies": {
+      "text": "No replies yet this month.",
+      "en": "No replies yet this month.",
+      "verdict": "pass"
+    },
+    "en:settings.usagePage.fluxPerDay": {
+      "text": "Average from Flux Router’s reported usage through {date} of its billing month: {amount} per day.",
+      "en": "Average from Flux Router’s reported usage through {date} of its billing month: {amount} per day.",
+      "verdict": "pass"
+    },
+    "en:settings.usagePage.routineDays": {
+      "text": "Routine runs, last 7 days",
+      "en": "Routine runs, last 7 days",
+      "verdict": "pass"
+    },
+    "en:settings.usagePage.oneRunToday": {
+      "text": "{n} run so far today",
+      "en": "{n} run so far today",
+      "verdict": "pass"
+    },
+    "en:settings.usagePage.runsToday": {
+      "text": "{n} runs so far today",
+      "en": "{n} runs so far today",
+      "verdict": "pass"
+    },
+    "en:settings.usagePage.typicalRuns": {
+      "text": "Runs on a typical full day (median of the previous six days): {n}.",
+      "en": "Runs on a typical full day (median of the previous six days): {n}.",
+      "verdict": "pass"
+    },
+    "en:settings.usagePage.routineOnly": {
+      "text": "Routine runs only. Chats are not in these bars.",
+      "en": "Routine runs only. Chats are not in these bars.",
+      "verdict": "pass"
+    },
+    "en:settings.usagePage.noRuns": {
+      "text": "No routines ran in the last 7 days.",
+      "en": "No routines ran in the last 7 days.",
+      "verdict": "pass"
+    },
+    "en:settings.usagePage.paidToday": {
+      "text": "Current payer",
+      "en": "Current payer",
+      "verdict": "pass"
+    },
+    "en:settings.usagePage.byBot": {
+      "text": "Replies by bot, this month",
+      "en": "Replies by bot, this month",
+      "verdict": "pass"
+    },
+    "en:settings.usagePage.byRoutine": {
+      "text": "Replies by routine, this month",
+      "en": "Replies by routine, this month",
+      "verdict": "pass"
+    },
+    "en:settings.usagePage.varies": {
+      "text": "Varies by bot",
+      "en": "Varies by bot",
+      "verdict": "pass"
+    },
+    "en:settings.usagePage.topFive": {
+      "text": "Show the top 5 only",
+      "en": "Show the top 5 only",
+      "verdict": "pass"
+    },
+    "en:settings.usagePage.showBots": {
+      "text": "Show all {n} bots",
+      "en": "Show all {n} bots",
+      "verdict": "pass"
+    },
+    "en:settings.usagePage.sources": {
+      "text": "Where each reading comes from",
+      "en": "Where each reading comes from",
+      "verdict": "pass"
+    },
+    "en:settings.usagePage.sourceCodex": {
+      "text": "Reports when a running engine is checked.",
+      "en": "Reports when a running engine is checked.",
+      "verdict": "pass"
+    },
+    "en:settings.usagePage.sourceClaude": {
+      "text": "Claude can report during a reply.",
+      "en": "Claude can report during a reply.",
+      "verdict": "pass"
+    },
+    "en:settings.usagePage.sourceObserved": {
+      "text": "Reports only when a request hits a limit.",
+      "en": "Reports only when a request hits a limit.",
+      "verdict": "pass"
+    },
+    "en:settings.usagePage.sourceKey": {
+      "text": "Your provider reports charges and limits in your account.",
+      "en": "Your provider reports charges and limits in your account.",
+      "verdict": "pass"
+    },
+    "en:settings.usagePage.sourceFlux": {
+      "text": "Flux Router reports the amount used in its billing month.",
+      "en": "Flux Router reports the amount used in its billing month.",
+      "verdict": "pass"
+    },
+    "en:settings.usagePage.sourceHelp": {
+      "text": "When an account reports no usage reading, this page says so.",
+      "en": "When an account reports no usage reading, this page says so.",
+      "verdict": "pass"
+    },
+    "en:settings.usagePage.fluxOld": {
+      "text": "Last reported: {amount} on {date}.",
+      "en": "Last reported: {amount} on {date}.",
+      "verdict": "pass"
+    },
+    "en:settings.usagePage.closeHelp": {
+      "text": "A limit is marked close at {percent}% usage or above.",
+      "en": "A limit is marked close at {percent}% usage or above.",
+      "verdict": "pass"
+    },
+    "en:settings.usagePage.keyProvider": {
+      "text": "Your provider bills key usage directly and shows charges and limits in your account.",
+      "en": "Your provider bills key usage directly and shows charges and limits in your account.",
+      "verdict": "pass"
+    },
+    "de:settings.usagePage.limits": {
+      "text": "Deine aktuellen Limits",
+      "en": "Your limits right now",
+      "verdict": "pass"
+    },
+    "de:settings.usagePage.reached": {
+      "text": "Am Limit: {names}.",
+      "en": "At the limit: {names}.",
+      "verdict": "pass"
+    },
+    "de:settings.usagePage.close": {
+      "text": "Bald am Limit: {names}.",
+      "en": "Near the limit: {names}.",
+      "verdict": "pass"
+    },
+    "de:settings.usagePage.highest": {
+      "text": "Höchster aktueller Messwert: {name}.",
+      "en": "Highest current reading: {name}.",
+      "verdict": "pass"
+    },
+    "de:settings.usagePage.noCurrent": {
+      "text": "Keine aktuellen Messwerte zu den Limits.",
+      "en": "No current limit readings.",
+      "verdict": "pass"
+    },
+    "de:settings.usagePage.refreshHint": {
+      "text": "Beim Aktualisieren werden laufende Engines abgefragt. Dabei wird keine Antwort gestartet.",
+      "en": "Refresh checks running engines. It starts no reply.",
+      "verdict": "pass"
+    },
+    "de:settings.usagePage.fluxLimit": {
+      "text": "Monatliches Flux-Limit",
+      "en": "Monthly Flux limit",
+      "verdict": "pass"
+    },
+    "de:settings.usagePage.editLimit": {
+      "text": "Limit ändern",
+      "en": "Edit limit",
+      "verdict": "pass"
+    },
+    "de:settings.usagePage.setLimit": {
+      "text": "Limit festlegen",
+      "en": "Set a limit",
+      "verdict": "pass"
+    },
+    "de:settings.usagePage.fluxUsed": {
+      "text": "Laut Flux Router hast du {amount} deines Monatslimits von {limit} verbraucht.",
+      "en": "Flux Router reports {amount} used of your {limit} monthly limit.",
+      "verdict": "pass"
+    },
+    "de:settings.usagePage.fluxNoLimit": {
+      "text": "Flux Router meldet {amount} für den Abrechnungsmonat. Kein Limit festgelegt.",
+      "en": "Flux Router reports {amount} used in its billing month. No limit set.",
+      "verdict": "pass"
+    },
+    "de:settings.usagePage.payerGroups": {
+      "text": "Wer zahlt",
+      "en": "Who pays",
+      "verdict": "pass"
+    },
+    "de:settings.usagePage.plans": {
+      "text": "In deinen Abos enthalten",
+      "en": "Included in your subscriptions",
+      "verdict": "pass"
+    },
+    "de:settings.usagePage.covered": {
+      "text": "Abgedeckt",
+      "en": "Covered",
+      "verdict": "pass"
+    },
+    "de:settings.usagePage.coveredBy": {
+      "text": "Abgedeckt · {name}",
+      "en": "Covered · {name}",
+      "verdict": "pass"
+    },
+    "de:settings.usagePage.planExtras": {
+      "text": "Wenn du zusätzliche Nutzung aktiviert hast, kann dein Anbieter sie berechnen.",
+      "en": "Your provider may charge for extra usage if you switched that on.",
+      "verdict": "pass"
+    },
+    "de:settings.usagePage.keys": {
+      "text": "Deine eigenen API-Schlüssel",
+      "en": "Your own API keys",
+      "verdict": "pass"
+    },
+    "de:settings.usagePage.keyBilled": {
+      "text": "{names} rechnet die Nutzung deines Schlüssels direkt ab. Beträge und Limits findest du in deinem Anbieterkonto.",
+      "en": "{names} bills your key usage directly. The charges and limits are in your provider account.",
+      "verdict": "pass"
+    },
+    "de:settings.usagePage.payerHistory": {
+      "text": "Die Gruppen zeigen, wie die Nutzung jedes Bots heute abgerechnet wird. Murage speichert nicht, wer für frühere Antworten gezahlt hat.",
+      "en": "Grouped by how each bot’s usage is billed today. Murage does not record who paid for a past reply.",
+      "verdict": "pass"
+    },
+    "de:settings.usagePage.groupOne": {
+      "text": "Bots heute: {n} · Antworten dieses Bots im laufenden Monat: {replies}.",
+      "en": "Bots today: {n} · Replies from this bot this month: {replies}.",
+      "verdict": "pass"
+    },
+    "de:settings.usagePage.groupMany": {
+      "text": "Bots heute: {n} · Antworten dieser Bots im laufenden Monat: {replies}.",
+      "en": "Bots today: {n} · Replies from these bots this month: {replies}.",
+      "verdict": "pass"
+    },
+    "de:settings.usagePage.unknown": {
+      "text": "Unbekannt",
+      "en": "Not known",
+      "verdict": "pass"
+    },
+    "de:settings.usagePage.unknownPayers": {
+      "text": "Wer aktuell zahlt, ist hier unbekannt: {names}.",
+      "en": "Current payer unknown for: {names}.",
+      "verdict": "pass"
+    },
+    "de:settings.usagePage.checking": {
+      "text": "Konten werden geprüft …",
+      "en": "Checking accounts…",
+      "verdict": "pass"
+    },
+    "de:settings.usagePage.noPlans": {
+      "text": "Bei keinem Abokonto angemeldet.",
+      "en": "No subscription account is signed in.",
+      "verdict": "pass"
+    },
+    "de:settings.usagePage.noKeys": {
+      "text": "Kein Bot antwortet mit einem deiner API-Schlüssel.",
+      "en": "No bot answers with an API key of yours.",
+      "verdict": "pass"
+    },
+    "de:settings.usagePage.noFlux": {
+      "text": "Flux Router ist nicht verbunden.",
+      "en": "Flux Router is not connected.",
+      "verdict": "pass"
+    },
+    "de:settings.usagePage.repliesPerDay": {
+      "text": "Antworten pro Tag: etwa {n}",
+      "en": "Replies per day: about {n}",
+      "verdict": "pass"
+    },
+    "de:settings.usagePage.counted": {
+      "text": "Antworten seit {date}: {replies} in {days} Tagen.",
+      "en": "Replies counted since {date}: {replies} over {days} days.",
+      "verdict": "pass"
+    },
+    "de:settings.usagePage.countedOne": {
+      "text": "Antworten am {date}, dem ersten Tag der Zählung: {replies}.",
+      "en": "Replies counted on {date}, the first counted day: {replies}.",
+      "verdict": "pass"
+    },
+    "de:settings.usagePage.noReplies": {
+      "text": "Diesen Monat gab es noch keine Antworten.",
+      "en": "No replies yet this month.",
+      "verdict": "pass"
+    },
+    "de:settings.usagePage.fluxPerDay": {
+      "text": "Aus den Flux-Router-Meldungen für den Abrechnungsmonat bis {date}: im Schnitt {amount} am Tag.",
+      "en": "Average from Flux Router’s reported usage through {date} of its billing month: {amount} per day.",
+      "verdict": "pass"
+    },
+    "de:settings.usagePage.routineDays": {
+      "text": "Routinenausführungen der letzten 7 Tage",
+      "en": "Routine runs, last 7 days",
+      "verdict": "pass"
+    },
+    "de:settings.usagePage.oneRunToday": {
+      "text": "Bisher {n} Routinenlauf heute",
+      "en": "{n} run so far today",
+      "verdict": "pass"
+    },
+    "de:settings.usagePage.runsToday": {
+      "text": "Bisher {n} Routinenläufe heute",
+      "en": "{n} runs so far today",
+      "verdict": "pass"
+    },
+    "de:settings.usagePage.typicalRuns": {
+      "text": "Läufe an einem typischen vollen Tag (Median der sechs Tage davor): {n}.",
+      "en": "Runs on a typical full day (median of the previous six days): {n}.",
+      "verdict": "pass"
+    },
+    "de:settings.usagePage.routineOnly": {
+      "text": "Die Balken zeigen nur Routinenläufe, keine Chats.",
+      "en": "Routine runs only. Chats are not in these bars.",
+      "verdict": "pass"
+    },
+    "de:settings.usagePage.noRuns": {
+      "text": "In den letzten 7 Tagen lief keine Routine.",
+      "en": "No routines ran in the last 7 days.",
+      "verdict": "pass"
+    },
+    "de:settings.usagePage.paidToday": {
+      "text": "Wer aktuell zahlt",
+      "en": "Current payer",
+      "verdict": "pass"
+    },
+    "de:settings.usagePage.byBot": {
+      "text": "Antworten nach Bot in diesem Monat",
+      "en": "Replies by bot, this month",
+      "verdict": "pass"
+    },
+    "de:settings.usagePage.byRoutine": {
+      "text": "Antworten nach Routine in diesem Monat",
+      "en": "Replies by routine, this month",
+      "verdict": "pass"
+    },
+    "de:settings.usagePage.varies": {
+      "text": "Je nach Bot",
+      "en": "Varies by bot",
+      "verdict": "pass"
+    },
+    "de:settings.usagePage.topFive": {
+      "text": "Nur die obersten 5 zeigen",
+      "en": "Show the top 5 only",
+      "verdict": "pass"
+    },
+    "de:settings.usagePage.showBots": {
+      "text": "Alle {n} Bots zeigen",
+      "en": "Show all {n} bots",
+      "verdict": "pass"
+    },
+    "de:settings.usagePage.sources": {
+      "text": "Woher die Messwerte kommen",
+      "en": "Where each reading comes from",
+      "verdict": "pass"
+    },
+    "de:settings.usagePage.sourceCodex": {
+      "text": "Meldet Messwerte bei der Abfrage einer laufenden Engine.",
+      "en": "Reports when a running engine is checked.",
+      "verdict": "pass"
+    },
+    "de:settings.usagePage.sourceClaude": {
+      "text": "Claude kann beim Antworten Messwerte melden.",
+      "en": "Claude can report during a reply.",
+      "verdict": "pass"
+    },
+    "de:settings.usagePage.sourceObserved": {
+      "text": "Meldet Messwerte nur, wenn eine Anfrage ein Limit erreicht.",
+      "en": "Reports only when a request hits a limit.",
+      "verdict": "pass"
+    },
+    "de:settings.usagePage.sourceKey": {
+      "text": "Dein Anbieter zeigt Beträge und Limits in deinem Konto.",
+      "en": "Your provider reports charges and limits in your account.",
+      "verdict": "pass"
+    },
+    "de:settings.usagePage.sourceFlux": {
+      "text": "Flux Router meldet den im Abrechnungsmonat genutzten Betrag.",
+      "en": "Flux Router reports the amount used in its billing month.",
+      "verdict": "pass"
+    },
+    "de:settings.usagePage.sourceHelp": {
+      "text": "Diese Seite weist darauf hin, wenn ein Konto keine Messwerte meldet.",
+      "en": "When an account reports no usage reading, this page says so.",
+      "verdict": "pass"
+    },
+    "de:settings.usagePage.fluxOld": {
+      "text": "Zuletzt gemeldet: {amount} am {date}.",
+      "en": "Last reported: {amount} on {date}.",
+      "verdict": "pass"
+    },
+    "de:settings.usagePage.closeHelp": {
+      "text": "Ab {percent}% Nutzung wird ein Limit als bald erreicht angezeigt.",
+      "en": "A limit is marked close at {percent}% usage or above.",
+      "verdict": "pass"
+    },
+    "de:settings.usagePage.keyProvider": {
+      "text": "Dein Anbieter rechnet die Nutzung deines Schlüssels direkt ab und zeigt Beträge und Limits in deinem Konto.",
+      "en": "Your provider bills key usage directly and shows charges and limits in your account.",
+      "verdict": "pass"
+    },
+    "es:settings.usagePage.limits": {
+      "text": "Tus límites actuales",
+      "en": "Your limits right now",
+      "verdict": "pass"
+    },
+    "es:settings.usagePage.reached": {
+      "text": "Al límite: {names}.",
+      "en": "At the limit: {names}.",
+      "verdict": "pass"
+    },
+    "es:settings.usagePage.close": {
+      "text": "Cerca del límite: {names}.",
+      "en": "Near the limit: {names}.",
+      "verdict": "pass"
+    },
+    "es:settings.usagePage.highest": {
+      "text": "Mayor uso actual: {name}.",
+      "en": "Highest current reading: {name}.",
+      "verdict": "pass"
+    },
+    "es:settings.usagePage.noCurrent": {
+      "text": "No hay datos actuales sobre los límites.",
+      "en": "No current limit readings.",
+      "verdict": "pass"
+    },
+    "es:settings.usagePage.refreshHint": {
+      "text": "Al actualizar se consultan los motores activos sin iniciar ninguna respuesta.",
+      "en": "Refresh checks running engines. It starts no reply.",
+      "verdict": "pass"
+    },
+    "es:settings.usagePage.fluxLimit": {
+      "text": "Límite mensual de Flux",
+      "en": "Monthly Flux limit",
+      "verdict": "pass"
+    },
+    "es:settings.usagePage.editLimit": {
+      "text": "Editar límite",
+      "en": "Edit limit",
+      "verdict": "pass"
+    },
+    "es:settings.usagePage.setLimit": {
+      "text": "Fijar un límite",
+      "en": "Set a limit",
+      "verdict": "pass"
+    },
+    "es:settings.usagePage.fluxUsed": {
+      "text": "Uso informado por Flux Router: {amount} de tu límite mensual de {limit}.",
+      "en": "Flux Router reports {amount} used of your {limit} monthly limit.",
+      "verdict": "pass"
+    },
+    "es:settings.usagePage.fluxNoLimit": {
+      "text": "Uso informado por Flux Router en su mes de facturación: {amount}. No hay un límite fijado.",
+      "en": "Flux Router reports {amount} used in its billing month. No limit set.",
+      "verdict": "pass"
+    },
+    "es:settings.usagePage.payerGroups": {
+      "text": "Quién paga",
+      "en": "Who pays",
+      "verdict": "pass"
+    },
+    "es:settings.usagePage.plans": {
+      "text": "Incluido en tus suscripciones",
+      "en": "Included in your subscriptions",
+      "verdict": "pass"
+    },
+    "es:settings.usagePage.covered": {
+      "text": "Cubierto",
+      "en": "Covered",
+      "verdict": "pass"
+    },
+    "es:settings.usagePage.coveredBy": {
+      "text": "Cubierto · {name}",
+      "en": "Covered · {name}",
+      "verdict": "pass"
+    },
+    "es:settings.usagePage.planExtras": {
+      "text": "Tu proveedor puede cobrar por el uso adicional si lo activaste.",
+      "en": "Your provider may charge for extra usage if you switched that on.",
+      "verdict": "pass"
+    },
+    "es:settings.usagePage.keys": {
+      "text": "Tus propias claves de API",
+      "en": "Your own API keys",
+      "verdict": "pass"
+    },
+    "es:settings.usagePage.keyBilled": {
+      "text": "{names} te cobra directamente por el uso de tu clave. Consulta los cargos y límites en tu cuenta con el proveedor.",
+      "en": "{names} bills your key usage directly. The charges and limits are in your provider account.",
+      "verdict": "pass"
+    },
+    "es:settings.usagePage.payerHistory": {
+      "text": "La agrupación muestra cómo se factura el uso actual de cada bot. Murage no registra quién pagó las respuestas anteriores.",
+      "en": "Grouped by how each bot’s usage is billed today. Murage does not record who paid for a past reply.",
+      "verdict": "pass"
+    },
+    "es:settings.usagePage.groupOne": {
+      "text": "Bots hoy: {n} · Respuestas de ese bot este mes: {replies}.",
+      "en": "Bots today: {n} · Replies from this bot this month: {replies}.",
+      "verdict": "pass"
+    },
+    "es:settings.usagePage.groupMany": {
+      "text": "Bots hoy: {n} · Respuestas de esos bots este mes: {replies}.",
+      "en": "Bots today: {n} · Replies from these bots this month: {replies}.",
+      "verdict": "pass"
+    },
+    "es:settings.usagePage.unknown": {
+      "text": "Desconocido",
+      "en": "Not known",
+      "verdict": "pass"
+    },
+    "es:settings.usagePage.unknownPayers": {
+      "text": "Sin información sobre quién paga: {names}.",
+      "en": "Current payer unknown for: {names}.",
+      "verdict": "pass"
+    },
+    "es:settings.usagePage.checking": {
+      "text": "Comprobando cuentas…",
+      "en": "Checking accounts…",
+      "verdict": "pass"
+    },
+    "es:settings.usagePage.noPlans": {
+      "text": "No hay ninguna cuenta de suscripción con sesión iniciada.",
+      "en": "No subscription account is signed in.",
+      "verdict": "pass"
+    },
+    "es:settings.usagePage.noKeys": {
+      "text": "Ningún bot responde con una clave de API tuya.",
+      "en": "No bot answers with an API key of yours.",
+      "verdict": "pass"
+    },
+    "es:settings.usagePage.noFlux": {
+      "text": "Flux Router no está conectado.",
+      "en": "Flux Router is not connected.",
+      "verdict": "pass"
+    },
+    "es:settings.usagePage.repliesPerDay": {
+      "text": "Respuestas al día: aproximadamente {n}",
+      "en": "Replies per day: about {n}",
+      "verdict": "pass"
+    },
+    "es:settings.usagePage.counted": {
+      "text": "Respuestas desde el {date}: {replies} en {days} días.",
+      "en": "Replies counted since {date}: {replies} over {days} days.",
+      "verdict": "pass"
+    },
+    "es:settings.usagePage.countedOne": {
+      "text": "Respuestas del primer día registrado, el {date}: {replies}.",
+      "en": "Replies counted on {date}, the first counted day: {replies}.",
+      "verdict": "pass"
+    },
+    "es:settings.usagePage.noReplies": {
+      "text": "Aún no hay respuestas este mes.",
+      "en": "No replies yet this month.",
+      "verdict": "pass"
+    },
+    "es:settings.usagePage.fluxPerDay": {
+      "text": "Promedio calculado con el uso que Flux Router informó en su mes de facturación hasta el {date}: {amount} al día.",
+      "en": "Average from Flux Router’s reported usage through {date} of its billing month: {amount} per day.",
+      "verdict": "pass"
+    },
+    "es:settings.usagePage.routineDays": {
+      "text": "Ejecuciones de rutinas en los últimos 7 días",
+      "en": "Routine runs, last 7 days",
+      "verdict": "pass"
+    },
+    "es:settings.usagePage.oneRunToday": {
+      "text": "{n} ejecución en lo que va del día",
+      "en": "{n} run so far today",
+      "verdict": "pass"
+    },
+    "es:settings.usagePage.runsToday": {
+      "text": "{n} ejecuciones en lo que va del día",
+      "en": "{n} runs so far today",
+      "verdict": "pass"
+    },
+    "es:settings.usagePage.typicalRuns": {
+      "text": "Ejecuciones en un día completo típico (mediana de los seis días anteriores): {n}.",
+      "en": "Runs on a typical full day (median of the previous six days): {n}.",
+      "verdict": "pass"
+    },
+    "es:settings.usagePage.routineOnly": {
+      "text": "Las barras solo muestran ejecuciones de rutinas. No incluyen chats.",
+      "en": "Routine runs only. Chats are not in these bars.",
+      "verdict": "pass"
+    },
+    "es:settings.usagePage.noRuns": {
+      "text": "No se ejecutaron rutinas en los últimos 7 días.",
+      "en": "No routines ran in the last 7 days.",
+      "verdict": "pass"
+    },
+    "es:settings.usagePage.paidToday": {
+      "text": "Quién paga hoy",
+      "en": "Current payer",
+      "verdict": "pass"
+    },
+    "es:settings.usagePage.byBot": {
+      "text": "Respuestas por bot este mes",
+      "en": "Replies by bot, this month",
+      "verdict": "pass"
+    },
+    "es:settings.usagePage.byRoutine": {
+      "text": "Respuestas por rutina este mes",
+      "en": "Replies by routine, this month",
+      "verdict": "pass"
+    },
+    "es:settings.usagePage.varies": {
+      "text": "Depende del bot",
+      "en": "Varies by bot",
+      "verdict": "pass"
+    },
+    "es:settings.usagePage.topFive": {
+      "text": "Mostrar solo los 5 primeros",
+      "en": "Show the top 5 only",
+      "verdict": "pass"
+    },
+    "es:settings.usagePage.showBots": {
+      "text": "Mostrar los {n} bots",
+      "en": "Show all {n} bots",
+      "verdict": "pass"
+    },
+    "es:settings.usagePage.sources": {
+      "text": "De dónde sale cada dato",
+      "en": "Where each reading comes from",
+      "verdict": "pass"
+    },
+    "es:settings.usagePage.sourceCodex": {
+      "text": "Informa cuando se comprueba un motor activo.",
+      "en": "Reports when a running engine is checked.",
+      "verdict": "pass"
+    },
+    "es:settings.usagePage.sourceClaude": {
+      "text": "Claude puede informar durante una respuesta.",
+      "en": "Claude can report during a reply.",
+      "verdict": "pass"
+    },
+    "es:settings.usagePage.sourceObserved": {
+      "text": "Solo informa cuando una solicitud alcanza el límite.",
+      "en": "Reports only when a request hits a limit.",
+      "verdict": "pass"
+    },
+    "es:settings.usagePage.sourceKey": {
+      "text": "Tu proveedor muestra los cargos y límites en tu cuenta.",
+      "en": "Your provider reports charges and limits in your account.",
+      "verdict": "pass"
+    },
+    "es:settings.usagePage.sourceFlux": {
+      "text": "Flux Router informa del importe usado en su mes de facturación.",
+      "en": "Flux Router reports the amount used in its billing month.",
+      "verdict": "pass"
+    },
+    "es:settings.usagePage.sourceHelp": {
+      "text": "Esta página indica si una cuenta no proporciona datos de uso.",
+      "en": "When an account reports no usage reading, this page says so.",
+      "verdict": "pass"
+    },
+    "es:settings.usagePage.fluxOld": {
+      "text": "Último dato: {amount} el {date}.",
+      "en": "Last reported: {amount} on {date}.",
+      "verdict": "pass"
+    },
+    "es:settings.usagePage.closeHelp": {
+      "text": "El límite se marca como cercano a partir del {percent}% de uso.",
+      "en": "A limit is marked close at {percent}% usage or above.",
+      "verdict": "pass"
+    },
+    "es:settings.usagePage.keyProvider": {
+      "text": "Tu proveedor te cobra directamente por el uso de la clave y muestra los cargos y límites en tu cuenta.",
+      "en": "Your provider bills key usage directly and shows charges and limits in your account.",
+      "verdict": "pass"
+    },
+    "fr:settings.usagePage.limits": {
+      "text": "Vos limites actuelles",
+      "en": "Your limits right now",
+      "verdict": "pass"
+    },
+    "fr:settings.usagePage.reached": {
+      "text": "À la limite : {names}.",
+      "en": "At the limit: {names}.",
+      "verdict": "pass"
+    },
+    "fr:settings.usagePage.close": {
+      "text": "Limite bientôt atteinte : {names}.",
+      "en": "Near the limit: {names}.",
+      "verdict": "pass"
+    },
+    "fr:settings.usagePage.highest": {
+      "text": "Mesure actuelle la plus élevée : {name}.",
+      "en": "Highest current reading: {name}.",
+      "verdict": "pass"
+    },
+    "fr:settings.usagePage.noCurrent": {
+      "text": "Aucune mesure actuelle des limites.",
+      "en": "No current limit readings.",
+      "verdict": "pass"
+    },
+    "fr:settings.usagePage.refreshHint": {
+      "text": "L’actualisation interroge les moteurs actifs sans lancer de réponse.",
+      "en": "Refresh checks running engines. It starts no reply.",
+      "verdict": "pass"
+    },
+    "fr:settings.usagePage.fluxLimit": {
+      "text": "Limite mensuelle de Flux",
+      "en": "Monthly Flux limit",
+      "verdict": "pass"
+    },
+    "fr:settings.usagePage.editLimit": {
+      "text": "Modifier la limite",
+      "en": "Edit limit",
+      "verdict": "pass"
+    },
+    "fr:settings.usagePage.setLimit": {
+      "text": "Définir une limite",
+      "en": "Set a limit",
+      "verdict": "pass"
+    },
+    "fr:settings.usagePage.fluxUsed": {
+      "text": "Montant indiqué par Flux Router : {amount} sur votre limite mensuelle de {limit}.",
+      "en": "Flux Router reports {amount} used of your {limit} monthly limit.",
+      "verdict": "pass"
+    },
+    "fr:settings.usagePage.fluxNoLimit": {
+      "text": "Montant indiqué par Flux Router pour son mois de facturation : {amount}. Aucune limite définie.",
+      "en": "Flux Router reports {amount} used in its billing month. No limit set.",
+      "verdict": "pass"
+    },
+    "fr:settings.usagePage.payerGroups": {
+      "text": "Qui paie",
+      "en": "Who pays",
+      "verdict": "pass"
+    },
+    "fr:settings.usagePage.plans": {
+      "text": "Inclus dans vos abonnements",
+      "en": "Included in your subscriptions",
+      "verdict": "pass"
+    },
+    "fr:settings.usagePage.covered": {
+      "text": "Inclus",
+      "en": "Covered",
+      "verdict": "pass"
+    },
+    "fr:settings.usagePage.coveredBy": {
+      "text": "Inclus · {name}",
+      "en": "Covered · {name}",
+      "verdict": "pass"
+    },
+    "fr:settings.usagePage.planExtras": {
+      "text": "Votre fournisseur peut facturer l’usage supplémentaire si vous l’avez activé.",
+      "en": "Your provider may charge for extra usage if you switched that on.",
+      "verdict": "pass"
+    },
+    "fr:settings.usagePage.keys": {
+      "text": "Vos propres clés API",
+      "en": "Your own API keys",
+      "verdict": "pass"
+    },
+    "fr:settings.usagePage.keyBilled": {
+      "text": "{names} vous facture directement l’utilisation de votre clé. Consultez les frais et les limites dans votre compte chez le fournisseur.",
+      "en": "{names} bills your key usage directly. The charges and limits are in your provider account.",
+      "verdict": "pass"
+    },
+    "fr:settings.usagePage.payerHistory": {
+      "text": "Les groupes indiquent comment l’utilisation de chaque bot est facturée aujourd’hui. Murage n’enregistre pas qui a payé les réponses précédentes.",
+      "en": "Grouped by how each bot’s usage is billed today. Murage does not record who paid for a past reply.",
+      "verdict": "pass"
+    },
+    "fr:settings.usagePage.groupOne": {
+      "text": "Bots aujourd’hui : {n} · Réponses de ce bot ce mois-ci : {replies}.",
+      "en": "Bots today: {n} · Replies from this bot this month: {replies}.",
+      "verdict": "pass"
+    },
+    "fr:settings.usagePage.groupMany": {
+      "text": "Bots aujourd’hui : {n} · Réponses de ces bots ce mois-ci : {replies}.",
+      "en": "Bots today: {n} · Replies from these bots this month: {replies}.",
+      "verdict": "pass"
+    },
+    "fr:settings.usagePage.unknown": {
+      "text": "Inconnu",
+      "en": "Not known",
+      "verdict": "pass"
+    },
+    "fr:settings.usagePage.unknownPayers": {
+      "text": "Payeur actuel inconnu : {names}.",
+      "en": "Current payer unknown for: {names}.",
+      "verdict": "pass"
+    },
+    "fr:settings.usagePage.checking": {
+      "text": "Vérification des comptes…",
+      "en": "Checking accounts…",
+      "verdict": "pass"
+    },
+    "fr:settings.usagePage.noPlans": {
+      "text": "Aucune session ouverte sur un compte avec abonnement.",
+      "en": "No subscription account is signed in.",
+      "verdict": "pass"
+    },
+    "fr:settings.usagePage.noKeys": {
+      "text": "Aucun bot ne répond avec une de vos clés API.",
+      "en": "No bot answers with an API key of yours.",
+      "verdict": "pass"
+    },
+    "fr:settings.usagePage.noFlux": {
+      "text": "Flux Router n’est pas connecté.",
+      "en": "Flux Router is not connected.",
+      "verdict": "pass"
+    },
+    "fr:settings.usagePage.repliesPerDay": {
+      "text": "Réponses par jour : environ {n}",
+      "en": "Replies per day: about {n}",
+      "verdict": "pass"
+    },
+    "fr:settings.usagePage.counted": {
+      "text": "Réponses depuis le {date} : {replies} en {days} jours.",
+      "en": "Replies counted since {date}: {replies} over {days} days.",
+      "verdict": "pass"
+    },
+    "fr:settings.usagePage.countedOne": {
+      "text": "Réponses du premier jour comptabilisé, le {date} : {replies}.",
+      "en": "Replies counted on {date}, the first counted day: {replies}.",
+      "verdict": "pass"
+    },
+    "fr:settings.usagePage.noReplies": {
+      "text": "Aucune réponse pour l’instant ce mois-ci.",
+      "en": "No replies yet this month.",
+      "verdict": "pass"
+    },
+    "fr:settings.usagePage.fluxPerDay": {
+      "text": "Moyenne d’après les données de Flux Router pour son mois de facturation jusqu’au {date} : {amount} par jour.",
+      "en": "Average from Flux Router’s reported usage through {date} of its billing month: {amount} per day.",
+      "verdict": "pass"
+    },
+    "fr:settings.usagePage.routineDays": {
+      "text": "Exécutions des routines sur les 7 derniers jours",
+      "en": "Routine runs, last 7 days",
+      "verdict": "pass"
+    },
+    "fr:settings.usagePage.oneRunToday": {
+      "text": "{n} exécution depuis le début de la journée",
+      "en": "{n} run so far today",
+      "verdict": "pass"
+    },
+    "fr:settings.usagePage.runsToday": {
+      "text": "{n} exécutions depuis le début de la journée",
+      "en": "{n} runs so far today",
+      "verdict": "pass"
+    },
+    "fr:settings.usagePage.typicalRuns": {
+      "text": "Exécutions pour une journée complète habituelle (médiane des six jours précédents) : {n}.",
+      "en": "Runs on a typical full day (median of the previous six days): {n}.",
+      "verdict": "pass"
+    },
+    "fr:settings.usagePage.routineOnly": {
+      "text": "Les barres indiquent uniquement les exécutions de routines. Les discussions n’y figurent pas.",
+      "en": "Routine runs only. Chats are not in these bars.",
+      "verdict": "pass"
+    },
+    "fr:settings.usagePage.noRuns": {
+      "text": "Aucune routine ne s’est exécutée au cours des 7 derniers jours.",
+      "en": "No routines ran in the last 7 days.",
+      "verdict": "pass"
+    },
+    "fr:settings.usagePage.paidToday": {
+      "text": "Payeur actuel",
+      "en": "Current payer",
+      "verdict": "pass"
+    },
+    "fr:settings.usagePage.byBot": {
+      "text": "Réponses par bot ce mois-ci",
+      "en": "Replies by bot, this month",
+      "verdict": "pass"
+    },
+    "fr:settings.usagePage.byRoutine": {
+      "text": "Réponses par routine ce mois-ci",
+      "en": "Replies by routine, this month",
+      "verdict": "pass"
+    },
+    "fr:settings.usagePage.varies": {
+      "text": "Selon le bot",
+      "en": "Varies by bot",
+      "verdict": "pass"
+    },
+    "fr:settings.usagePage.topFive": {
+      "text": "Afficher uniquement les 5 premiers",
+      "en": "Show the top 5 only",
+      "verdict": "pass"
+    },
+    "fr:settings.usagePage.showBots": {
+      "text": "Afficher les {n} bots",
+      "en": "Show all {n} bots",
+      "verdict": "pass"
+    },
+    "fr:settings.usagePage.sources": {
+      "text": "Origine des mesures",
+      "en": "Where each reading comes from",
+      "verdict": "pass"
+    },
+    "fr:settings.usagePage.sourceCodex": {
+      "text": "Fournit une mesure lorsqu’un moteur actif est interrogé.",
+      "en": "Reports when a running engine is checked.",
+      "verdict": "pass"
+    },
+    "fr:settings.usagePage.sourceClaude": {
+      "text": "Claude peut fournir une mesure pendant une réponse.",
+      "en": "Claude can report during a reply.",
+      "verdict": "pass"
+    },
+    "fr:settings.usagePage.sourceObserved": {
+      "text": "Fournit une mesure uniquement lorsqu’une demande atteint une limite.",
+      "en": "Reports only when a request hits a limit.",
+      "verdict": "pass"
+    },
+    "fr:settings.usagePage.sourceKey": {
+      "text": "Votre fournisseur indique les frais et les limites dans votre compte.",
+      "en": "Your provider reports charges and limits in your account.",
+      "verdict": "pass"
+    },
+    "fr:settings.usagePage.sourceFlux": {
+      "text": "Flux Router indique le montant utilisé au cours de son mois de facturation.",
+      "en": "Flux Router reports the amount used in its billing month.",
+      "verdict": "pass"
+    },
+    "fr:settings.usagePage.sourceHelp": {
+      "text": "Cette page indique lorsqu’un compte ne communique aucun relevé d’usage.",
+      "en": "When an account reports no usage reading, this page says so.",
+      "verdict": "pass"
+    },
+    "fr:settings.usagePage.fluxOld": {
+      "text": "Dernier relevé : {amount} le {date}.",
+      "en": "Last reported: {amount} on {date}.",
+      "verdict": "pass"
+    },
+    "fr:settings.usagePage.closeHelp": {
+      "text": "À partir de {percent}% d’utilisation, la limite est signalée comme proche.",
+      "en": "A limit is marked close at {percent}% usage or above.",
+      "verdict": "pass"
+    },
+    "fr:settings.usagePage.keyProvider": {
+      "text": "Votre fournisseur facture directement l’utilisation de votre clé et indique les frais et les limites dans votre compte.",
+      "en": "Your provider bills key usage directly and shows charges and limits in your account.",
+      "verdict": "pass"
+    },
+    "hi:settings.usagePage.limits": {
+      "text": "आपकी मौजूदा सीमाएँ",
+      "en": "Your limits right now",
+      "verdict": "pass"
+    },
+    "hi:settings.usagePage.reached": {
+      "text": "जहाँ सीमा पूरी हो चुकी है: {names}।",
+      "en": "At the limit: {names}.",
+      "verdict": "pass"
+    },
+    "hi:settings.usagePage.close": {
+      "text": "जहाँ सीमा करीब है: {names}।",
+      "en": "Near the limit: {names}.",
+      "verdict": "pass"
+    },
+    "hi:settings.usagePage.highest": {
+      "text": "सबसे अधिक मौजूदा उपयोग: {name}।",
+      "en": "Highest current reading: {name}.",
+      "verdict": "pass"
+    },
+    "hi:settings.usagePage.noCurrent": {
+      "text": "सीमाओं का कोई मौजूदा आँकड़ा उपलब्ध नहीं है।",
+      "en": "No current limit readings.",
+      "verdict": "pass"
+    },
+    "hi:settings.usagePage.refreshHint": {
+      "text": "रीफ़्रेश चालू इंजनों से जानकारी लेता है। इससे कोई जवाब शुरू नहीं होता।",
+      "en": "Refresh checks running engines. It starts no reply.",
+      "verdict": "pass"
+    },
+    "hi:settings.usagePage.fluxLimit": {
+      "text": "Flux की मासिक सीमा",
+      "en": "Monthly Flux limit",
+      "verdict": "pass"
+    },
+    "hi:settings.usagePage.editLimit": {
+      "text": "सीमा बदलें",
+      "en": "Edit limit",
+      "verdict": "pass"
+    },
+    "hi:settings.usagePage.setLimit": {
+      "text": "सीमा तय करें",
+      "en": "Set a limit",
+      "verdict": "pass"
+    },
+    "hi:settings.usagePage.fluxUsed": {
+      "text": "Flux Router के अनुसार, आपकी {limit} की मासिक सीमा में से {amount} का उपयोग हुआ।",
+      "en": "Flux Router reports {amount} used of your {limit} monthly limit.",
+      "verdict": "pass"
+    },
+    "hi:settings.usagePage.fluxNoLimit": {
+      "text": "Flux Router के अनुसार, उसके बिलिंग महीने में {amount} का उपयोग हुआ। कोई सीमा तय नहीं है।",
+      "en": "Flux Router reports {amount} used in its billing month. No limit set.",
+      "verdict": "pass"
+    },
+    "hi:settings.usagePage.payerGroups": {
+      "text": "भुगतान कौन करता है",
+      "en": "Who pays",
+      "verdict": "pass"
+    },
+    "hi:settings.usagePage.plans": {
+      "text": "आपकी सदस्यताओं में शामिल",
+      "en": "Included in your subscriptions",
+      "verdict": "pass"
+    },
+    "hi:settings.usagePage.covered": {
+      "text": "शामिल",
+      "en": "Covered",
+      "verdict": "pass"
+    },
+    "hi:settings.usagePage.coveredBy": {
+      "text": "शामिल · {name}",
+      "en": "Covered · {name}",
+      "verdict": "pass"
+    },
+    "hi:settings.usagePage.planExtras": {
+      "text": "अगर आपने अतिरिक्त उपयोग चालू किया है, तो आपका प्रदाता उसका शुल्क ले सकता है।",
+      "en": "Your provider may charge for extra usage if you switched that on.",
+      "verdict": "pass"
+    },
+    "hi:settings.usagePage.keys": {
+      "text": "आपकी अपनी API कुंजियाँ",
+      "en": "Your own API keys",
+      "verdict": "pass"
+    },
+    "hi:settings.usagePage.keyBilled": {
+      "text": "{names} आपकी कुंजी के उपयोग का शुल्क सीधे लेता है। शुल्क और सीमाएँ उस प्रदाता के साथ आपके खाते में दिखाई देती हैं।",
+      "en": "{names} bills your key usage directly. The charges and limits are in your provider account.",
+      "verdict": "pass"
+    },
+    "hi:settings.usagePage.payerHistory": {
+      "text": "समूह बताते हैं कि आज हर बॉट के उपयोग का बिल कैसे बनता है। Murage पुराने जवाबों का भुगतान किसने किया, यह दर्ज नहीं करता।",
+      "en": "Grouped by how each bot’s usage is billed today. Murage does not record who paid for a past reply.",
+      "verdict": "pass"
+    },
+    "hi:settings.usagePage.groupOne": {
+      "text": "आज बॉट की संख्या: {n} · इस बॉट के इस महीने के जवाब: {replies}।",
+      "en": "Bots today: {n} · Replies from this bot this month: {replies}.",
+      "verdict": "pass"
+    },
+    "hi:settings.usagePage.groupMany": {
+      "text": "आज बॉट की संख्या: {n} · इन बॉट्स के इस महीने के जवाब: {replies}।",
+      "en": "Bots today: {n} · Replies from these bots this month: {replies}.",
+      "verdict": "pass"
+    },
+    "hi:settings.usagePage.unknown": {
+      "text": "पता नहीं",
+      "en": "Not known",
+      "verdict": "pass"
+    },
+    "hi:settings.usagePage.unknownPayers": {
+      "text": "फ़िलहाल भुगतान कौन करता है, पता नहीं: {names}।",
+      "en": "Current payer unknown for: {names}.",
+      "verdict": "pass"
+    },
+    "hi:settings.usagePage.checking": {
+      "text": "खातों की जाँच हो रही है…",
+      "en": "Checking accounts…",
+      "verdict": "pass"
+    },
+    "hi:settings.usagePage.noPlans": {
+      "text": "किसी सदस्यता वाले खाते में साइन इन नहीं है।",
+      "en": "No subscription account is signed in.",
+      "verdict": "pass"
+    },
+    "hi:settings.usagePage.noKeys": {
+      "text": "कोई बॉट आपकी API कुंजी से जवाब नहीं देता।",
+      "en": "No bot answers with an API key of yours.",
+      "verdict": "pass"
+    },
+    "hi:settings.usagePage.noFlux": {
+      "text": "Flux Router कनेक्ट नहीं है।",
+      "en": "Flux Router is not connected.",
+      "verdict": "pass"
+    },
+    "hi:settings.usagePage.repliesPerDay": {
+      "text": "रोज़ लगभग {n} जवाब",
+      "en": "Replies per day: about {n}",
+      "verdict": "pass"
+    },
+    "hi:settings.usagePage.counted": {
+      "text": "{date} से {days} दिनों में {replies} जवाब।",
+      "en": "Replies counted since {date}: {replies} over {days} days.",
+      "verdict": "pass"
+    },
+    "hi:settings.usagePage.countedOne": {
+      "text": "गिनती के पहले दिन, {date} को, {replies} जवाब।",
+      "en": "Replies counted on {date}, the first counted day: {replies}.",
+      "verdict": "pass"
+    },
+    "hi:settings.usagePage.noReplies": {
+      "text": "इस महीने अब तक कोई जवाब नहीं है।",
+      "en": "No replies yet this month.",
+      "verdict": "pass"
+    },
+    "hi:settings.usagePage.fluxPerDay": {
+      "text": "Flux Router के बिलिंग महीने में {date} तक उसके द्वारा बताई गई राशि का दैनिक औसत: {amount}।",
+      "en": "Average from Flux Router’s reported usage through {date} of its billing month: {amount} per day.",
+      "verdict": "pass"
+    },
+    "hi:settings.usagePage.routineDays": {
+      "text": "पिछले 7 दिनों में रूटीन के रन",
+      "en": "Routine runs, last 7 days",
+      "verdict": "pass"
+    },
+    "hi:settings.usagePage.oneRunToday": {
+      "text": "आज अब तक {n} रन",
+      "en": "{n} run so far today",
+      "verdict": "pass"
+    },
+    "hi:settings.usagePage.runsToday": {
+      "text": "आज अब तक कुल {n} रन",
+      "en": "{n} runs so far today",
+      "verdict": "pass"
+    },
+    "hi:settings.usagePage.typicalRuns": {
+      "text": "एक सामान्य पूरे दिन में रन की संख्या (पिछले छह दिनों की माध्यिका): {n}।",
+      "en": "Runs on a typical full day (median of the previous six days): {n}.",
+      "verdict": "pass"
+    },
+    "hi:settings.usagePage.routineOnly": {
+      "text": "इस चार्ट में सिर्फ़ रूटीन के रन दिखाए गए हैं। चैट शामिल नहीं हैं।",
+      "en": "Routine runs only. Chats are not in these bars.",
+      "verdict": "pass"
+    },
+    "hi:settings.usagePage.noRuns": {
+      "text": "पिछले 7 दिनों में कोई रूटीन नहीं चला।",
+      "en": "No routines ran in the last 7 days.",
+      "verdict": "pass"
+    },
+    "hi:settings.usagePage.paidToday": {
+      "text": "फ़िलहाल भुगतान कौन करता है",
+      "en": "Current payer",
+      "verdict": "pass"
+    },
+    "hi:settings.usagePage.byBot": {
+      "text": "इस महीने बॉट के अनुसार जवाब",
+      "en": "Replies by bot, this month",
+      "verdict": "pass"
+    },
+    "hi:settings.usagePage.byRoutine": {
+      "text": "इस महीने रूटीन के अनुसार जवाब",
+      "en": "Replies by routine, this month",
+      "verdict": "pass"
+    },
+    "hi:settings.usagePage.varies": {
+      "text": "बॉट के अनुसार अलग",
+      "en": "Varies by bot",
+      "verdict": "pass"
+    },
+    "hi:settings.usagePage.topFive": {
+      "text": "केवल शीर्ष 5 दिखाएँ",
+      "en": "Show the top 5 only",
+      "verdict": "pass"
+    },
+    "hi:settings.usagePage.showBots": {
+      "text": "सभी {n} बॉट दिखाएँ",
+      "en": "Show all {n} bots",
+      "verdict": "pass"
+    },
+    "hi:settings.usagePage.sources": {
+      "text": "हर आँकड़ा कहाँ से आता है",
+      "en": "Where each reading comes from",
+      "verdict": "pass"
+    },
+    "hi:settings.usagePage.sourceCodex": {
+      "text": "चालू इंजन की जाँच होने पर जानकारी देता है।",
+      "en": "Reports when a running engine is checked.",
+      "verdict": "pass"
+    },
+    "hi:settings.usagePage.sourceClaude": {
+      "text": "Claude जवाब देते समय जानकारी दे सकता है।",
+      "en": "Claude can report during a reply.",
+      "verdict": "pass"
+    },
+    "hi:settings.usagePage.sourceObserved": {
+      "text": "किसी अनुरोध के सीमा तक पहुँचने पर ही जानकारी देता है।",
+      "en": "Reports only when a request hits a limit.",
+      "verdict": "pass"
+    },
+    "hi:settings.usagePage.sourceKey": {
+      "text": "आपका प्रदाता आपके खाते में शुल्क और सीमाएँ दिखाता है।",
+      "en": "Your provider reports charges and limits in your account.",
+      "verdict": "pass"
+    },
+    "hi:settings.usagePage.sourceFlux": {
+      "text": "Flux Router अपने बिलिंग महीने में उपयोग की गई राशि बताता है।",
+      "en": "Flux Router reports the amount used in its billing month.",
+      "verdict": "pass"
+    },
+    "hi:settings.usagePage.sourceHelp": {
+      "text": "अगर कोई खाता उपयोग का आँकड़ा नहीं देता, तो यह पेज बताता है।",
+      "en": "When an account reports no usage reading, this page says so.",
+      "verdict": "pass"
+    },
+    "hi:settings.usagePage.fluxOld": {
+      "text": "आखिरी रिपोर्ट: {date} को {amount}।",
+      "en": "Last reported: {amount} on {date}.",
+      "verdict": "pass"
+    },
+    "hi:settings.usagePage.closeHelp": {
+      "text": "{percent}% या उससे अधिक इस्तेमाल होने पर सीमा करीब मानी जाती है।",
+      "en": "A limit is marked close at {percent}% usage or above.",
+      "verdict": "pass"
+    },
+    "hi:settings.usagePage.keyProvider": {
+      "text": "आपका प्रदाता कुंजी के उपयोग का शुल्क सीधे लेता है। शुल्क और सीमाएँ उस प्रदाता के साथ आपके खाते में दिखाई देती हैं।",
+      "en": "Your provider bills key usage directly and shows charges and limits in your account.",
+      "verdict": "pass"
+    },
+    "ja:settings.usagePage.limits": {
+      "text": "現在の上限",
+      "en": "Your limits right now",
+      "verdict": "pass"
+    },
+    "ja:settings.usagePage.reached": {
+      "text": "上限に達しました：{names}。",
+      "en": "At the limit: {names}.",
+      "verdict": "pass"
+    },
+    "ja:settings.usagePage.close": {
+      "text": "上限に近づいています：{names}。",
+      "en": "Near the limit: {names}.",
+      "verdict": "pass"
+    },
+    "ja:settings.usagePage.highest": {
+      "text": "現在の使用率が最も高い項目：{name}。",
+      "en": "Highest current reading: {name}.",
+      "verdict": "pass"
+    },
+    "ja:settings.usagePage.noCurrent": {
+      "text": "現在の上限に対する使用状況のデータがありません。",
+      "en": "No current limit readings.",
+      "verdict": "pass"
+    },
+    "ja:settings.usagePage.refreshHint": {
+      "text": "更新では稼働中のエンジンを確認します。返信は開始しません。",
+      "en": "Refresh checks running engines. It starts no reply.",
+      "verdict": "pass"
+    },
+    "ja:settings.usagePage.fluxLimit": {
+      "text": "Flux の月間上限",
+      "en": "Monthly Flux limit",
+      "verdict": "pass"
+    },
+    "ja:settings.usagePage.editLimit": {
+      "text": "上限を編集",
+      "en": "Edit limit",
+      "verdict": "pass"
+    },
+    "ja:settings.usagePage.setLimit": {
+      "text": "上限を設定",
+      "en": "Set a limit",
+      "verdict": "pass"
+    },
+    "ja:settings.usagePage.fluxUsed": {
+      "text": "Flux Router の報告では、月間上限 {limit} のうち {amount} を使用しました。",
+      "en": "Flux Router reports {amount} used of your {limit} monthly limit.",
+      "verdict": "pass"
+    },
+    "ja:settings.usagePage.fluxNoLimit": {
+      "text": "Flux Router が報告した請求月の利用額は {amount} です。上限は未設定です。",
+      "en": "Flux Router reports {amount} used in its billing month. No limit set.",
+      "verdict": "pass"
+    },
+    "ja:settings.usagePage.payerGroups": {
+      "text": "支払い元",
+      "en": "Who pays",
+      "verdict": "pass"
+    },
+    "ja:settings.usagePage.plans": {
+      "text": "サブスクリプションに含まれる利用",
+      "en": "Included in your subscriptions",
+      "verdict": "pass"
+    },
+    "ja:settings.usagePage.covered": {
+      "text": "対象内",
+      "en": "Covered",
+      "verdict": "pass"
+    },
+    "ja:settings.usagePage.coveredBy": {
+      "text": "対象内 · {name}",
+      "en": "Covered · {name}",
+      "verdict": "pass"
+    },
+    "ja:settings.usagePage.planExtras": {
+      "text": "追加利用を有効にしている場合、プロバイダーから追加料金が請求されることがあります。",
+      "en": "Your provider may charge for extra usage if you switched that on.",
+      "verdict": "pass"
+    },
+    "ja:settings.usagePage.keys": {
+      "text": "自分の API キー",
+      "en": "Your own API keys",
+      "verdict": "pass"
+    },
+    "ja:settings.usagePage.keyBilled": {
+      "text": "キーの利用分は {names} から直接請求されます。料金と上限はプロバイダーのアカウントで確認できます。",
+      "en": "{names} bills your key usage directly. The charges and limits are in your provider account.",
+      "verdict": "pass"
+    },
+    "ja:settings.usagePage.payerHistory": {
+      "text": "各ボットの利用分が現在どう請求されるかに基づいて分類しています。Murage は過去の返信の支払い元を記録しません。",
+      "en": "Grouped by how each bot’s usage is billed today. Murage does not record who paid for a past reply.",
+      "verdict": "pass"
+    },
+    "ja:settings.usagePage.groupOne": {
+      "text": "現在 {n} ボット · 今月このボットから {replies} 件の返信。",
+      "en": "Bots today: {n} · Replies from this bot this month: {replies}.",
+      "verdict": "pass"
+    },
+    "ja:settings.usagePage.groupMany": {
+      "text": "現在 {n} ボット · 今月これらのボットから {replies} 件の返信。",
+      "en": "Bots today: {n} · Replies from these bots this month: {replies}.",
+      "verdict": "pass"
+    },
+    "ja:settings.usagePage.unknown": {
+      "text": "不明",
+      "en": "Not known",
+      "verdict": "pass"
+    },
+    "ja:settings.usagePage.unknownPayers": {
+      "text": "次のボットの現在の支払い元は不明です：{names}。",
+      "en": "Current payer unknown for: {names}.",
+      "verdict": "pass"
+    },
+    "ja:settings.usagePage.checking": {
+      "text": "アカウントを確認中…",
+      "en": "Checking accounts…",
+      "verdict": "pass"
+    },
+    "ja:settings.usagePage.noPlans": {
+      "text": "サブスクリプションのアカウントにサインインしていません。",
+      "en": "No subscription account is signed in.",
+      "verdict": "pass"
+    },
+    "ja:settings.usagePage.noKeys": {
+      "text": "自分の API キーで返信するボットはありません。",
+      "en": "No bot answers with an API key of yours.",
+      "verdict": "pass"
+    },
+    "ja:settings.usagePage.noFlux": {
+      "text": "Flux Router に接続していません。",
+      "en": "Flux Router is not connected.",
+      "verdict": "pass"
+    },
+    "ja:settings.usagePage.repliesPerDay": {
+      "text": "1 日あたり約 {n} 件の返信",
+      "en": "Replies per day: about {n}",
+      "verdict": "pass"
+    },
+    "ja:settings.usagePage.counted": {
+      "text": "{date} から {days} 日間で {replies} 件の返信。",
+      "en": "Replies counted since {date}: {replies} over {days} days.",
+      "verdict": "pass"
+    },
+    "ja:settings.usagePage.countedOne": {
+      "text": "最初の集計日（{date}）の返信数：{replies} 件。",
+      "en": "Replies counted on {date}, the first counted day: {replies}.",
+      "verdict": "pass"
+    },
+    "ja:settings.usagePage.noReplies": {
+      "text": "今月はまだ返信がありません。",
+      "en": "No replies yet this month.",
+      "verdict": "pass"
+    },
+    "ja:settings.usagePage.fluxPerDay": {
+      "text": "Flux Router の報告に基づく請求月の {date} までの平均：1 日あたり {amount}。",
+      "en": "Average from Flux Router’s reported usage through {date} of its billing month: {amount} per day.",
+      "verdict": "pass"
+    },
+    "ja:settings.usagePage.routineDays": {
+      "text": "過去 7 日間のルーチン実行",
+      "en": "Routine runs, last 7 days",
+      "verdict": "pass"
+    },
+    "ja:settings.usagePage.oneRunToday": {
+      "text": "今日これまでに {n} 回実行",
+      "en": "{n} run so far today",
+      "verdict": "pass"
+    },
+    "ja:settings.usagePage.runsToday": {
+      "text": "今日これまでの実行回数：{n} 回",
+      "en": "{n} runs so far today",
+      "verdict": "pass"
+    },
+    "ja:settings.usagePage.typicalRuns": {
+      "text": "通常の 1 日は {n} 回実行します。これは直前 6 日間の中央値です。",
+      "en": "Runs on a typical full day (median of the previous six days): {n}.",
+      "verdict": "pass"
+    },
+    "ja:settings.usagePage.routineOnly": {
+      "text": "棒グラフはルーチンの実行のみを示し、チャットは含みません。",
+      "en": "Routine runs only. Chats are not in these bars.",
+      "verdict": "pass"
+    },
+    "ja:settings.usagePage.noRuns": {
+      "text": "過去 7 日間に実行されたルーチンはありません。",
+      "en": "No routines ran in the last 7 days.",
+      "verdict": "pass"
+    },
+    "ja:settings.usagePage.paidToday": {
+      "text": "現在の支払い元",
+      "en": "Current payer",
+      "verdict": "pass"
+    },
+    "ja:settings.usagePage.byBot": {
+      "text": "今月のボット別返信数",
+      "en": "Replies by bot, this month",
+      "verdict": "pass"
+    },
+    "ja:settings.usagePage.byRoutine": {
+      "text": "今月のルーチン別返信数",
+      "en": "Replies by routine, this month",
+      "verdict": "pass"
+    },
+    "ja:settings.usagePage.varies": {
+      "text": "ボットによって異なります",
+      "en": "Varies by bot",
+      "verdict": "pass"
+    },
+    "ja:settings.usagePage.topFive": {
+      "text": "上位 5 件のみ表示",
+      "en": "Show the top 5 only",
+      "verdict": "pass"
+    },
+    "ja:settings.usagePage.showBots": {
+      "text": "すべての {n} ボットを表示",
+      "en": "Show all {n} bots",
+      "verdict": "pass"
+    },
+    "ja:settings.usagePage.sources": {
+      "text": "各使用データの取得元",
+      "en": "Where each reading comes from",
+      "verdict": "pass"
+    },
+    "ja:settings.usagePage.sourceCodex": {
+      "text": "稼働中のエンジンを確認したときに報告します。",
+      "en": "Reports when a running engine is checked.",
+      "verdict": "pass"
+    },
+    "ja:settings.usagePage.sourceClaude": {
+      "text": "Claude は返信中に使用状況を報告することがあります。",
+      "en": "Claude can report during a reply.",
+      "verdict": "pass"
+    },
+    "ja:settings.usagePage.sourceObserved": {
+      "text": "リクエストが上限に達した場合にのみ報告します。",
+      "en": "Reports only when a request hits a limit.",
+      "verdict": "pass"
+    },
+    "ja:settings.usagePage.sourceKey": {
+      "text": "料金と上限はプロバイダーのアカウントに表示されます。",
+      "en": "Your provider reports charges and limits in your account.",
+      "verdict": "pass"
+    },
+    "ja:settings.usagePage.sourceFlux": {
+      "text": "Flux Router が請求月の利用額を報告します。",
+      "en": "Flux Router reports the amount used in its billing month.",
+      "verdict": "pass"
+    },
+    "ja:settings.usagePage.sourceHelp": {
+      "text": "使用状況の報告がないアカウントは、このページにその旨を表示します。",
+      "en": "When an account reports no usage reading, this page says so.",
+      "verdict": "pass"
+    },
+    "ja:settings.usagePage.fluxOld": {
+      "text": "最新の報告：{date} に {amount}。",
+      "en": "Last reported: {amount} on {date}.",
+      "verdict": "pass"
+    },
+    "ja:settings.usagePage.closeHelp": {
+      "text": "使用率が {percent}% 以上になると上限が近いと表示します。",
+      "en": "A limit is marked close at {percent}% usage or above.",
+      "verdict": "pass"
+    },
+    "ja:settings.usagePage.keyProvider": {
+      "text": "キーの利用分はプロバイダーから直接請求されます。料金と上限はそのアカウントに表示されます。",
+      "en": "Your provider bills key usage directly and shows charges and limits in your account.",
+      "verdict": "pass"
+    },
+    "pt-br:settings.usagePage.limits": {
+      "text": "Seus limites atuais",
+      "en": "Your limits right now",
+      "verdict": "pass"
+    },
+    "pt-br:settings.usagePage.reached": {
+      "text": "No limite: {names}.",
+      "en": "At the limit: {names}.",
+      "verdict": "pass"
+    },
+    "pt-br:settings.usagePage.close": {
+      "text": "Perto do limite: {names}.",
+      "en": "Near the limit: {names}.",
+      "verdict": "pass"
+    },
+    "pt-br:settings.usagePage.highest": {
+      "text": "Maior leitura atual: {name}.",
+      "en": "Highest current reading: {name}.",
+      "verdict": "pass"
+    },
+    "pt-br:settings.usagePage.noCurrent": {
+      "text": "Sem leituras atuais dos limites.",
+      "en": "No current limit readings.",
+      "verdict": "pass"
+    },
+    "pt-br:settings.usagePage.refreshHint": {
+      "text": "A atualização consulta os mecanismos em execução sem iniciar nenhuma resposta.",
+      "en": "Refresh checks running engines. It starts no reply.",
+      "verdict": "pass"
+    },
+    "pt-br:settings.usagePage.fluxLimit": {
+      "text": "Limite mensal do Flux",
+      "en": "Monthly Flux limit",
+      "verdict": "pass"
+    },
+    "pt-br:settings.usagePage.editLimit": {
+      "text": "Editar limite",
+      "en": "Edit limit",
+      "verdict": "pass"
+    },
+    "pt-br:settings.usagePage.setLimit": {
+      "text": "Definir um limite",
+      "en": "Set a limit",
+      "verdict": "pass"
+    },
+    "pt-br:settings.usagePage.fluxUsed": {
+      "text": "Uso informado pelo Flux Router: {amount} do seu limite mensal de {limit}.",
+      "en": "Flux Router reports {amount} used of your {limit} monthly limit.",
+      "verdict": "pass"
+    },
+    "pt-br:settings.usagePage.fluxNoLimit": {
+      "text": "Uso informado pelo Flux Router no seu mês de cobrança: {amount}. Nenhum limite definido.",
+      "en": "Flux Router reports {amount} used in its billing month. No limit set.",
+      "verdict": "pass"
+    },
+    "pt-br:settings.usagePage.payerGroups": {
+      "text": "Quem paga",
+      "en": "Who pays",
+      "verdict": "pass"
+    },
+    "pt-br:settings.usagePage.plans": {
+      "text": "Incluído nas suas assinaturas",
+      "en": "Included in your subscriptions",
+      "verdict": "pass"
+    },
+    "pt-br:settings.usagePage.covered": {
+      "text": "Coberto",
+      "en": "Covered",
+      "verdict": "pass"
+    },
+    "pt-br:settings.usagePage.coveredBy": {
+      "text": "Coberto · {name}",
+      "en": "Covered · {name}",
+      "verdict": "pass"
+    },
+    "pt-br:settings.usagePage.planExtras": {
+      "text": "Seu provedor pode cobrar pelo uso extra se você tiver ativado essa opção.",
+      "en": "Your provider may charge for extra usage if you switched that on.",
+      "verdict": "pass"
+    },
+    "pt-br:settings.usagePage.keys": {
+      "text": "Suas próprias chaves de API",
+      "en": "Your own API keys",
+      "verdict": "pass"
+    },
+    "pt-br:settings.usagePage.keyBilled": {
+      "text": "{names} cobra diretamente pelo uso da sua chave. Confira cobranças e limites na sua conta com o provedor.",
+      "en": "{names} bills your key usage directly. The charges and limits are in your provider account.",
+      "verdict": "pass"
+    },
+    "pt-br:settings.usagePage.payerHistory": {
+      "text": "Os grupos mostram como o uso de cada bot é cobrado hoje. O Murage não registra quem pagou por respostas anteriores.",
+      "en": "Grouped by how each bot’s usage is billed today. Murage does not record who paid for a past reply.",
+      "verdict": "pass"
+    },
+    "pt-br:settings.usagePage.groupOne": {
+      "text": "Bots hoje: {n} · Respostas desse bot neste mês: {replies}.",
+      "en": "Bots today: {n} · Replies from this bot this month: {replies}.",
+      "verdict": "pass"
+    },
+    "pt-br:settings.usagePage.groupMany": {
+      "text": "Bots hoje: {n} · Respostas desses bots neste mês: {replies}.",
+      "en": "Bots today: {n} · Replies from these bots this month: {replies}.",
+      "verdict": "pass"
+    },
+    "pt-br:settings.usagePage.unknown": {
+      "text": "Desconhecido",
+      "en": "Not known",
+      "verdict": "pass"
+    },
+    "pt-br:settings.usagePage.unknownPayers": {
+      "text": "Não se sabe quem paga atualmente por: {names}.",
+      "en": "Current payer unknown for: {names}.",
+      "verdict": "pass"
+    },
+    "pt-br:settings.usagePage.checking": {
+      "text": "Verificando contas…",
+      "en": "Checking accounts…",
+      "verdict": "pass"
+    },
+    "pt-br:settings.usagePage.noPlans": {
+      "text": "Nenhuma conta de assinatura com sessão iniciada.",
+      "en": "No subscription account is signed in.",
+      "verdict": "pass"
+    },
+    "pt-br:settings.usagePage.noKeys": {
+      "text": "Nenhum bot responde usando uma chave de API sua.",
+      "en": "No bot answers with an API key of yours.",
+      "verdict": "pass"
+    },
+    "pt-br:settings.usagePage.noFlux": {
+      "text": "O Flux Router não está conectado.",
+      "en": "Flux Router is not connected.",
+      "verdict": "pass"
+    },
+    "pt-br:settings.usagePage.repliesPerDay": {
+      "text": "Respostas por dia: cerca de {n}",
+      "en": "Replies per day: about {n}",
+      "verdict": "pass"
+    },
+    "pt-br:settings.usagePage.counted": {
+      "text": "Respostas desde {date}: {replies} em {days} dias.",
+      "en": "Replies counted since {date}: {replies} over {days} days.",
+      "verdict": "pass"
+    },
+    "pt-br:settings.usagePage.countedOne": {
+      "text": "Respostas do primeiro dia contado, {date}: {replies}.",
+      "en": "Replies counted on {date}, the first counted day: {replies}.",
+      "verdict": "pass"
+    },
+    "pt-br:settings.usagePage.noReplies": {
+      "text": "Ainda não houve respostas neste mês.",
+      "en": "No replies yet this month.",
+      "verdict": "pass"
+    },
+    "pt-br:settings.usagePage.fluxPerDay": {
+      "text": "Média calculada pelo uso que o Flux Router informou no mês de cobrança até {date}: {amount} por dia.",
+      "en": "Average from Flux Router’s reported usage through {date} of its billing month: {amount} per day.",
+      "verdict": "pass"
+    },
+    "pt-br:settings.usagePage.routineDays": {
+      "text": "Execuções de rotinas nos últimos 7 dias",
+      "en": "Routine runs, last 7 days",
+      "verdict": "pass"
+    },
+    "pt-br:settings.usagePage.oneRunToday": {
+      "text": "{n} execução até agora hoje",
+      "en": "{n} run so far today",
+      "verdict": "pass"
+    },
+    "pt-br:settings.usagePage.runsToday": {
+      "text": "{n} execuções até agora hoje",
+      "en": "{n} runs so far today",
+      "verdict": "pass"
+    },
+    "pt-br:settings.usagePage.typicalRuns": {
+      "text": "Execuções em um dia completo típico (mediana dos seis dias anteriores): {n}.",
+      "en": "Runs on a typical full day (median of the previous six days): {n}.",
+      "verdict": "pass"
+    },
+    "pt-br:settings.usagePage.routineOnly": {
+      "text": "As barras mostram apenas execuções de rotinas, sem incluir conversas.",
+      "en": "Routine runs only. Chats are not in these bars.",
+      "verdict": "pass"
+    },
+    "pt-br:settings.usagePage.noRuns": {
+      "text": "Nenhuma rotina foi executada nos últimos 7 dias.",
+      "en": "No routines ran in the last 7 days.",
+      "verdict": "pass"
+    },
+    "pt-br:settings.usagePage.paidToday": {
+      "text": "Quem paga hoje",
+      "en": "Current payer",
+      "verdict": "pass"
+    },
+    "pt-br:settings.usagePage.byBot": {
+      "text": "Respostas por bot neste mês",
+      "en": "Replies by bot, this month",
+      "verdict": "pass"
+    },
+    "pt-br:settings.usagePage.byRoutine": {
+      "text": "Respostas por rotina neste mês",
+      "en": "Replies by routine, this month",
+      "verdict": "pass"
+    },
+    "pt-br:settings.usagePage.varies": {
+      "text": "Depende do bot",
+      "en": "Varies by bot",
+      "verdict": "pass"
+    },
+    "pt-br:settings.usagePage.topFive": {
+      "text": "Mostrar apenas os 5 primeiros",
+      "en": "Show the top 5 only",
+      "verdict": "pass"
+    },
+    "pt-br:settings.usagePage.showBots": {
+      "text": "Mostrar todos os {n} bots",
+      "en": "Show all {n} bots",
+      "verdict": "pass"
+    },
+    "pt-br:settings.usagePage.sources": {
+      "text": "De onde vem cada leitura",
+      "en": "Where each reading comes from",
+      "verdict": "pass"
+    },
+    "pt-br:settings.usagePage.sourceCodex": {
+      "text": "Informa quando um mecanismo em execução é consultado.",
+      "en": "Reports when a running engine is checked.",
+      "verdict": "pass"
+    },
+    "pt-br:settings.usagePage.sourceClaude": {
+      "text": "O Claude pode informar durante uma resposta.",
+      "en": "Claude can report during a reply.",
+      "verdict": "pass"
+    },
+    "pt-br:settings.usagePage.sourceObserved": {
+      "text": "Informa apenas quando uma solicitação atinge o limite.",
+      "en": "Reports only when a request hits a limit.",
+      "verdict": "pass"
+    },
+    "pt-br:settings.usagePage.sourceKey": {
+      "text": "Seu provedor mostra cobranças e limites na sua conta.",
+      "en": "Your provider reports charges and limits in your account.",
+      "verdict": "pass"
+    },
+    "pt-br:settings.usagePage.sourceFlux": {
+      "text": "O Flux Router informa o valor usado no seu mês de cobrança.",
+      "en": "Flux Router reports the amount used in its billing month.",
+      "verdict": "pass"
+    },
+    "pt-br:settings.usagePage.sourceHelp": {
+      "text": "Esta página indica quando uma conta não informa dados de uso.",
+      "en": "When an account reports no usage reading, this page says so.",
+      "verdict": "pass"
+    },
+    "pt-br:settings.usagePage.fluxOld": {
+      "text": "Último valor informado: {amount} em {date}.",
+      "en": "Last reported: {amount} on {date}.",
+      "verdict": "pass"
+    },
+    "pt-br:settings.usagePage.closeHelp": {
+      "text": "O limite é sinalizado como próximo a partir de {percent}% de uso.",
+      "en": "A limit is marked close at {percent}% usage or above.",
+      "verdict": "pass"
+    },
+    "pt-br:settings.usagePage.keyProvider": {
+      "text": "Seu provedor cobra diretamente pelo uso da chave e mostra cobranças e limites na sua conta.",
+      "en": "Your provider bills key usage directly and shows charges and limits in your account.",
+      "verdict": "pass"
+    },
+    "zh:settings.usagePage.limits": {
+      "text": "你当前的使用限额",
+      "en": "Your limits right now",
+      "verdict": "pass"
+    },
+    "zh:settings.usagePage.reached": {
+      "text": "已达到限额：{names}。",
+      "en": "At the limit: {names}.",
+      "verdict": "pass"
+    },
+    "zh:settings.usagePage.close": {
+      "text": "接近限额：{names}。",
+      "en": "Near the limit: {names}.",
+      "verdict": "pass"
+    },
+    "zh:settings.usagePage.highest": {
+      "text": "当前使用比例最高：{name}。",
+      "en": "Highest current reading: {name}.",
+      "verdict": "pass"
+    },
+    "zh:settings.usagePage.noCurrent": {
+      "text": "暂无最新的限额读数。",
+      "en": "No current limit readings.",
+      "verdict": "pass"
+    },
+    "zh:settings.usagePage.refreshHint": {
+      "text": "刷新只检查正在运行的引擎，不会发起回复。",
+      "en": "Refresh checks running engines. It starts no reply.",
+      "verdict": "pass"
+    },
+    "zh:settings.usagePage.fluxLimit": {
+      "text": "Flux 月度限额",
+      "en": "Monthly Flux limit",
+      "verdict": "pass"
+    },
+    "zh:settings.usagePage.editLimit": {
+      "text": "修改限额",
+      "en": "Edit limit",
+      "verdict": "pass"
+    },
+    "zh:settings.usagePage.setLimit": {
+      "text": "设置限额",
+      "en": "Set a limit",
+      "verdict": "pass"
+    },
+    "zh:settings.usagePage.fluxUsed": {
+      "text": "Flux Router 报告已使用 {amount}，月度限额为 {limit}。",
+      "en": "Flux Router reports {amount} used of your {limit} monthly limit.",
+      "verdict": "pass"
+    },
+    "zh:settings.usagePage.fluxNoLimit": {
+      "text": "Flux Router 报告其计费月已使用 {amount}。尚未设置限额。",
+      "en": "Flux Router reports {amount} used in its billing month. No limit set.",
+      "verdict": "pass"
+    },
+    "zh:settings.usagePage.payerGroups": {
+      "text": "由谁付费",
+      "en": "Who pays",
+      "verdict": "pass"
+    },
+    "zh:settings.usagePage.plans": {
+      "text": "包含在你的订阅中",
+      "en": "Included in your subscriptions",
+      "verdict": "pass"
+    },
+    "zh:settings.usagePage.covered": {
+      "text": "已包含",
+      "en": "Covered",
+      "verdict": "pass"
+    },
+    "zh:settings.usagePage.coveredBy": {
+      "text": "已包含 · {name}",
+      "en": "Covered · {name}",
+      "verdict": "pass"
+    },
+    "zh:settings.usagePage.planExtras": {
+      "text": "如果你启用了额外用量，服务提供商可能会收费。",
+      "en": "Your provider may charge for extra usage if you switched that on.",
+      "verdict": "pass"
+    },
+    "zh:settings.usagePage.keys": {
+      "text": "你自己的 API 密钥",
+      "en": "Your own API keys",
+      "verdict": "pass"
+    },
+    "zh:settings.usagePage.keyBilled": {
+      "text": "{names} 会直接对你的密钥用量收费。费用和限额可在你自己的服务账户中查看。",
+      "en": "{names} bills your key usage directly. The charges and limits are in your provider account.",
+      "verdict": "pass"
+    },
+    "zh:settings.usagePage.payerHistory": {
+      "text": "按每个机器人当前用量的计费方式分组。Murage 不记录以往回复由谁付费。",
+      "en": "Grouped by how each bot’s usage is billed today. Murage does not record who paid for a past reply.",
+      "verdict": "pass"
+    },
+    "zh:settings.usagePage.groupOne": {
+      "text": "当前有 {n} 个机器人 · 本月该机器人回复了 {replies} 次。",
+      "en": "Bots today: {n} · Replies from this bot this month: {replies}.",
+      "verdict": "pass"
+    },
+    "zh:settings.usagePage.groupMany": {
+      "text": "当前有 {n} 个机器人 · 本月这些机器人共回复了 {replies} 次。",
+      "en": "Bots today: {n} · Replies from these bots this month: {replies}.",
+      "verdict": "pass"
+    },
+    "zh:settings.usagePage.unknown": {
+      "text": "未知",
+      "en": "Not known",
+      "verdict": "pass"
+    },
+    "zh:settings.usagePage.unknownPayers": {
+      "text": "当前付费方未知：{names}。",
+      "en": "Current payer unknown for: {names}.",
+      "verdict": "pass"
+    },
+    "zh:settings.usagePage.checking": {
+      "text": "正在检查账户…",
+      "en": "Checking accounts…",
+      "verdict": "pass"
+    },
+    "zh:settings.usagePage.noPlans": {
+      "text": "尚未登录任何订阅账户。",
+      "en": "No subscription account is signed in.",
+      "verdict": "pass"
+    },
+    "zh:settings.usagePage.noKeys": {
+      "text": "没有机器人使用你的 API 密钥回复。",
+      "en": "No bot answers with an API key of yours.",
+      "verdict": "pass"
+    },
+    "zh:settings.usagePage.noFlux": {
+      "text": "Flux Router 尚未连接。",
+      "en": "Flux Router is not connected.",
+      "verdict": "pass"
+    },
+    "zh:settings.usagePage.repliesPerDay": {
+      "text": "平均每天约 {n} 条回复",
+      "en": "Replies per day: about {n}",
+      "verdict": "pass"
+    },
+    "zh:settings.usagePage.counted": {
+      "text": "自 {date} 起共 {days} 天、{replies} 条回复。",
+      "en": "Replies counted since {date}: {replies} over {days} days.",
+      "verdict": "pass"
+    },
+    "zh:settings.usagePage.countedOne": {
+      "text": "首个统计日（{date}）当天的回复数为 {replies} 条。",
+      "en": "Replies counted on {date}, the first counted day: {replies}.",
+      "verdict": "pass"
+    },
+    "zh:settings.usagePage.noReplies": {
+      "text": "本月暂无回复。",
+      "en": "No replies yet this month.",
+      "verdict": "pass"
+    },
+    "zh:settings.usagePage.fluxPerDay": {
+      "text": "根据 Flux Router 的报告，计费月截至 {date} 平均每天使用 {amount}。",
+      "en": "Average from Flux Router’s reported usage through {date} of its billing month: {amount} per day.",
+      "verdict": "pass"
+    },
+    "zh:settings.usagePage.routineDays": {
+      "text": "过去 7 天的例程运行",
+      "en": "Routine runs, last 7 days",
+      "verdict": "pass"
+    },
+    "zh:settings.usagePage.oneRunToday": {
+      "text": "今天已运行 {n} 次",
+      "en": "{n} run so far today",
+      "verdict": "pass"
+    },
+    "zh:settings.usagePage.runsToday": {
+      "text": "今天截至目前共运行 {n} 次",
+      "en": "{n} runs so far today",
+      "verdict": "pass"
+    },
+    "zh:settings.usagePage.typicalRuns": {
+      "text": "此前六天的中位数为 {n} 次，即通常一整天的运行次数。",
+      "en": "Runs on a typical full day (median of the previous six days): {n}.",
+      "verdict": "pass"
+    },
+    "zh:settings.usagePage.routineOnly": {
+      "text": "柱状图只显示例程运行，不包括聊天。",
+      "en": "Routine runs only. Chats are not in these bars.",
+      "verdict": "pass"
+    },
+    "zh:settings.usagePage.noRuns": {
+      "text": "过去 7 天没有运行例程。",
+      "en": "No routines ran in the last 7 days.",
+      "verdict": "pass"
+    },
+    "zh:settings.usagePage.paidToday": {
+      "text": "当前付费方",
+      "en": "Current payer",
+      "verdict": "pass"
+    },
+    "zh:settings.usagePage.byBot": {
+      "text": "本月按机器人统计的回复",
+      "en": "Replies by bot, this month",
+      "verdict": "pass"
+    },
+    "zh:settings.usagePage.byRoutine": {
+      "text": "本月按例程统计的回复",
+      "en": "Replies by routine, this month",
+      "verdict": "pass"
+    },
+    "zh:settings.usagePage.varies": {
+      "text": "因机器人而异",
+      "en": "Varies by bot",
+      "verdict": "pass"
+    },
+    "zh:settings.usagePage.topFive": {
+      "text": "只显示前 5 个",
+      "en": "Show the top 5 only",
+      "verdict": "pass"
+    },
+    "zh:settings.usagePage.showBots": {
+      "text": "显示全部 {n} 个机器人",
+      "en": "Show all {n} bots",
+      "verdict": "pass"
+    },
+    "zh:settings.usagePage.sources": {
+      "text": "各项读数的来源",
+      "en": "Where each reading comes from",
+      "verdict": "pass"
+    },
+    "zh:settings.usagePage.sourceCodex": {
+      "text": "检查正在运行的引擎时提供读数。",
+      "en": "Reports when a running engine is checked.",
+      "verdict": "pass"
+    },
+    "zh:settings.usagePage.sourceClaude": {
+      "text": "Claude 可以在回复过程中报告用量。",
+      "en": "Claude can report during a reply.",
+      "verdict": "pass"
+    },
+    "zh:settings.usagePage.sourceObserved": {
+      "text": "只在请求达到限额时提供信息。",
+      "en": "Reports only when a request hits a limit.",
+      "verdict": "pass"
+    },
+    "zh:settings.usagePage.sourceKey": {
+      "text": "费用和限额由服务提供商在你的账户中显示。",
+      "en": "Your provider reports charges and limits in your account.",
+      "verdict": "pass"
+    },
+    "zh:settings.usagePage.sourceFlux": {
+      "text": "Flux Router 报告其计费月的用量金额。",
+      "en": "Flux Router reports the amount used in its billing month.",
+      "verdict": "pass"
+    },
+    "zh:settings.usagePage.sourceHelp": {
+      "text": "如果账户没有提供用量读数，此页面会说明。",
+      "en": "When an account reports no usage reading, this page says so.",
+      "verdict": "pass"
+    },
+    "zh:settings.usagePage.fluxOld": {
+      "text": "上次报告：{date} 报告的金额为 {amount}。",
+      "en": "Last reported: {amount} on {date}.",
+      "verdict": "pass"
+    },
+    "zh:settings.usagePage.closeHelp": {
+      "text": "使用比例达到 {percent}% 即视为接近限额。",
+      "en": "A limit is marked close at {percent}% usage or above.",
+      "verdict": "pass"
+    },
+    "zh:settings.usagePage.keyProvider": {
+      "text": "密钥用量由服务提供商直接收费，费用和限额会显示在你自己的服务账户中。",
+      "en": "Your provider bills key usage directly and shows charges and limits in your account.",
+      "verdict": "pass"
+    }
+  },
+  "files": {}
+}

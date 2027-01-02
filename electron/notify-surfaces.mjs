@@ -6,6 +6,7 @@
 // and serves one-key-at-a-time updates. Effects (fs) are injected so tests use a fixture dir.
 import nodeFs from "node:fs";
 import path from "node:path";
+import { RESTORE_REVIEW_FILE } from "./restore-review.mjs";
 import { ALERT_KEYS, MAX_FILE_BYTES, NOTIFY_SURFACES_VERSION, checkNotifySurfaceKey, normalizeNotifySurfaces, notifySurfaceDefaults } from "../shared/notify-surfaces.mjs";
 
 export const NOTIFY_SURFACES_FILE = "notify-surfaces.json";
@@ -82,11 +83,21 @@ export function createNotifySurfaces({ profileDir, platform, fs = nodeFs, onErro
   }
   if (loaded.state) { state = loaded.state; persisted = true; }
   else {
-    // The marker decides: a new install stays new after the server makes its store; an unreadable marker is the conservative upgrade.
-    const origin = marker.origin ?? (marker.reason === "unreadable" ? "upgrade" : originFromDisk(profileDir, fs));
+    // A restored database proves neither an upgrade nor consent to desktop alerts.
+    let restored = false;
+    if (profileDir) {
+      try { fs.lstatSync(path.join(profileDir, RESTORE_REVIEW_FILE)); restored = true; }
+      catch (error) { restored = error?.code !== "ENOENT"; }
+    }
+    const origin = restored ? "new" : marker.origin ?? (marker.reason === "unreadable" ? "upgrade" : originFromDisk(profileDir, fs));
     state = notifySurfaceDefaults(origin, platform);
     // An unreadable preference or origin is not evidence that banner actions were never refused.
     if (loaded.reason !== "missing" || marker.reason === "unreadable") state.notifyActions = false;
+    if (restored) {
+      for (const id of Object.keys(state.surfaces)) state.surfaces[id] = false;
+      state.notifyActions = false;
+      state.chooser = "kept-inside";
+    }
     // A missing or corrupt file is rewritten at once. A symlink, an oversize file or a newer version is left alone.
     if (file && canReplace && (loaded.reason === "missing" || loaded.reason === "corrupt")) {
       try { writeAtomic(file, state, fs); persisted = true; } catch (error) { onError(error); }

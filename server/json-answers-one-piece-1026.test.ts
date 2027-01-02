@@ -2,7 +2,7 @@
 // Every JSON answer is one writeHead plus one res.end; a res.write may only serve something else (audio, event streams, NDJSON).
 // This pin fails if a res.write( in server/ is reached from a JSON content type.
 import { readdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, it } from "vitest";
 
@@ -32,7 +32,7 @@ it("no res.write( in server/ serves a JSON content type", () => {
     const lines = readFileSync(file, "utf8").split("\n");
     lines.forEach((line, index) => {
       if (!/\b(?:res|response)\.write\(/.test(line)) return;
-      const where = `${file.slice(SERVER.length)}:${index + 1}`;
+      const where = `${file.slice(SERVER.length).replaceAll(sep, "/")}:${index + 1}`;
       writes.push(where);
       const before = lines.slice(Math.max(0, index - WINDOW), index + 1).join("\n");
       if (/["'`]application\/json\b/i.test(before) && !(where.split(":")[0]! in NOT_AN_API_READ)) offenders.push(where);

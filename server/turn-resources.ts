@@ -146,15 +146,22 @@ export function sameOwner(a: TurnOwner, b: TurnOwner): boolean {
 }
 
 export function workspaceResource(cwd: string): string {
+  return resolveWorkspaceResource(cwd).resource;
+}
+
+export const UNRESOLVED_WORKSPACE_RESOURCE = "workspace:*";
+
+export function resolveWorkspaceResource(cwd: string): { path: string; resource: string } {
   // The selected folder must exist. Native realpath resolves symlinks and
   // filename casing on case-insensitive volumes before overlap checks.
-  const canonical = realpathSync.native(resolve(cwd));
-  return `workspace:${process.platform === "win32" ? canonical.toLowerCase() : canonical}`;
+  const path = realpathSync.native(resolve(cwd));
+  return { path, resource: `workspace:${process.platform === "win32" ? path.toLowerCase() : path}` };
 }
 
 export function overlaps(a: string, b: string): boolean {
   if (a === b) return true;
   if (!a.startsWith("workspace:") || !b.startsWith("workspace:")) return false;
+  if (a === UNRESOLVED_WORKSPACE_RESOURCE || b === UNRESOLVED_WORKSPACE_RESOURCE) return true;
   const left = a.slice("workspace:".length), right = b.slice("workspace:".length);
   const contains = (parent: string, child: string) => {
     const path = relative(parent, child);

@@ -53,6 +53,7 @@ test -z "$PATH" || exit 8
 test -z "\${FUIGO_API_KEY+x}" || exit 9
 test -n "$MURAGE_FUIGO_PROBE_KEY" || exit 12
 test "$FUIGO_TELEMETRY_ENABLED" = false || exit 13
+test -s "$FUIGO_HOME/agent_id" || exit 14
 if test "$1" = "--version"; then printf 'fuigo 1.0.9 (ba7ad5430c61)\\n'; exit 0; fi
 case "$*" in *--no-memory*--no-leader*) ;; *) exit 10;; esac
 while IFS= read -r line; do

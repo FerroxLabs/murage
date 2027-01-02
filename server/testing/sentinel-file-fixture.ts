@@ -5,37 +5,51 @@ import {syncBuiltinESMExports} from "node:module";
 import {DatabaseSync} from "node:sqlite";
 import {spawn,spawnSync,execFileSync} from "node:child_process";
 import {createHash} from "node:crypto";
-import {mkdirSync,mkdtempSync,readFileSync,writeFileSync,chmodSync,rmSync,symlinkSync,linkSync,renameSync} from "node:fs";
+import {mkdirSync,mkdtempSync,readFileSync,writeFileSync,chmodSync,rmSync,symlinkSync,linkSync,renameSync,realpathSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join,resolve} from "node:path";
 import {sentinelInstallationIdOf} from "../../shared/sentinel-installation.mjs";
-import {defaultOutputRoot,sourcePaths,writeDescriptor,type SentinelDescriptor} from "../sentinel/paths.ts";
+import {defaultOutputRoot,ensureOutputRoot,sourcePaths,writeDescriptor,type SentinelDescriptor} from "../sentinel/paths.ts";
 import {SentinelFileReceiver,SentinelFileWriter,ReceiptDirectory,provisionFileReceipts,decodeReceipt,encodeReceipt} from "../sentinel/file-receipts.ts";
 import {scannerNative} from "../sentinel/io-meter.ts";
+import {currentUserSid,defaultRunner,windowsAclRestrict} from "../sentinel/win-acl.ts";
+import type {ExclusionAddon} from "../engine-exclusion.ts";
 import { safeWipeSync } from "./safe-wipe.mjs";
 export async function fileScenario(kind:string){
- const root=mkdtempSync(join(tmpdir(),"sentinel-file-")),data=join(root,"data");mkdirSync(data,{mode:0o700});
- process.env.MURAGE_DATA_DIR=data;process.env.MURAGE_SENTINEL_STATE_DIR=join(root,"state");
- const installationId=sentinelInstallationIdOf(data),outputRoot=defaultOutputRoot(installationId)!;
- mkdirSync(outputRoot,{recursive:true,mode:0o700});
- const entry=resolve("server/sentinel/cli.ts"),sha256=createHash("sha256").update(readFileSync(entry)).digest("hex");
- const descriptor:SentinelDescriptor={version:1,installationId,installationRoot:data,inputRoot:join(data,"health"),outputRoot,sources:sourcePaths(join(data,"health")),executable:{path:process.execPath,entry,sha256},scheduleRevision:1};
- mkdirSync(descriptor.inputRoot,{mode:0o700});
- if(!writeDescriptor(descriptor).ok)throw Error("FIXTURE_DESCRIPTOR");
- let wall=1_000_000,mono=1000;
- const receiver=new SentinelFileReceiver(data,()=>wall,()=>mono),sample=()=>receiver.sample(()=>({marker:wall})).snapshot;
- const api=scannerNative() as ReturnType<typeof scannerNative>&{ioMeterSnapshot:()=>{total:number;known:boolean};ioMeterAdd:(source:string,bytes:number)=>void};
- const read=()=>{const r=api!.ioMeterSnapshot();return {bytes:r.total,known:r.known};};
- const tick=()=>{wall+=60_000;mono+=60_000;};
- const cycle=(payload=0,known=true)=>{
-  const w=SentinelFileWriter.begin(descriptor,read,()=>wall);if(!w)throw Error("FIXTURE_ADMISSION");
-  if(payload)api!.ioMeterAdd("sentinel-fixture",payload);
-  if(!w.finish(read,known,()=>wall))throw Error("FIXTURE_SEAL");
- };
- const dirPath=join(data,"sentinel-io");
- const record=()=>{const d=new ReceiptDirectory(dirPath);try{return decodeReceipt(d.read("receipt.json",4096),d.read("key",32));}finally{d.close();}};
- const replace=(edit:(r:ReturnType<typeof record>)=>void)=>{const d=new ReceiptDirectory(dirPath);try{const key=d.read("key",32),r={...decodeReceipt(d.read("receipt.json",4096),key)};edit(r);d.replace("receipt.json",encodeReceipt(r,key));}finally{d.close();}};
+ const root=realpathSync.native(mkdtempSync(join(tmpdir(),"sentinel-file-"))),data=join(root,"data");
+ const icacls=join(process.env.SystemRoot??process.env.SYSTEMROOT??"C:\\Windows","System32","icacls.exe");
  try{
+  // Receipt handles check the real ACL of the data directory as well as sentinel-io.
+  if(process.platform==="win32"&&!windowsAclRestrict(root))throw Error("FIXTURE_ROOT_ACL");
+  mkdirSync(data,{mode:0o700});
+  if(process.platform==="win32"){
+   const sid=currentUserSid();
+   if(!sid)throw Error("FIXTURE_DATA_OWNER");
+   defaultRunner(icacls,[data,"/setowner",`*${sid}`,"/q"]);
+  }
+  process.env.MURAGE_DATA_DIR=data;process.env.MURAGE_SENTINEL_STATE_DIR=join(root,"state");
+  mkdirSync(process.env.MURAGE_SENTINEL_STATE_DIR,{mode:0o700});
+  const installationId=sentinelInstallationIdOf(data),outputRoot=defaultOutputRoot(installationId)!;
+  const output=ensureOutputRoot(outputRoot);
+  if(!output.ok)throw Error(`FIXTURE_OUTPUT_ROOT: ${output.reason}`);
+  const entry=resolve("server/sentinel/cli.ts"),sha256=createHash("sha256").update(readFileSync(entry)).digest("hex");
+  const descriptor:SentinelDescriptor={version:1,installationId,installationRoot:data,inputRoot:join(data,"health"),outputRoot,sources:sourcePaths(join(data,"health")),executable:{path:process.execPath,entry,sha256},scheduleRevision:1};
+  mkdirSync(descriptor.inputRoot,{mode:0o700});
+  if(process.platform==="win32"&&!windowsAclRestrict(descriptor.inputRoot))throw Error("FIXTURE_INPUT_ACL");
+  if(!writeDescriptor(descriptor).ok)throw Error("FIXTURE_DESCRIPTOR");
+  let wall=1_000_000,mono=1000;
+  const receiver=new SentinelFileReceiver(data,()=>wall,()=>mono),sample=()=>receiver.sample(()=>({marker:wall})).snapshot;
+  const api=scannerNative() as ReturnType<typeof scannerNative>&{ioMeterSnapshot:()=>{total:number;known:boolean};ioMeterAdd:(source:string,bytes:number)=>void};
+  const read=()=>{const r=api!.ioMeterSnapshot();return {bytes:r.total,known:r.known};};
+  const tick=()=>{wall+=60_000;mono+=60_000;};
+  const cycle=(payload=0,known=true)=>{
+   const w=SentinelFileWriter.begin(descriptor,read,()=>wall);if(!w)throw Error("FIXTURE_ADMISSION");
+   if(payload)api!.ioMeterAdd("sentinel-fixture",payload);
+   if(!w.finish(read,known,()=>wall))throw Error("FIXTURE_SEAL");
+  };
+  const dirPath=join(data,"sentinel-io");
+  const record=()=>{const d=new ReceiptDirectory(dirPath);try{return decodeReceipt(d.read("receipt.json",4096),d.read("key",32));}finally{d.close();}};
+  const replace=(edit:(r:ReturnType<typeof record>)=>void)=>{const d=new ReceiptDirectory(dirPath);try{const key=d.read("key",32),r={...decodeReceipt(d.read("receipt.json",4096),key)};edit(r);d.replace("receipt.json",encodeReceipt(r,key));}finally{d.close();}};
   if(kind==="missing")return sample();
   if(kind==="legacy")return {enrolled:provisionFileReceipts(data,{legacyExcluded:false}),exists:fs.existsSync(dirPath),snapshot:sample()};
   if(kind==="installer-env"){
@@ -56,10 +70,18 @@ export async function fileScenario(kind:string){
   if(!provisionFileReceipts(data,{legacyExcluded:true}))throw Error("FIXTURE_ENROLLMENT");
   if(kind==="nofollow-swap"){
    sample();cycle();const first=sample();
-   const original=api!.sentinelIoOpen!,saved=join(root,"saved-receipts");let swapped=false;
-   api!.sentinelIoOpen=(...args)=>{const h=original(...args);if(!swapped){swapped=true;renameSync(dirPath,saved);symlinkSync(saved,dirPath,"dir");}return h;};
-   let bad;try{bad=sample();}finally{api!.sentinelIoOpen=original;}
-   return {first:first.known,swapped,bad:bad.known};
+   const original=api!.sentinelIoOpen!,saved=join(root,"saved-receipts");let swapped=false,held=false;
+   api!.sentinelIoOpen=(...args)=>{
+    const handle=original(...args);
+    if(!swapped&&!held){
+     try{renameSync(dirPath,saved);}
+     catch(error){if(process.platform!=="win32"||!["EPERM","EACCES","EBUSY"].includes((error as NodeJS.ErrnoException).code??""))throw error;held=true;return handle;}
+     swapped=true;symlinkSync(saved,dirPath,"dir");
+    }
+    return handle;
+   };
+   let after;try{after=sample();}finally{api!.sentinelIoOpen=original;}
+   return {first:first.known,swapped,held,known:after.known};
   }
   if(kind.startsWith("nofollow-")){
    sample();cycle();const positive=sample();
@@ -246,6 +268,20 @@ export async function fileScenario(kind:string){
   }
   if(kind.startsWith("fs-")){
    const path=join(dirPath,"receipt.json");
+   if(process.platform==="win32"){
+    const broaden=kind==="fs-permissions"?path:kind==="fs-directory"?dirPath:kind==="fs-parent"?data:null;
+    if(broaden){
+     defaultRunner(icacls,[broaden,"/grant","*S-1-1-0:R","/q"]);
+     return {first,bad:sample()};
+    }
+    if(kind==="fs-denied"){
+     const locks=api as Pick<ExclusionAddon,"openFile"|"handleClose">|undefined;
+     if(!locks?.openFile||!locks.handleClose)throw Error("FIXTURE_SHARED_FILE_API");
+     const held=locks.openFile(path,0);
+     if(!held)throw Error("FIXTURE_SHARED_FILE_HOLD");
+     try{return {first,bad:sample()};}finally{locks.handleClose(held);}
+    }
+   }
    if(kind==="fs-missing")rmSync(path);
    if(kind==="fs-request")rmSync(join(dirPath,"request.json"));
    if(kind==="fs-permissions")chmodSync(path,0o666);

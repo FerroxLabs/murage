@@ -12,3 +12,9 @@ it("keeps premium distinct and ignores ordinary output", () => {
   expect(classifyFluxRefusal(200, { choices: [{ delta: { content: "budget exceeded" } }] })).toBe("other");
   expect(classifyFluxRefusal(200, "check billing and budget")).toBe("other");
 });
+
+it.each(["credit_unresolved", "credit_exhausted", "unknown", undefined])("Flux credit fields and unchanged fallback for %s", code => {
+  for (const error of [{ code }, { state: code }, { provider_specific_fields: { code } }]) {
+    expect(classifyFluxRefusal(402, { error: { type: "insufficient_quota", ...error } })).toBe(code === "credit_unresolved" ? "unresolved" : "budget");
+  }
+});

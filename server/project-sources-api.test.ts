@@ -148,21 +148,36 @@ it("W10 removing a folder while a card holds a later slot never shifts that slot
 it("W11 the project folder itself moved while a drop is copying gets none of the bytes sent after the move", async () => {
   const moved = join(work, "Book-moved");
   const before = new Set([...files(folder).keys()].map(file => file.slice(folder.length)));
+  const abort = new AbortController();
   let push!: ReadableStreamDefaultController<Uint8Array>;
   const body = new ReadableStream<Uint8Array>({ start(controller) { push = controller; } });
-  const sent = fetch(`${fixture.info.url}${base}/project/files?path=deep.md`, { method: "PUT", headers: { "content-type": "application/octet-stream", ...headers }, body, duplex: "half" } as RequestInit).catch(() => ({ status: 0 }));
-  push.enqueue(new TextEncoder().encode("first half "));
-  const started = await copying(new Map([...before].map(file => [folder + file, 0])), 11);
-  renameSync(folder, moved);
-  push.enqueue(new TextEncoder().encode("second half"));
-  await sleep(500);
-  const added = () => [...files(moved)].filter(([file]) => !before.has(file.slice(moved.length))).reduce((sum, [, size]) => sum + size, 0);
-  const during = added();
-  push.close();
-  const status = (await sent).status;
-  const after = added();
-  renameSync(moved, folder);
-  expect({ started, during, status, after }).toEqual({ started: true, during: 0, status: 409, after: 0 }); // 409: the folder is missing
+  const sent = fetch(`${fixture.info.url}${base}/project/files?path=deep.md`, { method: "PUT", headers: { "content-type": "application/octet-stream", ...headers }, body, duplex: "half", signal: abort.signal } as RequestInit).catch(() => ({ status: 0 }));
+  let renamed = false;
+  try {
+    push.enqueue(new TextEncoder().encode("first half "));
+    expect(await copying(new Map([...before].map(file => [folder + file, 0])), 11)).toBe(true);
+    try { renameSync(folder, moved); renamed = true; }
+    catch (error) {
+      if (process.platform !== "win32" || !["EPERM", "EBUSY", "EACCES"].includes((error as NodeJS.ErrnoException).code ?? "")) throw error;
+      expect(existsSync(moved)).toBe(false);
+    }
+    push.enqueue(new TextEncoder().encode("second half"));
+    const added = () => [...files(moved)].filter(([file]) => !before.has(file.slice(moved.length))).reduce((sum, [, size]) => sum + size, 0);
+    if (renamed) { await sleep(500); expect(added()).toBe(0); }
+    push.close();
+    const status = (await sent).status;
+    if (renamed) expect({ status, after: added() }).toEqual({ status: 409, after: 0 });
+    else {
+      expect({ status, content: read(join(folder, "deep.md")) }).toEqual({ status: 200, content: "first half second half" });
+      renameSync(folder, moved);
+      renamed = true;
+      rmSync(join(moved, "deep.md"));
+    }
+  } finally {
+    abort.abort();
+    await sent;
+    if (renamed) renameSync(moved, folder);
+  }
 });
 
 it("W12 a card holding a slot past the end of the list (boot repair cleared it) is not re-aimed by folders added after", async () => {
@@ -266,6 +281,12 @@ it("W19 a link labelled with its own address can still be removed from the list 
 const shownReferences = () => api("GET", `${base}/project/sources`).then(r => r.body?.sources?.filter((entry: any) => entry.kind !== "folder").map((entry: any) => entry.kind === "link" ? { kind: "link", url: entry.url, ...(entry.name !== entry.url ? { label: entry.name } : {}) } : entry.kind === "app" ? { kind: "app", toolkit: entry.toolkit, label: entry.name } : { kind: "file", path: entry.path }) ?? []);
 
 it("W20 a project folder replaced by a link to another place takes no upload and lists no file from there", async () => {
+  if (process.platform === "win32") {
+    // W14's warm engine can still hold this folder as its working directory.
+    await fixture.restart();
+    const proof = await (await fetch(`${fixture.info.url}/api/desktop-secret`)).json() as { secret: string };
+    headers = { ...headers, "x-murage-surface-secret": proof.secret };
+  }
   const away = join(work, "Book-away"), target = join(work, "Target");
   mkdirSync(target); writeFileSync(join(target, "secret.md"), "theirs");
   const before = await shownReferences();

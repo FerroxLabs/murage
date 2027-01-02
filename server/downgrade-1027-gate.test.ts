@@ -6,8 +6,12 @@
 // installed over this version without the command.
 // It needs the c4618ad4b8 tree (DOWNGRADE_1027_OLD_BUILD, a .downgrade-1027-old* directory inside this checkout so this checkout's
 // node_modules resolve, or extracted from git history) and FAILS without it, never skips.
+import { extractDowngrade } from "./testing/extract-downgrade.ts";
+import { randomBytes } from "node:crypto";
+import { launchVerificationServer } from "../scripts/control-murage.ts";
+import { openSse } from "./testing/sse.ts";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { createHash } from "node:crypto";
+import { stepBackFiles } from "./testing/step-back-files.ts";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
@@ -19,18 +23,13 @@ import { freePortBlock } from "./testing/ports.ts";
 
 const OLD_RELEASES = { "1.0.27": "c4618ad4b8e08d819681d42350405989465fa922" };
 const NEW_TREE = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const OLD_PATHS = ["server", "shared", "src", "scripts", "electron", "native", "testing", "package.json", "bot-library", "skills-library", "library", "skills", "tsconfig.json"];
 const extracted = new Map<string, string>();
 function oldTree(version: keyof typeof OLD_RELEASES = "1.0.27"): string {
   const tag = version.replace("1.0.", "10"), OLD_RELEASE = OLD_RELEASES[version], OLD_BUILD = `DOWNGRADE_${tag}_OLD_BUILD`;
   let given = process.env[OLD_BUILD] ?? extracted.get(version);
   if (!given) {
-    const dir = join(NEW_TREE, `.downgrade-${tag}-old-gate-${process.pid}`);
-    mkdirSync(dir, { recursive: true }); extracted.set(version, given = dir);
-    const tar = spawnSync("git", ["archive", OLD_RELEASE, ...OLD_PATHS], { cwd: NEW_TREE, maxBuffer: 1 << 30 });
-    if (tar.status !== 0) throw new Error(`H100: set ${OLD_BUILD} or run with ${OLD_RELEASE} in git history (never a skip): ${String(tar.stderr).slice(0, 400)}`);
-    const untar = spawnSync("tar", ["-x", "-C", dir], { input: tar.stdout });
-    if (untar.status !== 0) throw new Error(`H100: extracting ${OLD_RELEASE} failed: ${String(untar.stderr).slice(0, 400)}`);
+    given = extractDowngrade(NEW_TREE, tag, OLD_RELEASE);
+    extracted.set(version, given);
   }
   const dir = resolve(given);
   const inside = relative(NEW_TREE, dir);
@@ -129,11 +128,6 @@ function prepare() {
   expect({ status: ran.status, answer: ran.stdout.trim() }, `the step back to 1.0.27: ${ran.stderr.slice(0, 600)}`)
     .toEqual({ status: 0, answer: JSON.stringify({ ok: true, operation: "memory-step-back", memoryFormat: { from: 16, to: 16 } }) });
 }
-/** Every file of the folder with its hash; the lease the command takes and gives back is not data. Windows: the server was ended with its log open,
- * so the command's own close folds that log into messages.db there, and those files are not compared. */
-const bytes = () => Object.fromEntries((readdirSync(data(), { recursive: true, withFileTypes: true })).filter(entry => entry.isFile() && !/lease/.test(entry.name) && !(process.platform === "win32" && entry.name.startsWith("messages.db")))
-  .map(entry => join(entry.parentPath, entry.name)).sort().map(file => [relative(data(), file), createHash("sha256").update(readFileSync(file)).digest("hex")]));
-
 it("H100 1.0.27: a folder this version wrote is left as it is, 1.0.27 answers a message and takes a Forget on it, and this version opens it again with nothing lost and nothing back", async () => {
   const old = oldTree(); folder();
   let s = await boot(NEW_TREE);
@@ -141,9 +135,9 @@ it("H100 1.0.27: a folder this version wrote is left as it is, 1.0.27 answers a 
   await talk(s, bot, "before the step back");
   const before = ids(await messages(s, bot));
   await stop(s);
-  const was = bytes();
+  const expected = stepBackFiles(data(), true);
   prepare();
-  expect(bytes(), "the step back rewrites nothing 1.0.27 can read").toEqual(was);
+  expect(stepBackFiles(data()), "the step back rewrites nothing 1.0.27 can read").toEqual(expected);
 
   s = await boot(old);
   expect(ids(await messages(s, bot)), "1.0.27 shows the chat").toEqual(expect.arrayContaining(before));
@@ -206,9 +200,9 @@ it("H100 1.0.27: a message still queued at the step back is there once on 1.0.27
   };
   expect((await places(s))("the queued line"), "setup: queued, not sent").toEqual({ queued: 1, sent: 0 });
   await stop(s);
-  const was = bytes();
+  const expected = stepBackFiles(data(), true);
   prepare();
-  expect(bytes(), "the step back leaves the queue as it is").toEqual(was);
+  expect(stepBackFiles(data()), "the step back leaves the queue as it is").toEqual(expected);
 
   const seen: Array<{ queued: number; sent: number }> = [];
   for (const [name, tree] of [["1.0.27", old], ["this version", NEW_TREE]] as const) {
@@ -257,3 +251,52 @@ it("1.0.28 step details: 1.0.27 shows the chat, backs it up and works on it, and
   expect(await detail(s, bot, await step(s, bot))).toBe(200);
   await stop(s);
 }, 600_000);
+
+it("exports strict helper rows on 1.0.27 after a prepared step back", async () => {
+  const old = oldTree();
+  const credential = randomBytes(12).toString("hex");
+  const fixture = await launchVerificationServer(process.env, undefined, { instrumentationSource: `
+    const { mkdirSync } = await import('node:fs');
+    const { join } = await import('node:path');
+    process.env.FAKE_CLAUDE_BG_STAGGER_DIR = join(process.env.MURAGE_DATA_DIR, 'helper-gates');
+    mkdirSync(process.env.FAKE_CLAUDE_BG_STAGGER_DIR, { recursive: true });
+  ` });
+  try {
+    const gates = join(fixture.info.dataDir, "helper-gates");
+    writeFileSync(join(gates, "credential"), credential);
+    for (let i = 1; i <= 3; i++) writeFileSync(join(gates, `finish-${i}`), "");
+    const desktop = async (): Promise<Server> => {
+      const base = fixture.info.url;
+      const { secret } = await (await fetch(base + "/api/desktop-secret")).json() as { secret: string };
+      return { base, child: fixture.child, headers: { "x-murage-surface": "desktop", "x-murage-surface-secret": secret }, out: () => "" };
+    };
+    const current = await desktop();
+    const { bot } = await must(current, "POST", "/api/bots", { name: "Fixture Scout" }) as { bot: Bot };
+    const stream = await openSse(current.base + "/api/events", current.headers);
+    let closingId: string;
+    try {
+      await must(current, "POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: "__fixture_background__" });
+      const closed = await stream.until(frame => frame.kind === "message.patch" && frame.threadId === bot.threadId
+        && frame.message?.turnTerminal && frame.message?.turnHelpers?.some((helper: { label: string }) => helper.label === "Check the billing logs"));
+      closingId = closed.message.id;
+    } finally { stream.close(); }
+    const checkExport = async (how: string) => {
+      const exported = await must(await desktop(), "GET", `/api/threads/${bot.threadId}/export?format=json`);
+      const row = exported.messages.find((message: { id: string }) => message.id === closingId);
+      expect(row?.turnHelpers.map((helper: { label: string }) => helper.label)).toEqual(["«redacted»", "«redacted»", "«redacted»"]);
+      expect.soft(JSON.stringify(row).includes("Check the billing logs"), how).toBe(false);
+      expect.soft(JSON.stringify(row).includes("then compare"), how).toBe(false);
+      expect.soft(JSON.stringify(row).includes("then finished"), how).toBe(false);
+    };
+
+    await fixture.stop();
+    const ran = spawnSync(process.execPath, [join(NEW_TREE, "scripts/installation-recovery.ts"), "memory-downgrade",
+      "--data-dir", fixture.info.dataDir, "--to", "16"], {
+      cwd: NEW_TREE, encoding: "utf8", env: { PATH: process.env.PATH, HOME: fixture.info.dataDir, NODE_ENV: "test" }, timeout: 120_000,
+    });
+    expect(ran.status, ran.stderr).toBe(0);
+    expect(JSON.parse(ran.stdout)).toMatchObject({ ok: true, memoryFormat: { from: 16, to: 16 } });
+    await fixture.restart(old);
+    await checkExport("prepared step back");
+  } finally { await fixture.close(); }
+}, 240_000);

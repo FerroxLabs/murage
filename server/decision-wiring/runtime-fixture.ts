@@ -67,6 +67,7 @@ export function executeServiceSync(){throw Error('fixture synchronous service no
 export function presentApprovalSync(){throw Error('fixture synchronous presentation not configured');}
 export function answerApprovalSync(){throw Error('fixture synchronous answer not configured');}
 export async function saveContinuation(key,parent){const p=reader.provenance(parent.generation);if(!p)throw Error('fixture parent missing');saved.set(canonical(key),{actor:p.initiator.k==='owner-typed'?'owner':'other',initiator:p.initiator,principal:p.principal,roomOwnerOnly:p.roomOwnerOnly});}
+export const saveContinuationWhenFree=saveContinuation;
 export function readContinuation(key){return saved.get(canonical(key));}
 export function listContinuations(filter){const keys=[...saved.keys()].sort().filter(k=>{const x=JSON.parse(k);return x.kind===filter.kind&&x.id.startsWith('shared-peer:')&&(!filter.after||k>filter.after);}).slice(0,filter.limit+1);const page=keys.slice(0,filter.limit);return {keys:page.map(k=>JSON.parse(k)),...(keys.length>filter.limit?{next:page.at(-1)}:{})};}
 export async function deleteContinuation(key){saved.delete(canonical(key));}

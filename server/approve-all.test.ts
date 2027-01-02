@@ -14,6 +14,8 @@ import { APPROVE_ALL_THREAD, approvalBatchDigest, approvalBatchDigestInput, appr
 import { REASON_FOLD, foldScopes } from "../shared/fold-scopes.ts";
 import { FreshAuthGate, approvalBatchDigestSync } from "./approval-fresh-auth.ts";
 import { ApproveAllBatches, BULK_REASON, BULK_SPECIAL_KINDS, CaptureResponse, bulkEligibility, bulkSpecialRefusal, type BulkSpecialKind, type BulkSpecialProbes } from "./approve-all.ts";
+import { LimitApplications } from "./owner-limit-continuation.ts";
+import { database } from "./database.ts";
 import { Store } from "./store.ts";
 import * as decision from "./decision/index.ts";
 import { ProducerApprovalQueue } from "./narrow-denials.ts";
@@ -327,7 +329,7 @@ describe("source: one responder, refusals before every resolver", () => {
       threadDeps: () => ({}), bulkRecheck: () => ({ ok: true }), bulkSpecialRefusal,
       bulkSkip,
       json: (_res: unknown, status: number, body: unknown) => ({ status, body }),
-      limitAnswersInFlight: new Set(), limitCardPhoneCarry: new Map(), limitCardAnswer, LIMIT_WAIT_OPTION,
+      limitApplications: new LimitApplications(database), limitAnswersInFlight: new Set(), limitCardPhoneCarry: new Map(), limitCardAnswer, LIMIT_WAIT_OPTION,
       lookupApproval: decision.lookupApproval, readApproval: decision.readApproval, answerApproval: decision.answerApproval,
       readApprovalExecution: decision.readApprovalExecution, readContinuation: decision.readContinuation,
       serviceQueue: () => queue, threadHumanPrincipal, turnAudienceIsOwner,

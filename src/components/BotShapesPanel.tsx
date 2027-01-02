@@ -7,10 +7,14 @@
 // of Staff guide and each skill, each through the route that already owns it.
 // Murage's own rules show a lock. "Show exactly what it read" is the last
 // turn's whole system text, word for word.
-import { useCallback, useEffect, useId, useState } from "react";
-import { Lock } from "lucide-react";
+import { useCallback, useEffect, useId, useState, type CSSProperties } from "react";
+import { Lock, MessageSquare } from "lucide-react";
+import { localeCode } from "@/lib/i18n";
 
-import { api, useStore } from "@/state/store";
+import { api, useStore, type Bot } from "@/state/store";
+import { EMBER_COLORS, stateForBot } from "@/lib/mascot";
+import { BotAvatar } from "./Avatar";
+import { botSettingsWord as word } from "./settings/bot-settings-words";
 import { CHIEF_GUIDE_REF, setSkillForBot } from "@/lib/skills-api";
 import { Switch } from "./SettingsPrimitives";
 import { SectionContextDialog } from "./SectionContextDialog";
@@ -56,20 +60,81 @@ const EDIT_LABEL: Record<ShapeEditor, string> = {
 
 export interface BotShapesViewProps {
   view: ShapesView;
+  bot?: Bot;
   busy: string | null;
   error: string;
   onToggle(row: ShapeRow): void;
   onEdit(row: ShapeRow): void;
 }
 
-export function BotShapesView({ view, busy, error, onToggle, onEdit }: BotShapesViewProps) {
+export function BotShapesView({ view, bot, busy, error, onToggle, onEdit }: BotShapesViewProps) {
   const [open, setOpen] = useState<Record<string, boolean>>({});
   const [showAll, setShowAll] = useState(false);
   const base = useId();
   const name = view.botName;
   return (
-    <div className="space-y-4">
-      <section className="rounded-xl bg-card p-4">
+    <div className="bot-shapes-stack space-y-3" style={{ "--bot-wash": bot && EMBER_COLORS[bot.color] } as CSSProperties}>
+      <div className="flex items-center gap-2 text-[14px] font-medium">
+        {bot && <span aria-hidden="true"><BotAvatar bot={bot} state={stateForBot(bot)} size={35} trackPointer={false} /></span>}
+        <p>{word("shapesReading", { name })}</p>
+      </div>
+      {error && <div role="alert" className="rounded-lg bg-danger/10 px-3 py-2 text-[12px] text-danger">{error}</div>}
+      <ol className="space-y-2">
+        {view.rows.map((row, index) => {
+                const expanded = open[row.id] === true;
+                const textId = `${base}-${row.id}`;
+                return (
+                  <li key={row.id} className="bot-look-card bot-shape-layer px-4 py-3" data-shape-row={row.id} data-layer-off={row.switchable && row.on === false}>
+                    {view.rows.findIndex((source) => source.group === row.group) === index &&
+                      <h3 className="sr-only">{SHAPE_GROUPS.find((group) => group.id === row.group)?.title}</h3>}
+                    <div className="flex items-start gap-3">
+                      <span aria-hidden="true" className="grid size-7 shrink-0 place-items-center rounded-full border border-ink-secondary/60 text-[12px] font-semibold">
+                        {(index + 1).toLocaleString(localeCode())}
+                      </span>
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-x-2">
+                          <h4 className="text-[13px] font-medium text-ink">{row.label}</h4>
+                          {row.locked && (
+                            <span className="inline-flex items-center gap-1 text-[11px] text-ink-secondary" title="Murage's own rule. Always on.">
+                              <Lock size={12} aria-hidden="true" />
+                              <span>Always on</span>
+                            </span>
+                          )}
+                        </div>
+                        <p className="mt-0.5 text-[12px] leading-relaxed text-ink-secondary">{row.what}</p>
+                        {row.switchable && row.on === false && <p className="mt-0.5 text-[12px] text-ink-secondary">Off. {name} doesn't read this now.</p>}
+                      </div>
+                        <div className="flex flex-wrap justify-end gap-1">
+                          <button type="button" aria-expanded={expanded} aria-controls={textId} onClick={() => setOpen({ ...open, [row.id]: !expanded })} className="bot-look-action">
+                            {expanded ? "Hide" : "View"}<span className="sr-only"> {row.label}</span>
+                          </button>
+                          {row.editor && (
+                            <button type="button" onClick={() => onEdit(row)} className="bot-look-action">
+                              {EDIT_LABEL[row.editor]}<span className="sr-only"> {row.label}</span>
+                            </button>
+                          )}
+                        </div>
+                      {row.switchable && (
+                        <Switch className="settings-switch" checked={row.on === true} aria-label={`Use ${row.label}`} disabled={busy !== null} onClick={() => onToggle(row)} />
+                      )}
+                    </div>
+                    {expanded && (
+                      <div id={textId} className="mt-2">
+                        {row.text === null ? (
+                          <p className="text-[12px] text-ink-secondary">Decided when a message arrives.</p>
+                        ) : row.text.trim() ? (
+                          <pre className="max-h-[320px] overflow-auto whitespace-pre-wrap break-words rounded-lg bg-inset p-3 text-[12px] leading-relaxed text-ink">{row.text.trim()}</pre>
+                        ) : (
+                          <p className="text-[12px] text-ink-secondary">Empty right now.</p>
+                        )}
+                      </div>
+                    )}
+                  </li>
+                );
+        })}
+      </ol>
+      <p className="flex items-center gap-2 px-4 text-[13px] text-ink-secondary"><MessageSquare size={15} aria-hidden="true" />{word("shapesThenMessage")}</p>
+      <section className="bot-look-card p-4">
         <p className="text-[13px] leading-relaxed text-ink-secondary">
           Everything that goes into {name}'s instructions. Each group lists its parts in the order {name} reads them.
           Switch off what you don't want. Rows with a lock are Murage's own rules and always apply.
@@ -98,65 +163,6 @@ export function BotShapesView({ view, busy, error, onToggle, onEdit }: BotShapes
           </div>
         )}
       </section>
-      {error && <div role="alert" className="rounded-lg bg-danger/10 px-3 py-2 text-[12px] text-danger">{error}</div>}
-      {SHAPE_GROUPS.map((group) => {
-        const rows = view.rows.filter((row) => row.group === group.id);
-        if (!rows.length) return null;
-        return (
-          <section key={group.id} aria-labelledby={`${base}-${group.id}`} className="rounded-xl bg-card p-4">
-            <h3 id={`${base}-${group.id}`} className="text-[15px] font-medium text-ink">{group.title}</h3>
-            <ul className="mt-2 divide-y divide-hairline/40">
-              {rows.map((row) => {
-                const expanded = open[row.id] === true;
-                const textId = `${base}-${row.id}`;
-                return (
-                  <li key={row.id} className="py-3" data-shape-row={row.id}>
-                    <div className="flex items-start gap-3">
-                      <div className="min-w-0 flex-1">
-                        <div className="flex flex-wrap items-center gap-x-2">
-                          <h4 className="text-[13px] font-medium text-ink">{row.label}</h4>
-                          {row.locked && (
-                            <span className="inline-flex items-center gap-1 text-[11px] text-ink-secondary" title="Murage's own rule. Always on.">
-                              <Lock size={12} aria-hidden="true" />
-                              <span>Always on</span>
-                            </span>
-                          )}
-                        </div>
-                        <p className="mt-0.5 text-[12px] leading-relaxed text-ink-secondary">{row.what}</p>
-                        {row.switchable && row.on === false && <p className="mt-0.5 text-[12px] text-ink-secondary">Off. {name} doesn't read this now.</p>}
-                        <div className="-ml-1 mt-1 flex flex-wrap gap-1">
-                          <button type="button" aria-expanded={expanded} aria-controls={textId} onClick={() => setOpen({ ...open, [row.id]: !expanded })} className="rounded px-1 py-0.5 text-[12px] text-accent-text hover:bg-control">
-                            {expanded ? "Hide" : "View"}<span className="sr-only"> {row.label}</span>
-                          </button>
-                          {row.editor && (
-                            <button type="button" onClick={() => onEdit(row)} className="rounded px-1 py-0.5 text-[12px] text-accent-text hover:bg-control">
-                              {EDIT_LABEL[row.editor]}<span className="sr-only"> {row.label}</span>
-                            </button>
-                          )}
-                        </div>
-                      </div>
-                      {row.switchable && (
-                        <Switch checked={row.on === true} aria-label={`Use ${row.label}`} disabled={busy !== null} onClick={() => onToggle(row)} />
-                      )}
-                    </div>
-                    {expanded && (
-                      <div id={textId} className="mt-2">
-                        {row.text === null ? (
-                          <p className="text-[12px] text-ink-secondary">Decided when a message arrives.</p>
-                        ) : row.text.trim() ? (
-                          <pre className="max-h-[320px] overflow-auto whitespace-pre-wrap break-words rounded-lg bg-inset p-3 text-[12px] leading-relaxed text-ink">{row.text.trim()}</pre>
-                        ) : (
-                          <p className="text-[12px] text-ink-secondary">Empty right now.</p>
-                        )}
-                      </div>
-                    )}
-                  </li>
-                );
-              })}
-            </ul>
-          </section>
-        );
-      })}
     </div>
   );
 }
@@ -168,7 +174,7 @@ function refusal(cause: unknown, fallback: string): string {
   return cause instanceof Error && cause.message ? cause.message : fallback;
 }
 
-export function BotShapesPanel({ bot, active = true }: { bot: { id: string; name: string; busy?: boolean }; active?: boolean }) {
+export function BotShapesPanel({ bot, active = true }: { bot: Bot; active?: boolean }) {
   const { dispatch } = useStore();
   const navigate = useBotSettingsNavigation();
   const [view, setView] = useState<ShapesView | null>(null);
@@ -219,7 +225,7 @@ export function BotShapesPanel({ bot, active = true }: { bot: { id: string; name
   }
   return (
     <>
-      <BotShapesView view={view} busy={busy} error={error} onToggle={(row) => void toggle(row)} onEdit={edit} />
+      <BotShapesView view={view} bot={bot} busy={busy} error={error} onToggle={(row) => void toggle(row)} onEdit={edit} />
       {editingBrief && <SectionContextDialog section={view.team.section} label={view.team.label} onClose={() => { setEditingBrief(false); void load(); }} />}
     </>
   );

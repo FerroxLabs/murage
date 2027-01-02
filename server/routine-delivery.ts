@@ -16,6 +16,7 @@
 //
 // Cost per run: one indexed lookup of the card, one bounded Files query (LIMIT, the run's own window). Never a scan of a chat,
 // the routine's conversation or the Files history.
+import { senderFields } from "./sender-subject-store.ts";
 import { routineResultId, type RoutineRunCardData } from "../shared/routine-run.ts";
 import type { Message } from "./store.ts";
 import { routineRunCard, type RoutineRun } from "./routines.ts";
@@ -37,6 +38,7 @@ export interface DeliveryOwner { bot: DeliveryBot; group?: { id: string } }
 export interface DeliveryTarget extends DeliveryOwner { threadId: string; main: boolean }
 
 export interface RoutineDeliveryDeps {
+  profileSubject?: string;
   /** The owner check `routineSourceOwner` makes for the run's source chat: the bot's own task, or a room it is in. */
   owner(run: RoutineRun, threadId: string): DeliveryOwner | null;
   /** The bot's main chat (its owner's own unshared home chat, never a routine's own conversation), or null. */
@@ -79,6 +81,7 @@ export function routineRunFallbackText(card: RoutineRunCardData): string {
           : card.goalStatus === "failed"
             ? "failed"
             : undefined;
+  if (card.outcome === "nothing-new") return card.summary ?? "Nothing new today";
   const state = goalState ?? (
     card.status === "waiting"
       ? "needs your attention"
@@ -95,6 +98,13 @@ export function routineRunFallbackText(card: RoutineRunCardData): string {
               : card.status
   );
   return `Routine “${card.routineName}” ${state}`;
+}
+
+/** A ready-made report belongs to the same profile as its turn, independently of the destination's last line. */
+export function routineCardContent(run: RoutineRun, card: RoutineRunCardData, profileSubject?: string) {
+  const trigger = run.triggerSource ?? (run.manual ? "manual" : "schedule");
+  const owned = run.readyMade && (trigger === "manual" || trigger === "schedule");
+  return { text: routineRunFallbackText(card), routineRun: card, ...senderFields(owned ? profileSubject : undefined) };
 }
 
 /** What to do after a run that did not finish: one plain line, never silence. */
@@ -144,22 +154,22 @@ export function deliverRoutineRun(run: RoutineRun, deps: RoutineDeliveryDeps, fi
   const nextStep = final ? routineNextStep(run) : undefined;
   if (nextStep) card.nextStep = nextStep;
   const end = (run.finishedAt ?? run.startedAt ?? 0) + ROUTINE_RESULT_FILES_AFTER_MS;
-  const files = full && final && run.status === "completed" && run.threadId && run.startedAt !== undefined
+  const files = full && final && run.status === "completed" && run.outcome !== "nothing-new" && run.threadId && run.startedAt !== undefined
     ? deps.runFiles({ botId: run.botId, threadId: run.threadId, from: run.startedAt, to: Math.min(end, filesUntil ?? end), limit: ROUTINE_RESULT_FILES_MAX + 1 })
     : [];
   if (files.length > ROUTINE_RESULT_FILES_MAX) card.moreFiles = true;
   const artifactIds = files.slice(0, ROUTINE_RESULT_FILES_MAX);
-  const text = routineRunFallbackText(card);
+  const content = routineCardContent(run, card, deps.profileSubject);
   const id = routineResultId(run.id);
   const existing = deps.messageById(target.threadId, id);
   // The unread mark goes BEFORE the card: `existing` is what says the status changed, so a card written first and a failed mark would lose the unread
   // for good (routine-run-card.ts says the same for the source-chat card).
-  if (existing?.routineRun?.status !== run.status && UNREAD.has(run.status)) deps.markUnread(target);
+  if (run.outcome !== "nothing-new" && existing?.routineRun?.status !== run.status && UNREAD.has(run.status)) deps.markUnread(target);
   if (existing) {
     // status-only clears the files a card written earlier carried (the spread below keeps them when the field is left out)
-    deps.patchMessage(target.threadId, id, { text, routineRun: card, ...(artifactIds.length || !full ? { artifactIds } : {}) });
+    deps.patchMessage(target.threadId, id, { ...content, ...(artifactIds.length || !full ? { artifactIds } : {}) });
   } else {
-    const message: Omit<Message, "id" | "at"> = { role: "bot", kind: "routine.run", text, routineRun: card, ...(artifactIds.length ? { artifactIds } : {}) };
+    const message: Omit<Message, "id" | "at"> = { role: "bot", kind: "routine.run", ...content, ...(artifactIds.length ? { artifactIds } : {}) };
     // in a room the card says which bot it is from
     if (target.group) message.from = { botId: target.bot.id, name: target.bot.name, color: target.bot.color };
     deps.appendMessage(target.threadId, message, id);

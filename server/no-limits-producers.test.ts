@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { afterEach, describe, expect, it } from 'vitest';
 import { linkSync, mkdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
-import { fixturePath as join, scratch, systemFile, systemDir, physicalDir as etc } from './testing/no-limits-paths.ts';
+import { fixturePath as join, diskNaming, scratch, systemFile, systemDir, physicalDir as etc } from './testing/no-limits-paths.ts';
 import { lex, literalText, type Word } from './shell/lex.ts';
 import { newContext, simpleCommand } from './shell/walk.ts';
 import { archiveRoles, archiveWrites } from './no-limits-archives.ts';
@@ -153,11 +153,12 @@ describe('C3 whole-envelope roots, subtree hazards and backup anchors', () => {
   });
 
   it('POSIX literal backslashes retain the real destination child', () => {
-    const ctx = fixture();
-    writeFileSync(join(ctx.cwd, 'plain\\h'), 'ordinary');
-    symlinkSync(systemFile, join(ctx.cwd, 'out/plain\\h'));
+    const made = fixture(), name = process.platform === 'win32' ? 'plain-h' : 'plain\\h';
+    writeFileSync(join(made.cwd, name), 'ordinary');
+    symlinkSync(systemFile, join(made.cwd, 'out', name));
+    const ctx = { ...made, disk: diskNaming({ [`${made.cwd}/plain\\h`]: join(made.cwd, name), [`${made.cwd}/out/plain\\h`]: join(made.cwd, 'out', name) }) };
     const op = producer("ln 'plain\\h' out/", ctx)!;
-    expect(op.destinationRoots).toContainEqual(expect.objectContaining({ path: join(ctx.cwd, 'out/plain\\h') }));
+    expect(op.destinationRoots).toContainEqual(expect.objectContaining({ path: `${ctx.cwd}/out/plain\\h` }));
     expect(op.directDecisions).toContainEqual(expect.objectContaining({ reason: 'effective-destination' }));
   });
   it('hidden backup families do not match a default non-dot glob', () => {
@@ -463,9 +464,10 @@ describe('C3 producer glob provenance and limits', () => {
     expect(producerHazards(op.id, op.operands, op.destinationRoots, ctx).some(hit => hit.cause === 'unknown-expansion')).toBe(true);
   });
   it('retains quoted wildcards within a partly globbed Word', () => {
-    const ctx = fixture();
-    writeFileSync(join(ctx.cwd, 'data/literal*x'), 'fixture');
-    symlinkSync(systemFile, join(ctx.cwd, 'data/literal-otherx'));
+    const made = fixture(), name = process.platform === 'win32' ? 'literal_x' : 'literal*x';
+    writeFileSync(join(made.cwd, 'data', name), 'fixture');
+    symlinkSync(systemFile, join(made.cwd, 'data/literal-otherx'));
+    const ctx = { ...made, disk: diskNaming({ [`${made.cwd}/data/literal*x`]: join(made.cwd, 'data', name) }) };
     const op = producer("ln 'data/literal*'? out/", ctx)!;
     expect(op.operands.filter(value => value.role === 'source').map(value => value.value)).toEqual(['data/literal*x']);
     expect(producerHazards(op.id, op.operands, op.destinationRoots, ctx)).toEqual([]);

@@ -73,7 +73,7 @@ export interface EngineHistoryResult {
   /** plan: the homes (`engine\0home`) whose engine was closed before AND after the plan was made. A home that was changed is
    * finished only when its verifying plan is one of these. */
   closedHomes?: string[];
-  /** plan: the homes whose engine could not be checked (rather than seen open) before or after the plan was made: the owner is told
+  /** Plan or probe: the homes whose engine could not be checked. On a plan this may be before or after reading its files. The owner is told
    * Murage could not check, never that the engine is open */
   uncheckedHomes?: string[];
   /** plan: the homes (`engine\0home`) in a folder a sync client mirrors. Their owner is told once, after the deletion, that the cloud
@@ -82,6 +82,8 @@ export interface EngineHistoryResult {
   /** probe: the homes (`engine\0home`) a program Murage did not start has open, with the desktop application when that is why and the
    * holders for the log line. A home not listed was not seen open that way; the attempt goes on to the full gate as before. */
   foreignHomes?: Record<string, { app?: string; holders?: Array<{ pid: number; ppid: number; name: string | null; exe: string | null; argv: string[]; by: string }>; kinds?: string[] }>;
+  /** probe: Fuigo log locks that are held or could not be checked, independent of the process list. */
+  fuigoLogLocks?: Record<string, "open" | "unknown">;
 }
 export interface EngineHistoryOptions {
   timeoutMs?: number;

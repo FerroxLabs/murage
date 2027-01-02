@@ -17,23 +17,48 @@ beforeEach(() => { closeDatabase(); removeTempDirSync(DATA_DIR); mkdirSync(DATA_
 
 const inventory: InventoryServices = { gmail: { connected: true, pending: false, status: "ACTIVE", accounts: [{ id: "ca_mail_a", status: "ACTIVE" }, { id: "ca_mail_b", status: "ACTIVE" }] } } as never;
 
-function harness(options: { complete?: boolean } = {}) {
+function harness(options: { complete?: boolean | null } = {}) {
   const store = new Store(() => ({ instanceId: "fixture", model: "fixture" }));
   const bot = store.createBot({ name: "Pepper", section: "Studio" });
   const sent: Array<{ status: number; body: any }> = [];
   const revoked: string[] = [];
-  const put = async (body: unknown) => {
+  const request = async (method: "GET" | "PUT", body?: unknown) => {
     const req = Object.assign(Readable.from([]), { headers: { "content-type": "application/json" } }) as never;
-    await handleBotAccessRoute("PUT", `/api/bots/${bot.id}/access`, req, {} as never, {
+    await handleBotAccessRoute(method, `/api/bots/${bot.id}/access`, req, {} as never, {
       store, json: (_res, status, payload) => { sent.push({ status, body: payload }); }, readBody: async () => body,
-      currentConnectedAccessAccounts: async () => [{ toolkit: "gmail", accountId: "ca_mail_a" }, { toolkit: "gmail", accountId: "ca_mail_b" }],
+      readConnectedAccessAccounts: async () => ({
+        accounts: [{ toolkit: "gmail", accountId: "ca_mail_a" }, { toolkit: "gmail", accountId: "ca_mail_b" }],
+        inventory, inventoryComplete: options.complete === undefined ? true : options.complete ?? undefined,
+      }),
       internalTurnOwners: () => [], revokeInternalThread: () => {}, revokeInternalBot: (id) => { revoked.push(id); }, pendingPermissionStatus: () => [],
       levelsInventory: { readSettled: async () => ({ services: inventory, settled: true, complete: options.complete ?? true }), remembered: async () => inventory },
     });
     return sent[sent.length - 1]!;
   };
-  return { store, bot, put, revoked, fresh: () => store.bot(bot.id)! };
+  return { store, bot, put: (body: unknown) => request("PUT", body), get: () => request("GET"), revoked, fresh: () => store.bot(bot.id)! };
 }
+
+it("reports each connected app only if it has an action the relay admits", async () => {
+  const { get, put, fresh } = harness();
+  const grants = ["ca_mail_a", "ca_mail_b"].map(accountId => ({ toolkit: "gmail", accountId, tools: ["GMAIL_SEND_EMAIL"] }));
+  const save = (allowWrites: boolean) => put({ action: "configure", revision: botAccessPolicy(fresh()).revision, mode: "restricted", allowWrites, grants });
+  const send = { method: "tools/call", params: { name: "COMPOSIO_MULTI_EXECUTE_TOOL", arguments: { tools: [{ tool_slug: "GMAIL_SEND_EMAIL", account: "ca_mail_a", arguments: {} }] } } };
+  expect((await save(false)).status).toBe(200);
+  expect(() => assertRelayBot(fresh(), send, false, inventory)).toThrow("blocked connected-app writes");
+  expect.soft((await get()).body.connectedAppCount).toBe(0);
+  expect((await save(true)).status).toBe(200);
+  expect(() => assertRelayBot(fresh(), send, false, inventory)).not.toThrow();
+  expect.soft((await get()).body.connectedAppCount).toBe(1);
+});
+
+it("omits app counts for incomplete and unknown inventory", async () => {
+  for (const complete of [false, null]) {
+    const response = await harness({ complete }).get();
+    expect(response.status).toBe(200);
+    expect(response.body.accounts).toHaveLength(2);
+    expect(response.body).not.toHaveProperty("connectedAppCount");
+  }
+});
 
 describe("PUT /api/bots/:id/access with a levels action", () => {
   it("saves through the route, ends turns only on a lowering, and reports what the gate pauses", async () => {

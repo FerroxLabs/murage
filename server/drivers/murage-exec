@@ -142,7 +142,7 @@ if [ "$murage_exec_mcp" = 0 ]; then
   # W3 (lenient on the word, exact on the frame): a leading `source W 2>/dev/null || true && ` goes, W any one plain or
   # single-quoted word, at every PROVEN value. Nothing rc-derived is sourced.
   murage_exec_w3=0
-  murage_exec_w3re="^source ('[^']*'|[A-Za-z0-9@%+=:,./_-]+) 2>/dev/null \\|\\| true && "
+  murage_exec_w3re="^source ('[^']*'((\"'\"|\\\\')'[^']*')*|[A-Za-z0-9@%+=:,./_-]+) 2>/dev/null \\|\\| true && "
   if [[ "$cmd" =~ $murage_exec_w3re ]]; then
     cmd="${cmd:${#BASH_REMATCH[0]}}"
     murage_exec_w3=1
@@ -176,10 +176,14 @@ if [ "$murage_exec_mcp" = 0 ]; then
         exe="${rest%%' && PATH='*}"
         guard_dir="${exe%\'}"; guard_dir="${guard_dir#\'}"; guard_dir="${guard_dir%/rm}"
         root="${murage_exec_config:-$murage_exec_home/.claude}"
+        # Compare the CLI's literal shell spelling with the trusted folder, without evaluating it.
+        quote="'\"'\"'"
+        if [[ "$exe" = *"'\\''"* ]]; then quote="'\\''"; fi
+        root="${root//\'/$quote}"
         if [ "${guard_dir%/*}" = "${root%/}/rm-guard" ] && [[ "${guard_dir##*/}" =~ ^[0-9a-f]{32}$ ]]; then
           if [[ "$guard_dir" =~ ^/[a-zA-Z0-9@%+=,._/-]+$ ]]; then
             exe="$guard_dir/rm"
-          elif [[ "$guard_dir" = /* && "$guard_dir" != *"'"* && "$guard_dir" != *:* ]]; then
+          elif [[ "$guard_dir" = /* && "$guard_dir" != *:* ]]; then
             exe="'$guard_dir/rm'"; guard_dir="'$guard_dir'"
           else
             murage_exec_bad=guard; break

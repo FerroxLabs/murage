@@ -146,17 +146,17 @@ async function tabTo(page: Page, name: string | RegExp, limit = 120) {
 
 const focusedText = (page: Page) => page.evaluate(() => { const el = document.activeElement as HTMLElement | null; return el ? (el.getAttribute("aria-label") || el.textContent || "").trim() : ""; });
 
-async function openModels(page: Page) {
+async function openModels(page: Page, name = "Local models", id = "localModels") {
   await page.getByRole("button", { name: "Open settings", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "Settings", exact: true }); await expect(dialog).toBeVisible();
   const nav = dialog.getByRole("navigation", { name: "Settings sections", exact: true });
   await expect(nav).toBeVisible();
   const select = nav.getByRole("combobox", { name: "Settings page", exact: true });
   if (await select.isVisible()) {
-    await select.selectOption({ label: "Models & engines" });
-    await expect(select).toHaveValue("models");
+    await select.selectOption({ label: name });
+    await expect(select).toHaveValue(id);
   } else {
-    const entry = nav.getByRole("button", { name: "Models & engines", exact: true });
+    const entry = nav.getByRole("button", { name, exact: true });
     await entry.click();
     await expect(entry).toHaveAttribute("aria-current", "page");
   }
@@ -167,8 +167,8 @@ const setInAdvanced = (dialog: Locator) =>
   dialog.locator("[data-settings-page-body]").getByRole("button", { name: "Set in Advanced", exact: true });
 
 async function localModels(dialog: Locator) {
-  const section = dialog.getByRole("region", { name: "Local models", exact: true });
-  await expect(section.getByRole("heading", { name: "Local models", exact: true })).toBeVisible();
+  const section = dialog.locator("section#local-models");
+  await expect(section.getByRole("heading", { name: "Local models", exact: true, level: 3 })).toBeVisible();
   await expect(setInAdvanced(dialog)).toHaveCount(0);
   return section;
 }
@@ -188,7 +188,6 @@ async function removeEveryServer(section: Locator) {
 for (const skin of skins) for (const width of widths) test(`Local models: found nothing → add by keyboard → test → use, at ${width}px ${skin}`, async ({ page }, testInfo) => {
   await open(page, skin, width, "#chat");
   const dialog = await openModels(page);
-  await setInAdvanced(dialog).click();
   await dialog.getByRole("button", { name: "Local model servers", exact: true }).click();
   const section = await localModels(dialog);
 
@@ -284,10 +283,11 @@ for (const skin of skins) for (const width of widths) test(`Local models: found 
 
 for (const skin of skins) for (const width of widths) test(`Picker: the Local rail names the server, marks a failed test, and has a row when nothing is there, at ${width}px ${skin}`, async ({ page }, testInfo) => {
   await open(page, skin, width);
-  // Confirm the picker starts in Simple, with the local servers card hidden.
+  // Local models has its own page in every view: its row is there at once and the servers stay folded until it is opened.
   const dialog = await openModels(page);
-  await expect(setInAdvanced(dialog)).toBeVisible();
-  await expect(dialog.getByRole("region", { name: "Local models", exact: true })).toHaveCount(0);
+  await expect(setInAdvanced(dialog)).toHaveCount(0);
+  await expect(dialog.getByRole("button", { name: "Local model servers", exact: true })).toHaveAttribute("aria-expanded", "false");
+  await expect(dialog.getByRole("heading", { name: "Local models", exact: true, level: 3 })).toHaveCount(0);
   await dialog.getByRole("button", { name: "Close settings", exact: true }).click();
   await expect(dialog).toHaveCount(0);
   // Start from nothing: the rail's single row is the way in, and it lands on
@@ -367,7 +367,6 @@ for (const skin of skins) for (const width of widths) test(`Picker: the Local ra
     await expect(picker).toHaveCount(0);
     await trigger.click();
     await expect(picker).toBeVisible();
-    await page.waitForTimeout(500);
     return picker.locator("[data-current-unavailable]").filter({ hasText: `still uses ${TOOL_MODEL} · local server unavailable, which is not in this list now.` }).count();
   }, { timeout: 20_000 }).toBe(1);
   await page.screenshot({ path: testInfo.outputPath(`picker-4-server-removed-${width}-${skin}.png`) });
@@ -380,11 +379,10 @@ for (const skin of skins) for (const width of widths) test(`Picker: the Local ra
 
 for (const skin of skins) test(`Engines: each engine says where it stands on local models, at 1440px ${skin}`, async ({ page }, testInfo) => {
   await open(page, skin, 1440);
-  const dialog = await openModels(page);
-  await expect(setInAdvanced(dialog)).toBeVisible();
-  await dialog.getByRole("button", { name: "Verification fixture", exact: true }).click();
-  // V4 — the fixture's engine is a Claude-driver instance, a tools engine.
-  const line = dialog.getByText("Works with local models. Manage them under Models → Local models", { exact: false }).first();
+  const dialog = await openModels(page, "Engines", "engines");
+  await expect(setInAdvanced(dialog)).toHaveCount(0);
+  // V4 — the fixture's engine is a Claude-driver instance, a tools engine; the Engines page shows its card open.
+  const line = dialog.getByText("Works with local models. Manage them in Settings, Local models", { exact: false }).first();
   await expect(line).toBeVisible();
   await shoot(page, dialog, testInfo.outputPath(`engines-local-line-1440-${skin}.png`));
   // and the link on it is the same door the picker's empty row uses

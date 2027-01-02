@@ -6,13 +6,15 @@ import { join } from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
 import { baseRun, d, fixture } from './decision/fixture.ts';
 import { describe, describeOwnerNoLimits } from './decision/action.ts';
-import { beginOutsideTurn, noteSessionEdits, sessionEdits } from './email/external-marks.ts';
+import { beginOutsideTurn, noteSessionEdits, restartOutsideForTests, sessionEdits, wireOutsideStore } from './email/external-marks.ts';
 import { noteToolStartOutside } from './outside-wire.ts';
 import { noLimitsWipe } from './no-limits-wipe.ts';
 import { mcpSchemaWipeHints, recordMcpWipeHints } from './no-limits-wipe-mcp.ts';
 import { connectorWipes } from './no-limits-wipe-tools.ts';
 import { useOutsideStoreFixture } from './testing/outside-store-fixture.ts';
 import { removeTempDirSync } from './testing/cleanup.ts';
+import { noteShellWrittenScripts } from './no-limits-wipe-scripts.ts';
+import { fileOutsideStore } from './outside-store.ts';
 
 useOutsideStoreFixture();
 const roots:string[]=[];
@@ -70,6 +72,30 @@ for(const command of [undefined,'echo ok','bash cleanup.sh'])it(`M2 wipe reads n
  // MAIN RULING NARROW-WIPE 2026-11-14: script execution does not inspect session history or bodies on disk.
  expect(d.decide(f.open('history',input,extra),baseRun).kind).toBe('run');
  expect(iteration).not.toHaveBeenCalled();f.dispose();
+});
+
+it('C127 reads a mixed script as an argument after a file edit and a journal restart', () => {
+  const cwd = root(), f = fixture();
+  const journal = join(cwd, 'outside.jsonl');
+  const start = (resumed: boolean) => {
+    restartOutsideForTests();
+    expect(wireOutsideStore(fileOutsideStore(journal))).toBe(true);
+    beginOutsideTurn('t', 'p', 'turn', resumed, Date.now() - 20);
+  };
+  const decide = (id: string) => d.decide(f.open(id, { command: 'bash lint.sh fixture.sh', cwd }, { executionCwd: cwd }), baseRun).kind;
+  d.installDecisionHost({ store: f.store, view: () => ({ title: 'Fixture', subtitle: 'History' }), executionContext: () => ({ cwd, project: cwd }) });
+  writeFileSync(join(cwd, 'fixture.sh'), 'rm -rf ~');
+  try {
+    start(false);
+    noteShellWrittenScripts('t', 'echo fixture > fixture.sh', cwd);
+    expect(decide('shell-only')).toBe('run');
+    noteSessionEdits('t', 'p', [join(cwd, process.platform === 'win32' ? 'FIXTURE.sh' : 'fixture.sh')]);
+    expect(decide('after-file-write')).toBe('card');
+    start(true);
+    expect(decide('after-restart')).toBe('card');
+    start(false);
+    expect(decide('after-new-session')).toBe('run');
+  } finally { f.dispose(); }
 });
 
 for(const [slug,card]of [['GOOGLEDRIVE_EMPTY_TRASH',true],['GMAIL_BATCH_DELETE_MESSAGES',true],['SHOPIFY_BULK_DELETE_PRODUCTS',true],['GOOGLEDRIVE_DELETE_FILE',false],['GMAIL_GET_BATCH_DELETE_STATUS',false]] as const)it(`M3 direct namespaced connector ${slug}`,()=>{

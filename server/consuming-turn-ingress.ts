@@ -3,6 +3,7 @@
 import "../shared/win-hide-child-process.mjs";
 import { createHash, randomBytes } from "node:crypto";
 import type { EventEmitter } from "node:events";
+import { denyGeneration } from "./memory/deny-read.ts";
 import { checkedOpenTurns, proposeTurnParents } from "./memory/lineage-write.ts";
 import type { LineageRef } from "./memory/lineage-types.ts";
 import { RELEASE_CHUNK_MAX, checkReleaseAvailable, reserveRelease, withReleaseBudgets, type ReleaseBudget } from "./memory/release-budget.ts";
@@ -69,7 +70,7 @@ export function createConsumingIngress(binding: ConsumingTurnBinding, instanceId
   const serverRequests = new Set<string>();
   const key = (id: ProtocolId) => JSON.stringify([typeof id, id]);
   const owner = () => ownerTurnBinding(binding);
-  let pending: { permit: string; sequence: number; digest: string; revisions: readonly number[]; refs: readonly LineageRef[]; descriptor: ConsumingDescriptor; rpc: RpcFrame; deadline: ReturnType<typeof setTimeout> } | undefined;
+  let pending: { permit: string; sequence: number; digest: string; revisions: readonly number[]; withdrawals: readonly number[]; denied: number; refs: readonly LineageRef[]; descriptor: ConsumingDescriptor; rpc: RpcFrame; deadline: ReturnType<typeof setTimeout> } | undefined;
   const seal = (memoryRefusal = true) => {
     if (sealed || retired) return;
     sealed = true; ledgerRefused = memoryRefusal;
@@ -85,6 +86,13 @@ export function createConsumingIngress(binding: ConsumingTurnBinding, instanceId
     const fence = (error as { fence?: { state?: unknown; reason?: unknown } } | null | undefined)?.fence;
     return fence?.state === "checking" && fence.reason === "retained-budget" ? { fence: { state: "checking", reason: "retained-budget" } as const } : {};
   };
+  /** The bot may have several calls open in the turn's tool exchange, and the answer to another one adds its sources to the turn between this
+   * answer's permit and its delivery. That takes nothing away from this answer, and deliver checks the whole turn again. True only when that
+   * is all that happened: nothing was taken out of the turn, and nothing anywhere was forgotten, deleted or withdrawn (deny_generation moves
+   * in the same commit). Otherwise, and on any other ingress, a changed turn voids the permit. */
+  const onlyAddedSince = (accepted: NonNullable<typeof pending>, members: ReturnType<typeof checkedOpenTurns>): boolean => ownerToolExchange
+    && members.every((member, i) => member.withdrawals === accepted.withdrawals[i])
+    && accepted.denied >= 0 && denyGeneration(binding.db!) === accepted.denied;
   const reject = (cause?: unknown): never => { seal(); throw Object.assign(new Error("MEMORY_CONTEXT_REVOKED"), { code: "MEMORY_CONTEXT_REVOKED" }, budgetFence(cause)); };
   const guarded = <T>(work: () => T, entered: () => boolean = () => false, site = "ingress"): T => {
     const open = !sealed && !retired;
@@ -113,6 +121,8 @@ export function createConsumingIngress(binding: ConsumingTurnBinding, instanceId
     /** MAIN-RULING cause22-no-transport-caps: whether `id` is a call of this instance still waiting for its reply, so a relay can answer a
      * malformed reply to it with a JSON-RPC error instead of leaving it pending. Read-only; never authority (issue() still checks). */
     pendingCall(id: unknown): boolean { return !sealed && !retired && validProtocolId(id) && requests.has(key(id)); },
+    /** A relay can retire an optional mount before a successor reuses a reserved ID. */
+    requestIdReserved(id: ProtocolId): boolean { return requests.has(key(id)) || withdrawn.has(key(id)); },
     /** cause22 caps: this instance serves the owner's own turn (asked live; see ownerTurnBinding). */
     get ownerTurn() { return owner(); },
     upstream(bytes: number): void {
@@ -138,9 +148,10 @@ export function createConsumingIngress(binding: ConsumingTurnBinding, instanceId
     },
     /** The sole application-level bypass: seal first, then name only a request
      * this exact instance already owns. No reason, input, approval or success. */
-    cancel(id: ProtocolId, write: (frame: string) => void): void {
+    cancel(id: ProtocolId, write: (frame: string) => void, cause?: "aborted" | "timeout"): void {
       if (!validProtocolId(id) || !requests.has(key(id))) reject();
-      seal();
+      // An engine withdrawing its own request on Stop or Quit has lost no context.
+      seal(cause !== "aborted");
       write(JSON.stringify({ jsonrpc: "2.0", method: "notifications/cancelled", params: { requestId: id } }));
     },
     /** Observe the actual engine request before forwarding it to the child. */
@@ -210,8 +221,10 @@ export function createConsumingIngress(binding: ConsumingTurnBinding, instanceId
           issued = frame.sequence;
           // The acknowledgement crosses the child and this loop again; a busy loop delays it (TURN_RELEASE_WAIT_MS), a lost child never sends it.
           const deadline = setTimeout(() => seal(), TURN_RELEASE_WAIT_MS); deadline.unref?.();
+          const members = checkedOpenTurns(binding.turn);
           pending = { permit, sequence: issued, digest: frameDigest(frame.frame), descriptor: frame.descriptor, rpc, deadline,
-            refs, revisions: checkedOpenTurns(binding.turn).map(member => member.revision) };
+            refs, revisions: members.map(member => member.revision), withdrawals: members.map(member => member.withdrawals),
+            denied: denyGeneration(binding.db!) };
           return Object.freeze({ permit, instanceId, sequence: issued, frame: frame.frame });
         });
       }, undefined, "ingress.issue");
@@ -227,7 +240,7 @@ export function createConsumingIngress(binding: ConsumingTurnBinding, instanceId
           || typeof envelope.frame !== "string" || frameDigest(envelope.frame) !== permit.digest) reject();
         const accepted = permit!;
         const members = checkedOpenTurns(binding.turn);
-        if (members.length !== accepted.revisions.length || members.some((member, i) => member.revision !== accepted.revisions[i])) reject();
+        if (members.length !== accepted.revisions.length || members.some((member, i) => member.revision !== accepted.revisions[i]) && !onlyAddedSince(accepted, members)) reject();
         clearTimeout(accepted.deadline);
         pending = undefined;
         if (!accepted.rpc.method && withdrawn.delete(key(accepted.rpc.id!))) {

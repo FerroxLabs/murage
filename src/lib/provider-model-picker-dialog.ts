@@ -27,7 +27,7 @@ export function localToolsWarning(row: PickerModel): string {
   // openai-compat lists every local model and still sends it tools, so a
   // failed test there says what still works rather than warning the row off.
   if (row.localTools === "failed") return row.anyModel ? "Tools test failed: this model still chats here, and tools may not work" : "Tools test failed: chat only, not usable for bot work";
-  if (row.localTools === "partial") return "Tools test passed with gaps. See Settings → Models";
+  if (row.localTools === "partial") return "Tools test passed with gaps. See Settings";
   return "";
 }
 /** Is this row served by Flux Router — either one of Murage's own `flux-*`

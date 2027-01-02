@@ -24,7 +24,7 @@ const ROUTE_WORDS = new Set(`
   computer-control config confirm connected connector-cards connectors control copy create-bot decisions delegate-bot delegations delete
   deletion-preview deletions desktop desktop-secret device devices diagnostics directory discord dismiss door-state drain edit email enable
   engine-commands engine-management engine-setup-check engine-setup-command engine-signin-probe engine-signin-recipe enter events export files flux-connection flux-memory folder-trust follow-model foreground
-  forget general-notes generate generate-image get github goals grok groups headless-browser health held-continuations hermes history hold host-computer
+  forget general-notes generate generate-image get github goals grok grok-plan groups headless-browser health held-continuations hermes history hold host-computer
   house-rules image image-models image-prompt-block image-prompt-blocks image-reference-pack image-reference-packs images import inbox incident inspect
   instances instructions intake internal interrupt issues jobs join learning-paused leave library limit-backup link linux-sandbox list local-computer
   mcp mcp-enable-cards mcp-grants mcp-remote mcp-servers mcp-sign-in-cards members memory message-allow messages minted mobile model-gateway

@@ -101,9 +101,20 @@ test("Refresh reads the list again after an answer from another window", async (
   await expect(tab(page, "Approvals")).toHaveAccessibleName("Approvals (3)");
 });
 
+async function openSearch(page: Page) {
+  const box = page.getByRole("searchbox", { name: "Search Inbox" });
+  const toggle = page.getByRole("button", { name: "Search Inbox", exact: true });
+  await expect(box.or(toggle)).toBeVisible();
+  if (await toggle.isVisible()) {
+    await toggle.click();
+    await expect(box).toBeFocused();
+  }
+  return box;
+}
+
 test("Search finds, a second Search with the same words reads again, and an empty Search shows everything", async ({ page }) => {
   await page.goto(fx.origin + "/__needs");
-  const box = page.getByRole("searchbox", { name: "Search Inbox" });
+  const box = await openSearch(page);
   await box.fill("orion");
   await page.getByRole("button", { name: "Search", exact: true }).click();
   await expect(rows(page)).toHaveCount(2);
@@ -122,7 +133,7 @@ test("Search finds, a second Search with the same words reads again, and an empt
 // Keep the original suite title for comparison against the Train 11 receipt.
 test("KNOWN (not fixed here, the projection's search text): Search for the command a row shows finds nothing", async ({ page }) => {
   await page.goto(fx.origin + "/__needs");
-  await page.getByRole("searchbox", { name: "Search Inbox" }).fill("fly deploy");
+  await (await openSearch(page)).fill("fly deploy");
   // the list before the answer still shows the row, so the check waits for the searched list to arrive and render
   const searched = page.waitForResponse(response => response.url().includes("/api/inbox?") && new URL(response.url()).searchParams.get("query") === "fly deploy");
   await page.getByRole("button", { name: "Search", exact: true }).click();
@@ -138,7 +149,7 @@ test("Approve all after command search applies only the two reviewed matches", a
   });
   await page.goto(fx.origin + "/__needs");
   await expect(rows(page)).toHaveCount(7);
-  const search = page.getByRole("searchbox", { name: "Search Inbox" });
+  const search = await openSearch(page);
   await search.fill("fly deploy");
   await search.press("Enter");
   await expect(rows(page)).toHaveCount(2);
@@ -149,7 +160,7 @@ test("Approve all after command search applies only the two reviewed matches", a
   await expect(review).toBeVisible();
   expect(fx.calls.filter(call => call.path === "/api/inbox/approve-all/apply")).toEqual([]);
   await review.getByRole("button", { name: "Approve 2", exact: true }).click();
-  await expect(page.getByRole("status").filter({ hasText: "Approved 2." })).toBeVisible();
+  await expect(page.getByRole("status").filter({ hasText: "Approval sent for 2 requests." })).toBeVisible();
   expect(fx.calls.filter(call => call.path === "/api/inbox/approve-all/apply").map(call => call.body.requestIds))
     .toEqual([["req-deploy", "req-deploy2"]]);
   const pending = fx.db.prepare("SELECT id FROM messages WHERE id IN ('push', 'fetch', 'delete') AND json_type(json,'$.card.answered') IS NULL ORDER BY id").all();
@@ -242,7 +253,7 @@ test("Approve all: the caution (Cancel, Don't show again, Got it), then the coun
   await expect(approve).toBeVisible();
   expect(fx.calls.some(call => call.path === "/api/inbox/approve-all/apply")).toBe(false);
   await approve.click();
-  await expect(page.getByRole("status").filter({ hasText: "Approved 3." })).toBeVisible();
+  await expect(page.getByRole("status").filter({ hasText: "Approval sent for 3 requests." })).toBeVisible();
   await page.screenshot({ path: testInfo.outputPath("sweep-approve-all-result.png"), fullPage: true });
   await expect(page.getByRole("dialog")).toHaveCount(0);
   const apply = fx.calls.find(call => call.path === "/api/inbox/approve-all/apply");
@@ -255,6 +266,7 @@ test("Approve all: the caution (Cancel, Don't show again, Got it), then the coun
   // Refresh clears the result line
   await page.getByRole("button", { name: "Refresh" }).click();
   await expect(page.getByRole("status").filter({ hasText: "Approved 3." })).toHaveCount(0);
+  await expect(page.getByRole("status").filter({ hasText: "Approval sent for 3 requests." })).toHaveCount(0);
 });
 
 test("Refresh closes an open Approve all step when the rows were answered elsewhere (was KNOWN, Sean's repro)", async ({ page }) => {

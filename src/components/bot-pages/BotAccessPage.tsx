@@ -4,13 +4,14 @@
 // Settings v10 B0: moved out of SettingsPanel.tsx verbatim (behaviour unchanged).
 import { BrowserChoice } from "../BrowserChoice";
 import { BrowserExtensionPanel } from "../BrowserExtensionPanel";
-import { FolderOpen } from "lucide-react";
+import { Blocks, FolderOpen } from "lucide-react";
 import { useState } from "react";
 import { api, type Bot } from "@/state/store";
 import { CloudBackendPicker } from "../CloudBackendPicker";
 import { useDesktopCapabilities } from "../DesktopCapabilities";
 import { cn } from "@/lib/cn";
 import { t } from "@/lib/i18n";
+import { botSettingsWord } from "../settings/bot-settings-words";
 import { shortPath } from "@/lib/short-path";
 import { PublishedSitesPanel } from "../PublishCard";
 import { FolderTrustNote } from "../FolderTrustNote";
@@ -117,6 +118,7 @@ export function AccessAppsPart({ ctx }: { ctx: BotPanelCtx }) {
     <>
           <SettingsSection id="access" active={section}>
           <div id="bot-setting-apps" data-setting="bot.access.apps" className="flex items-center justify-between gap-4 rounded-xl bg-card p-4">
+            <Blocks aria-hidden="true" size={18} className="bc-icon hidden" />
             <div>
               <div className="text-[15px] font-medium text-ink">{t("settings.bot.apps.title")}</div>
               <div className="mt-0.5 text-[13px] text-ink-secondary">
@@ -192,14 +194,19 @@ export function AccessComputerPart({ ctx }: { ctx: BotPanelCtx }) {
               an action, or send a message from a phone. */}
           {desktop === true && (
           <div id="bot-setting-computer" data-setting="bot.access.computer" className="rounded-xl bg-card p-4">
-            <div className="text-[15px] font-medium text-ink">{t("settings.bot.computer.title")}</div>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="text-[15px] font-medium text-ink">{t("settings.bot.computer.title")}</div>
+              <span data-bot-computer-mode className="rounded-full bg-inset px-3 py-1 text-[12px] text-ink-secondary">
+                {bot.computer === "off" ? botSettingsWord("computerOff") : bot.computer === "browser" ? t("settings.bot.browser.title") : bot.computer ? t(`settings.bot.computer.${bot.computer}`) : botSettingsWord("computerAuto")}
+              </span>
+            </div>
             {(!bot.computer || bot.computer === "local") && state.botComputerNotices?.[bot.id] && (
               <p role="status" className="mt-2 text-[13px] text-ink-secondary">{state.botComputerNotices[bot.id]}</p>
             )}
             <div className="mt-0.5 text-[13px] text-ink-secondary">
               {bot.computer ? t("settings.bot.computer.note") : t("settings.bot.computer.noteAuto")}
             </div>
-            <div className="mt-3 flex overflow-hidden rounded-lg border border-hairline/40">
+            <div className="mt-3 flex flex-wrap rounded-lg border border-hairline/40">
               {([
                 ["cloud", t("settings.bot.computer.cloud")],
                 ["vm", t("settings.bot.computer.vm")],
@@ -208,6 +215,7 @@ export function AccessComputerPart({ ctx }: { ctx: BotPanelCtx }) {
               ] as const).map(([mode, label], i) => (
                 <button
                   key={mode}
+                  aria-pressed={bot.computer === mode}
                   disabled={mode === "local" && !localSelectable}
                   title={mode === "local" && !localSelectable ? localDisabledReason ?? undefined : undefined}
                   onClick={() => {
@@ -216,7 +224,7 @@ export function AccessComputerPart({ ctx }: { ctx: BotPanelCtx }) {
                     else patch({ computer: mode });
                   }}
                   className={cn(
-                    "flex-1 py-1.5 text-[13px] capitalize",
+                    "min-h-11 flex-1 px-2 py-1.5 text-[13px] capitalize",
                     i > 0 && "border-l border-hairline/40",
                     mode === "local" && !localSelectable && "cursor-not-allowed opacity-40",
                     bot.computer === mode

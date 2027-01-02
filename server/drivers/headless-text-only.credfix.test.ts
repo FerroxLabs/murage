@@ -16,7 +16,9 @@ import {
   CLAUDE_ENV_KEEP, claudeAllowlistEnv, claudeKeychainItemPresent, claudeLoginNamespace, claudeTextOnlyTurn, forgetClaudeLoginProbes, ownerCredmanFlag,
   resolveClaudeLoginProbes, type ClaudeTextOnlyConfig, type KeychainLookup,
 } from "./headless-text-only.ts";
-import { readClaudeCodeServers, readClaudeCodeSkills, realImportFs, type ImportFs } from "../claude-code-import.ts";
+import { readClaudeCodeServers, readClaudeCodeSkills } from "../claude-code-import.ts";
+import { countingFs, opensOf } from "../engine-setup-readers/source-fixtures.ts";
+import { prepareWindowsAnchorFixture } from "../testing/windows-anchor-fixture.ts";
 import { claudeAccountEnvironment } from "../claude-accounts.ts";
 import type { TempRoot, TextOnlyTurnInput } from "../memory/pip-transport.ts";
 import { openLearningGate } from "../testing/open-learning-gate.ts";
@@ -258,14 +260,19 @@ describe("F6 and F8 structure", () => {
     .filter((f) => /\.(ts|mts|cts)$/.test(f) && !/\.test\.ts$/.test(f) && !f.split(/[\\/]/).includes("node_modules"));
   it("no copy: copyFileSync and .credentials.json do not occur in headless-text-only.ts; credentialsDir nowhere in server/", () => {
     expect(source).not.toContain("copyFileSync");
-    // r3 supersedes r2's F6 here: the one mention is the macOS existence probe (B.1 step 3), never a read or a copy
+    // r3 supersedes r2's F6 here: two places only ask whether the file is there, the macOS probe (B.1 step 3) and the mark of a kept
+    // engine's sign-in; never a read or a copy
     const at = [...source.matchAll(/\.credentials\.json/g)].map((m) => m.index ?? -1);
     const probe = source.indexOf("export async function claudeKeychainItemPresent"), probeEnd = source.indexOf("\n}\n", probe);
-    expect(at).toHaveLength(1);
+    const mark = source.indexOf("export function ownerClaudeSignInMark"), markEnd = source.indexOf("\n}\n", mark);
+    expect(at).toHaveLength(2);
     expect(at[0] > probe && at[0] < probeEnd).toBe(true);
+    expect(at[1] > mark && at[1] < markEnd).toBe(true);
+    expect(source.slice(source.lastIndexOf("\n", at[1]), at[1])).toMatch(/^\n  const login = existsSync\(join\([^;]*$/);
     for (const f of productFiles) expect(readFileSync(join(server, f), "utf8"), f).not.toContain("credentialsDir");
   });
   it("the Claude Code importer (the .claude.json exception) never reads, keeps or logs a credential, and keeps only mcpServers", () => {
+    prepareWindowsAnchorFixture();
     const home = mkdtempSync(join(tmpdir(), "cci-cred-"));
     const TOKENS = ["sk-ant-oat01-ACCESSSECRET", "sk-ant-ort01-REFRESHSECRET", "PRIMARYKEYSECRET"];
     try {
@@ -275,8 +282,7 @@ describe("F6 and F8 structure", () => {
         oauthAccount: { accessToken: TOKENS[0], refreshToken: TOKENS[1], emailAddress: "owner@example.com" }, primaryApiKey: TOKENS[2],
         mcpServers: { notes: { command: "npx", args: ["-y", "notes-mcp"] } },
       }));
-      const opened: string[] = [];
-      const spy: ImportFs = { ...realImportFs, openSync: (path, flags) => { opened.push(path); return realImportFs.openSync(path, flags); } };
+      const spy = countingFs();
       const logs: string[] = [];
       const sinks = (["log", "info", "warn", "error", "debug"] as const).map((k) => vi.spyOn(console, k).mockImplementation((...a: unknown[]) => { logs.push(a.map((arg) => inspect(arg, { depth: null })).join(" ")); }));
       let servers, skills;
@@ -291,8 +297,10 @@ describe("F6 and F8 structure", () => {
       // nothing at all reached the console (objects are serialised in full, so a logged parsed .claude.json would show here)
       const logged = logs.join("\n");
       for (const secret of [...TOKENS, "owner@example.com"]) expect(logged).not.toContain(secret);
-      expect(opened.some((path) => /\.credentials\.json/.test(path))).toBe(false);
-      expect(opened.some((path) => path.endsWith(".claude.json"))).toBe(true);
+      expect(opensOf(spy, ".credentials.json")).toBe(0);
+      expect(opensOf(spy, ".claude.json")).toBe(1);
+      spy.closeSync(spy.openSync(join(home, ".claude", ".credentials.json"), 0));
+      expect(opensOf(spy, ".credentials.json")).toBe(1);
     } finally { removeTempDirSync(home); }
   });
   it("Q3 wipe guard reads only mode and authenticated context/inventory paths", async () => {

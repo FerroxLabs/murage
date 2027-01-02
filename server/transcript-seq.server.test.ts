@@ -417,7 +417,8 @@ describe("static: one decoder, one exit", () => {
     expect(index).toContain('case "message":\n      broadcastRow("message", change.threadId, change.message);');
     expect(index).toContain('case "message.patch": {\n      broadcastRow("message.patch", change.threadId, change.message);');
     const rowBroadcast = /^function broadcastRow\([\s\S]*?^\}/m.exec(index)?.[0] ?? "";
-    expect(rowBroadcast).toContain("broadcast({ kind, threadId, ...wireThread(store, threadId, { message }, { slim: false, ...(split ? { viewer } : {}) }) }");
+    expect(rowBroadcast).toContain("const strict = { kind, threadId, ...wireThread(store, threadId, { message }, { slim: false, ...(split ? { viewer } : {}) }) }");
+    expect(rowBroadcast).toContain("broadcast(strict,");
     expect(index).not.toMatch(/broadcast\(\{\s*kind:\s*"message(?:\.patch)?"/);
     // no answer serializes a row or a transcript outside the gate
     for (const line of index.split("\n")) {
