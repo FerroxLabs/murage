@@ -239,3 +239,18 @@ it.each([false, true])('draws the missing messaging notice with Tool calls %s', 
   expect(app.container.textContent).toContain("Murage couldn't message other bots for this reply.");
   if (!showToolCalls) expect(app.container.textContent).not.toContain("Read a file");
 });
+
+it('Stop on the line that waits to send again names the run working now, and no run when none works', async () => {
+  const row = bot.messages[1];
+  row.tool!.busy = { engine: 'Fuigo', reason: 'busy', retryAt: Date.now() + 60_000 };
+  const stops: unknown[] = [];
+  for (const [busy, turnStartedAt] of [[false, null], [true, 11], [true, 22]] as const) {
+    Object.assign(bot, { busy, turnStartedAt, activity: busy ? 'working' : 'idle' });
+    const app = mount(h(ChatView, { bot: { ...bot } }));
+    await settle();
+    await click(app, '[data-gateway-busy-stop]');
+    stops.push(fixture.dispatch.mock.calls.map(([action]) => action).filter(action => action.type === 'interrupt').at(-1));
+    cleanup();
+  }
+  expect(stops).toEqual([undefined, 11, 22].map(turnStartedAt => ({ type: 'interrupt', botId: bot.id, threadId: bot.threadId, queueIds: [], turnStartedAt })));
+});

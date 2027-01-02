@@ -12,7 +12,7 @@ import { byScore, compareRefs } from "./ref-order.ts";
 import { createHash } from "node:crypto";
 import { MemoryQueryCache } from "./cache.ts";
 import { keywordMemoryHits, OWNER_SAVE_EXTRA, pendingMemoryHitsSliced, pendingOwnerSaves, recentMemoryHitsSliced } from "./recent.ts";
-import { lexicalPage, lexicalPageSliced, ownerIndexHandle, memoryIndexReaderDiag, memoryIndexReaderState, RECALL_FIRST_PAGE, vectorlessAmong } from "./index-reader.ts";
+import { lexicalPage, lexicalPageSliced, ownerIndexHandle, memoryIndexReaderDiag, memoryIndexReaderState, RECALL_FIRST_PAGE, termWeight, vectorlessAmong } from "./index-reader.ts";
 import { causeOf, logSwallowed } from "./worker-log.ts";
 import { rateLimited } from "../observe.ts";
 import { noteRecallMode } from "./recall-budget.ts";
@@ -311,10 +311,6 @@ export async function searchMemory(query:string,access:MemoryAccess,bridge:Memor
     if(performance.now()-loopHeldSince>=AUTHORIZE_STEP_MS)await releaseLoop();
   };
   const readableOf=(ref:{id:string;version:number}):Readable|null=>checked.get(keyOf(ref))?.value??null;
-  // Known residual (1.0.2, docs/memory.md "Search and what a reader cannot read"): the order of the word list comes from FTS5's
-  // BM25, whose corpus statistics (inverse document frequency, average length) are computed over every document in the shared
-  // index, readable or not. It cannot add, remove or reveal a result, count, page or cursor; it can reorder readable results
-  // that score almost the same. Closing it needs a per-scope index (the retention lane).
   const candidates=candidateLists(result);
   const rankLists=async()=>{
     // The word list: the main process's own read of the index, paged on while candidates are refused (a refused record never
@@ -334,7 +330,7 @@ export async function searchMemory(query:string,access:MemoryAccess,bridge:Memor
           // where a read from a position on would never look (M02p).
           wide=wide<WORD_PAGE?WORD_PAGE:wide*2;
           const next=lexicalSource?await lexicalSource(query,[],wide,0):null;
-          if(!next)break;
+          if(!next){scanCut=true;break;}
           if(next.partial)scanCut=true;
           if(next.bounded)boundedScan=true;
           batch=next.hits.filter(hit=>!seen.has(`${hit.id}:${hit.version}`));more=next.more;
@@ -377,6 +373,18 @@ export async function searchMemory(query:string,access:MemoryAccess,bridge:Memor
     };
     const wordsFrom={nodes:options.allowance.spent,ms:options.allowance.spentMs(),bytes:workBudget.bytes};
     const words=await take(wordStream());
+    // Only a complete page has a verdict for every match. Recount before fusion without reading any record twice.
+    if(direct&&"matchedTerms" in direct&&direct.matchedTerms&&!scanCut&&!partial){
+      const terms=direct.matchedTerms;
+      const counts:number[]=[];
+      const readable=direct.hits.map((hit,i)=>({...hit,terms:terms[i]})).filter(readableOf);
+      for(const hit of readable)for(const term of hit.terms)counts[term]=(counts[term]??0)+1;
+      const weights=counts.map(termWeight);
+      for(const hit of readable)hit.score=hit.terms.reduce((sum,term)=>sum+weights[term],0);
+      const order=new Map(readable.sort(byScore).map((hit,i)=>[keyOf(hit),i]));
+      const position=(ref:RankedRef)=>order.get(`${ref[0]}:${ref[1]}`)??order.size;
+      words.taken.sort((a,b)=>position(a.ref)-position(b.ref));
+    }
     if(lexicalReady)addOn={allowance:options.allowance.forkAfterReserve(options.allowance.spent-wordsFrom.nodes+1,options.allowance.spentMs()-wordsFrom.ms),workBudget:workBudget.forkAfterReserve(workBudget.bytes-wordsFrom.bytes)};
     // BM25 primary: what the word list settled stands. Whatever the add-ons below run into (time, the work budget, a read that cannot
     // finish) is put back before the answer is built: they only fail to add hits.

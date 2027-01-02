@@ -25,14 +25,14 @@ export function holdsPermissions(folder){
  finally{if(probe)try{rmdirSync(probe);}catch{/* An empty probe folder left behind is harmless. */}}
 }
 /** A failed export must not leave the verified download (restore-*) behind: it is a full second copy. Only a restore-* folder inside the host's own work root is removed. */
-function discardDownloadedCopy(copy,sourceRoot){
+export function discardDownloadedCopy(copy,sourceRoot){
  try{const dir=path.dirname(copy.archivePath),root=realpathSync.native(sourceRoot),real=realpathSync.native(dir);
   if(path.basename(real).startsWith("restore-")&&real.startsWith(root+path.sep))rmSync(real,{recursive:true,force:true});}catch{/* nothing to clean, or not ours */}
 }
 /** Errors link() gives on a drive without hard links (exFAT, FAT32). */
 const NO_HARD_LINKS=new Set(["EPERM","ENOTSUP","EOPNOTSUPP","ENOSYS","EINVAL","EMLINK","EXDEV","EISDIR","UNKNOWN"]);
 /** Only main supplies destination/source roots. Partial copies remain unadvertised. */
-export function exportRemoteBackup(copy,parent,{sourceRoot,excludedRoots,maxBytes=MAX_BACKUP_BYTES,createId=randomUUID}){
+export function exportRemoteBackup(copy,parent,{sourceRoot,excludedRoots,maxBytes=MAX_BACKUP_BYTES,createId=randomUUID,interrupted=()=>false}){
  let input,output,directory,published=false;
  try{
   const receipt=copy?.receipt;if(copy?.state!=="downloaded-verified"||!/^[a-f0-9]{64}$/.test(copy.snapshotId)||!Number.isSafeInteger(receipt?.bytes)||receipt.bytes<1||receipt.bytes>maxBytes||!/^[a-f0-9]{64}$/.test(receipt.sha256))fail();
@@ -51,7 +51,7 @@ export function exportRemoteBackup(copy,parent,{sourceRoot,excludedRoots,maxByte
   const same=stat=>["dev","ino","size","mode","mtimeNs","ctimeNs","nlink"].every(key=>stat[key]===before[key]);
   input=openSync(source,constants.O_RDONLY|(process.platform==="win32"?0:constants.O_NOFOLLOW));if(!same(fstatSync(input,{bigint:true})))fail();output=openSync(partial,"wx",0o600);
   const hash=createHash("sha256"),buffer=Buffer.alloc(65536);let count=0;
-  while(count<receipt.bytes){const n=readSync(input,buffer,0,Math.min(buffer.length,receipt.bytes-count),count);if(!n)fail();hash.update(buffer.subarray(0,n));let written=0;while(written<n){const size=writeSync(output,buffer,written,n-written);if(!size)fail();written+=size;}count+=n;}
+  while(count<receipt.bytes){if(interrupted())fail();const n=readSync(input,buffer,0,Math.min(buffer.length,receipt.bytes-count),count);if(!n)fail();hash.update(buffer.subarray(0,n));let written=0;while(written<n){const size=writeSync(output,buffer,written,n-written);if(!size)fail();written+=size;}count+=n;}
   if(!same(fstatSync(input,{bigint:true}))||!same(lstatSync(source,{bigint:true}))||hash.digest("hex")!==receipt.sha256)fail();fsyncSync(output);closeSync(output);output=undefined;
   const currentParent=lstatSync(destination);if(currentParent.dev!==parentStat.dev||currentParent.ino!==parentStat.ino)fail();
   writeFileSync(path.join(directory,"receipt.json"),text,{flag:"wx",mode:0o600,flush:true});

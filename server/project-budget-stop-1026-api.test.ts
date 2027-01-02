@@ -40,7 +40,7 @@ async function dump(marker: string) {
   await expect.poll(() => Boolean(findDump(marker)), { timeout: 25_000 }).toBe(true);
   return findDump(marker);
 }
-const finish = (turn: any, reason = "finish") => { if (turn) writeFileSync(join(fixture.fixtureFinishGateDir, String(turn.pid)), reason); };
+const finish = (turn: any, reason = "finish") => { if (turn) writeFileSync(join(fixture.fixtureFinishGateDir, turn.finishGateId), reason); };
 // the owner's own message starts the lead's held turn in the room; its comms token is the bot's real hand-off credential
 async function ownerTurn(r: { id: string; threadId: string }, marker: string) {
   expect((await api("POST", `/api/groups/${r.id}/messages`, { text: `__fixture_hold_authority__ ${marker}` })).status).toBe(202);
@@ -60,6 +60,7 @@ const signIn = async () => {
 beforeAll(async () => {
   fixture = await launchVerificationServer(process.env, undefined, { dumpLog: true, instrumentationSource: `
     process.env.FAKE_CLAUDE_DUMP_EACH_TURN='1';
+    process.env.FAKE_CLAUDE_FINISH_GATE_SCOPE='turn';
     const fs = await import('node:fs');
     const path = await import('node:path');
     const { DatabaseSync } = await import('node:sqlite');
@@ -76,6 +77,27 @@ beforeAll(async () => {
       fs.writeFileSync(config, JSON.stringify(cfg));
       process.env.TMPDIR = process.env.TMP = process.env.TEMP = '/tmp';
     }
+    globalThis.observeCapacity = e => {
+      if (e.message.startsWith("COORDINATION_CAPACITY:")) fs.writeFileSync(path.join(data, "full-slots"), "");
+    };
+    globalThis.allowanceTime = () => Date.now() + (fs.existsSync(path.join(data, 'advance-day')) ? 86_400_000 : 0);
+    const { CoordinationBudget } = await import(${JSON.stringify(new URL('./coordination-budget.ts', import.meta.url).href)});
+    const advance = CoordinationBudget.prototype.advance;
+    const allowanceSeed = path.join(data, 'prepare-allowance');
+    CoordinationBudget.prototype.advance = function(trace, sender, target, noLimits) {
+      if (noLimits && trace?.path.length === 1 && fs.existsSync(allowanceSeed) && fs.readFileSync(allowanceSeed, 'utf8') === sender) {
+        fs.unlinkSync(allowanceSeed);
+        for (let i = 0; i < 30; i++) advance.call(this, trace, sender, target, false);
+      }
+      return advance.call(this, trace, sender, target, noLimits);
+    };
+    globalThis.archiveAt = (store, id, point) => {
+      const file = path.join(data, 'archive-on-delivery');
+      if (fs.existsSync(file) && fs.readFileSync(file, 'utf8') === point) {
+        fs.unlinkSync(file);
+        store.patchBot(id, { hidden: true });
+      }
+    };
     globalThis.holdHandoffPump = () => {
       const gate = path.join(process.env.MURAGE_DATA_DIR, 'handoff-fault.disk');
       if (fs.existsSync(gate) && diskFloorRefusing()) fs.appendFileSync(gate, '1');
@@ -96,10 +118,20 @@ beforeAll(async () => {
         return { format: 'module-typescript', shortCircuit: true,
           source: source.replace(anchor, 'if (!turn.prewarm && !relaunch) globalThis.observeHandoffWarmth(threadId, turn.background === true); ' + anchor) };
       }
+      if (url.endsWith('/server/handoff-boundary.ts')) {
+        const source = fs.readFileSync(new URL(url), 'utf8');
+        return { format: 'module-typescript', shortCircuit: true, source: source
+          .replace('delivers = askRequestId;', 'delivers = askRequestId; globalThis.archivePeer(toBotId, "delivery");')
+          .replace('outcome.hasText ? releaseReply(outcome.text)', 'outcome.hasText ? (globalThis.archivePeer(toBotId, "partial"), releaseReply(outcome.text))') };
+      }
       if (!url.endsWith('/server/index.ts')) return next(url, context);
       const source = fs.readFileSync(new URL(url), 'utf8');
       const anchor = 'function pumpSettledProjectHandoffs(): void {';
-      const observed = source.replace(anchor, anchor + ' if (globalThis.holdHandoffPump()) return;')
+      const observed = source
+          .replace('const plain = coordinationRefusalText(e);', 'const plain = coordinationRefusalText(e); if (plain) globalThis.observeCapacity(e);')
+          .replace('function askBotAndWait(', 'globalThis.archivePeer = (id, point) => globalThis.archiveAt(store, id, point); function askBotAndWait(')
+          .replace('new CoordinationBudget(join(DATA_DIR, "coordination-roots.json"))', 'new CoordinationBudget(join(DATA_DIR, "coordination-roots.json"), globalThis.allowanceTime)')
+          .replace(anchor, anchor + ' if (globalThis.holdHandoffPump()) return;')
           .replace('if (isDatabaseBusy(cause) && !isLowDisk(error)) continue;',
             'if (isDatabaseBusy(cause) && !isLowDisk(error)) { globalThis.observeHandoffLock(); continue; }')
           .replace('handoff.refusal = error;', 'handoff.refusal = error; globalThis.traceHandoffDisk("refused", error);')
@@ -280,6 +312,11 @@ it.each(["normal", "lock", "kill", "takeover", "delete", "stop all"] as const)("
       if (fault !== "lock") {
         expect(await snapshot()).toEqual({ ...noHandoff, threads: fault === "delete" ? 1 : 2 });
         expect((await messages()).some((line: any) => line.text === work)).toBe(false);
+        await pump("pump-again");
+        const source = (await api("GET", `/api/threads/${project.threadId}/messages?limit=50`)).body.messages;
+        const notices = source.filter((line: any) => line.id === `hcns-${taskId}`);
+        expect(notices).toHaveLength(fault === "stop all" ? 0 : 1);
+        if (fault !== "stop all") expect(notices[0].tool).toMatchObject({ ok: false, name: expect.stringContaining("could not start") });
         return;
       }
     }
@@ -387,6 +424,164 @@ it("W-P01-SOURCE-LIMIT: a second asking turn cannot overfill its outstanding han
   }
 }, 90_000);
 
+
+it.each(["project", "peer", "peer restart", "peer then restart", "reply"])("project request result after %s", async end => {
+  const lead = await bot("Lead " + end, true), helper = await bot("Helper " + end);
+  const project = await room("Project " + end, lead, helper);
+  const owner = await ownerTurn(project, "Request lead " + end);
+  const marker = "Request helper " + end;
+  const pending = api("POST", "/api/internal/ask-bot", { fromBotId: lead, fromThreadId: project.threadId, toBotId: helper, message: "__fixture_hold_authority__ " + marker }, owner.auth);
+  let peer;
+  try {
+    peer = await dump(marker);
+    if (end === "project") expect((await api("POST", `/api/groups/${project.id}/project/control/stop`, {})).status).toBe(200);
+    else if (end.startsWith("peer")) expect((await api("POST", `/api/bots/${helper}/interrupt`, { threadId: peer.mcpConfig.mcpServers.agents.env.MURAGE_THREAD_ID })).status).toBe(200);
+    else finish(peer);
+    const result = await pending;
+    if (end === "reply") expect(result.status).toBe(200);
+    if (end.startsWith("peer")) {
+      expect(result.status).toBe(200);
+      expect(result.body.text).toContain("was stopped before it finished");
+      const parent = () => rows("SELECT state FROM room_requests WHERE id=(SELECT parent_id FROM room_requests WHERE group_id=? AND verb='ask')", project.id)[0]?.state;
+      expect(parent()).toBe("running");
+      if (end !== "peer restart") {
+        finish(owner.turn);
+        await expect.poll(parent, { timeout: 20_000 }).not.toBe("running");
+      }
+      if (end.endsWith("restart")) { await fixture.restart(); await signIn(); }
+      expect(rows("SELECT state FROM room_requests WHERE group_id=? AND verb='wake'", project.id)).toEqual([]);
+      if (end !== "peer restart") expect(parent()).toBe("done");
+    }
+    expect(rows("SELECT state, outcome_note FROM room_requests WHERE group_id=? AND verb='ask'", project.id))
+      .toEqual([end === "reply" ? { state: "done", outcome_note: "delivered" } : { state: "cancelled", outcome_note: end === "project" ? "cancelled with the request that asked" : "stopped inline" }]);
+  } finally { finish(peer); finish(owner.turn); await pending.catch(() => undefined); }
+}, 90_000);
+
+it.each(["cycle", "cycle restart", "cycle crash", "expired", "exhausted"])("project request result for %s", async end => {
+  const lead = await bot("Lead " + end, end === "exhausted"), worker = await bot("Worker " + end), peer = await bot("Peer " + end);
+  const project = await room("Project " + end, lead, worker, peer);
+  const owner = await ownerTurn(project, "Request owner " + end);
+  const marker = "Request worker " + end;
+  const expiry = join(fixture.info.dataDir, "advance-day");
+  const allowanceSeed = join(fixture.info.dataDir, "prepare-allowance");
+  let turn;
+  try {
+    if (end === "exhausted") {
+      // Prepare 30 real budget charges on this owner's root before exercising both sides of the limit through HTTP.
+      writeFileSync(allowanceSeed, lead);
+      const answer = await api("POST", "/api/internal/ask-bot", { fromBotId: lead, fromThreadId: project.threadId, toBotId: peer, message: "Prior question" }, owner.auth);
+      expect(answer.status).toBe(200);
+      expect(existsSync(allowanceSeed)).toBe(false);
+      if (answer.body.timeout === true || answer.body.busy === true) {
+        expect(answer.body.taskId).toBeTypeOf("string");
+        const query = new URLSearchParams({ fromBotId: lead, fromThreadId: project.threadId, wait_ms: "15000" });
+        const receipt = await api("GET", `/api/internal/delegations/${encodeURIComponent(answer.body.taskId)}?${query}`, undefined, owner.auth);
+        expect(receipt).toMatchObject({ status: 200, body: { status: "done", result: expect.any(String) } });
+      } else expect(answer.body.text).toBeTypeOf("string");
+    }
+    const sent = await api("POST", "/api/internal/delegate-bot", { fromBotId: lead, fromThreadId: project.threadId, toBotId: worker, message: "__fixture_hold_authority__ " + marker }, owner.auth);
+    expect(sent).toMatchObject({ status: 200, body: { queued: true } });
+    finish(owner.turn);
+    turn = await dump(marker);
+    const env = turn.mcpConfig.mcpServers.agents.env;
+    if (end === "expired") writeFileSync(expiry, "");
+    const result = await api("POST", "/api/internal/ask-bot", { fromBotId: worker, fromThreadId: env.MURAGE_THREAD_ID, toBotId: end.startsWith("cycle") ? lead : peer, message: "Check the outline" }, { authorization: "Bearer " + env.MURAGE_COMMS_TOKEN });
+    expect(result.status).toBe(409);
+    expect(result.body.error).toContain(end === "expired" ? "start the task again" : end === "exhausted" ? "as many times" : "already part of this chain");
+    const state = () => rows("SELECT state FROM room_requests WHERE id=?", sent.body.taskId)[0]?.state;
+    expect(state()).toBe("running");
+    if (end === "cycle crash") {
+      const closed = new Promise(resolve => fixture.child.once("close", resolve));
+      expect(fixture.child.kill("SIGKILL")).toBe(true);
+      await closed;
+    }
+    const interrupted = end === "cycle restart" || end === "cycle crash";
+    if (interrupted) { await fixture.restart(); await signIn(); }
+    else finish(turn);
+    await expect.poll(state, { timeout: 20_000 }).not.toBe("running");
+    expect.soft(rows("SELECT state FROM room_requests WHERE group_id=? AND verb='wake' AND to_bot_id=?", project.id, worker)).toEqual([]);
+    expect(rows("SELECT state, outcome_note FROM room_requests WHERE parent_id=? AND verb='ask'", sent.body.taskId))
+      .toEqual([{ state: "cancelled", outcome_note: "refused inline" }]);
+    expect(state()).toBe(end === "cycle crash" ? "unknown" : interrupted ? "failed" : "done");
+    if (!interrupted) expect(rows("SELECT parent_id FROM room_requests WHERE group_id=? AND verb='wake' AND to_bot_id=?", project.id, lead)).toEqual([{ parent_id: sent.body.taskId }]);
+  } finally { rmSync(expiry, { force: true }); rmSync(allowanceSeed, { force: true }); finish(turn); finish(owner.turn); }
+}, 90_000);
+
+it("project request result for a full queue", async () => {
+  const lead = await bot("Waiting lead"), target = await bot("Waiting target");
+  const project = await room("Waiting project", lead, target);
+  expect((await api("PATCH", "/api/bots/" + lead, { approvePeerComms: true, alwaysAllow: [] })).status).toBe(200);
+  const sender = await bot("Busy lead", true);
+  const peers = await Promise.all([1, 2, 3, 4].map(i => bot("Busy helper " + i)));
+  const other = await room("Busy project", sender, ...peers);
+  const active = await ownerTurn(other, "Busy owner");
+  const owner = await ownerTurn(project, "Waiting owner");
+  const ask = api("POST", "/api/internal/ask-bot", { fromBotId: lead, fromThreadId: project.threadId, toBotId: target, message: "Review" }, owner.auth);
+  const card = async () => (await api("GET", "/api/threads/" + project.threadId + "/messages?limit=100")).body.messages.find((m: any) => m.card?.tool === "ask_bot" && !m.card.answered)?.card;
+  const calls: ReturnType<typeof api>[] = [];
+  try {
+    await expect.poll(card, { timeout: 15_000 }).toBeTruthy();
+    for (const id of peers) calls.push(api("POST", "/api/internal/ask-bot", { fromBotId: sender, fromThreadId: other.threadId, toBotId: id, message: "__fixture_hold_authority__ busy " + id }, active.auth));
+    await Promise.all(peers.map(id => dump("busy " + id)));
+    expect((await api("POST", "/api/threads/" + project.threadId + "/respond", { requestHandle: (await card()).requestHandle, action: "allow" })).status).toBe(200);
+    expect((await ask).status).toBe(409);
+    expect(existsSync(join(fixture.info.dataDir, "full-slots"))).toBe(true);
+    const parent = () => rows("SELECT state FROM room_requests WHERE id=(SELECT parent_id FROM room_requests WHERE group_id=? AND verb='ask')", project.id)[0]?.state;
+    expect(parent()).toBe("running");
+    finish(owner.turn);
+    await expect.poll(parent, { timeout: 20_000 }).not.toBe("running");
+    expect(rows("SELECT state FROM room_requests WHERE group_id=? AND verb='wake'", project.id)).toEqual([]);
+    expect(parent()).toBe("done");
+    expect(rows("SELECT state, outcome_note FROM room_requests WHERE group_id=? AND verb='ask'", project.id)).toEqual([{ state: "cancelled", outcome_note: "refused inline" }]);
+  } finally {
+    for (const id of peers) finish(findDump("busy " + id));
+    finish(owner.turn); finish(active.turn);
+    await Promise.allSettled([ask, ...calls]);
+  }
+}, 90_000);
+
+it.each(["delivery", "partial", "late"])("project request result for %s", async end => {
+  const lead = await bot("Lead " + end), helper = await bot("Helper " + end);
+  const project = await room("Project " + end, lead, helper);
+  const owner = await ownerTurn(project, "Request owner " + end);
+  const marker = "Request helper " + end;
+  const pending = api("POST", "/api/internal/ask-bot", { fromBotId: lead, fromThreadId: project.threadId, toBotId: helper, message: "__fixture_hold_authority__ " + marker }, owner.auth);
+  const archive = join(fixture.info.dataDir, "archive-on-delivery");
+  const parent = () => rows("SELECT state FROM room_requests WHERE id=(SELECT parent_id FROM room_requests WHERE group_id=? AND verb='ask')", project.id)[0]?.state;
+  const wakes = () => rows("SELECT to_bot_id FROM room_requests WHERE group_id=? AND verb='wake'", project.id);
+  let peer;
+  let staleGate: string | undefined;
+  try {
+    peer = await dump(marker);
+    if (end === "late") {
+      // A late cleanup of an earlier turn may leave a gate with this PID.
+      staleGate = join(fixture.fixtureFinishGateDir, String(peer.pid));
+      writeFileSync(staleGate, "finish");
+      expect(await pending).toMatchObject({ status: 200, body: { timeout: true, taskId: expect.any(String) } });
+      finish(owner.turn);
+      await expect.poll(parent, { timeout: 20_000 }).toBe("waiting_bot");
+      expect(wakes()).toEqual([]);
+      finish(peer);
+      await expect.poll(wakes, { timeout: 20_000 }).toEqual([{ to_bot_id: lead }]);
+      expect(rows("SELECT state FROM room_requests WHERE group_id=? AND verb='ask'", project.id)).toEqual([{ state: "done" }]);
+      return;
+    }
+    writeFileSync(archive, end);
+    finish(peer, "ask_stop");
+    expect(await pending).toMatchObject({ status: 403, body: { code: "archived" } });
+    expect(existsSync(archive)).toBe(false);
+    finish(owner.turn);
+    await expect.poll(parent, { timeout: 20_000 }).not.toBe("running");
+    expect(wakes()).toEqual([]);
+    expect(parent()).toBe("done");
+    expect(rows("SELECT state, outcome_note FROM room_requests WHERE group_id=? AND verb='ask'", project.id)).toEqual([{ state: "cancelled", outcome_note: "stopped inline" }]);
+  } finally {
+    if (staleGate) rmSync(staleGate, { force: true });
+    rmSync(archive, { force: true });
+    finish(peer); finish(owner.turn);
+    await pending.catch(() => undefined);
+  }
+}, 90_000);
 
 it("W-P10D-STOP: a goal budget reached by running time stops the running bot hand-off in its project, never the owner's own turn", async () => {
   const lead = await bot("Stop lead", true), helper = await bot("Stop helper"), alone = await bot("Owner lead");

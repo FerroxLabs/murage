@@ -57,7 +57,7 @@ describe("the words", () => {
     expect(errorSentence(Object.assign(new Error("MEMORY_PIN_BUDGET: 2310/2048"), { status: 409 }))).toBe("Murage brings every pinned memory into each reply, and they have 2,048 bytes of room. With this one they would take 2,310. Unpin or shorten a pinned memory first, then pin this one.");
     // A Forget whose notebook could not be reached: the memory is gone (server/memory/settings.ts forgetInNotebooks runs after the commit).
     const kept = errorSentence(Object.assign(new Error("MEMORY_NOTEBOOK_NOT_CLEANED"), { status: 503 }));
-    expect(kept).toBe("Bots no longer get this saved entry. Cleaning the notebook isn't finished yet.");
+    expect(kept).toBe("Bots no longer get this saved entry, but it may still be in the notebook. Connect the drive that holds your bots' folders if needed, as Murage tries again each time it starts.");
     expect(errorSentence(new Error("MEMORY_NOT_FOUND"))).toBe("This saved entry was not found.");
     expect(kept).not.toMatch(/Nothing was changed|MEMORY_/);
     expect(errorSentence(new Error("MEMORY_PIN_BUDGET"))).not.toMatch(/MEMORY_|—|–|\bsafe/i);
@@ -138,6 +138,21 @@ describe("the words follow the language in use", () => {
     expect(batchSentence([{ id: "a", version: 1, status: "kept" }])).toBe("1 behalten.");
     expect(versionOrigin("learned")).toBe("Gelernt");
     expect(versionOrigin("nonsense")).toBe("Herkunft nicht erfasst");
+  });
+  it.each([
+    ["en", /connect.*drive/i, /tries again.*starts/i],
+    ["de", /Laufwerk.*an/, /Start.*erneut/],
+    ["es", /conecta.*disco/i, /intentará.*inici/i],
+    ["fr", /branche le disque.*tes bots/i, /réessaiera.*démarrage/],
+    ["hi", /ड्राइव.*जोड़/, /शुरू.*फिर/],
+    ["ja", /ドライブ.*接続/, /起動.*再試行/],
+    ["pt-br", /conecte.*disco/i, /tentará.*inici/i],
+    ["zh", /连接.*硬盘/, /启动.*重试/],
+  ] as const)("shows the disk and retry instructions in %s", async (locale, disk, retry) => {
+    await setLocale(locale);
+    const notice = errorSentence(new Error("MEMORY_NOTEBOOK_NOT_CLEANED"));
+    expect(notice).toMatch(disk);
+    expect(notice).toMatch(retry);
   });
   it("has every key in every language, with the placeholders intact and none of the banned words", async () => {
     const packs = await allLocalePacks();

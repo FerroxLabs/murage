@@ -1,11 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { ClaudeStdinGate, type StdinFrame } from "./cli-stdin.ts";
 import { s2ProcessMiss, s2ProxyMiss } from "./claude-s2-process-witness.ts";
-import { createPermissionBroker } from "./claude.ts";
+import { brokerSocketCandidates, createPermissionBroker } from "./claude.ts";
 import { connect } from "node:net";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { randomUUID } from "node:crypto";
 import { awaitClaudeS2Barrier } from "./claude-s2-barrier.ts";
 
 const user = (text: string): StdinFrame => ({ wire: JSON.stringify({ type: "user", message: { role: "user", content: text } }) + "\n" });
@@ -98,8 +96,7 @@ describe("S2 input/barrier components (not driver integration evidence)", () => 
   ] as const)("T-S2-B8e rule: %s", (_name, reported, child, miss) => { expect(s2ProxyMiss(reported, child)).toBe(miss); });
   // Broker rows over a real socket (not a driver row): the report counts only on a live connection of the current generation.
   it("T-S2-B8e broker: one report counts; a retired connection's report, a late one on it, and two reporters do not", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "b8e-"));
-    const broker = await createPermissionBroker({ socketPaths: [join(dir, "b.sock")], onAsk: () => {}, onResolve: () => {} });
+    const broker = await createPermissionBroker({ socketPaths: brokerSocketCandidates(randomUUID()), onAsk: () => {}, onResolve: () => {} });
     const until = async (ok: () => boolean) => { const end = Date.now() + 5000; while (!ok()) { if (Date.now() > end) throw new Error("until timed out"); await new Promise(r => setTimeout(r, 10)); } };
     const hello = async (pid: unknown) => { const socket = connect(broker.socketPath); await new Promise(r => socket.once("connect", r)); socket.write(JSON.stringify({ t: "hello", pid }) + "\n"); return socket; };
     const sockets = [];
@@ -116,7 +113,7 @@ describe("S2 input/barrier components (not driver integration evidence)", () => 
       sockets[0]!.write(JSON.stringify({ t: "hello", pid: 4242 }) + "\n");
       await new Promise(r => setTimeout(r, 150));
       expect(broker.proxyPid(), "stale: a late report on a retired connection is ignored").toBeUndefined();
-    } finally { for (const socket of sockets) socket.destroy(); await broker.close(); rmSync(dir, { recursive: true, force: true }); }
+    } finally { for (const socket of sockets) socket.destroy(); await broker.close(); }
   });
   it.each([["process witness says no", async () => false], ["no process witness", undefined]] as const)("T-S2-R2: %s requires cold", async (_name, witness) => {
     const gate = new ClaudeStdinGate(); gate.open();

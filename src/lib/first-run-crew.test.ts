@@ -3,7 +3,7 @@ import { fileURLToPath } from "node:url";
 
 import { describe, expect, it } from "vitest";
 
-import { FIRST_RUN_CREW_PROFILE, crewReading, enableFirstRunReview, installFirstRunCrew } from "./first-run-crew";
+import { FIRST_RUN_CREW_PROFILE, crewReading, enableFirstRunReview, firstRunReview, installFirstRunCrew } from "./first-run-crew";
 
 /**
  * "HELP ME RUN MY BUSINESS" HAS TO ACTUALLY INSTALL SOMETHING.
@@ -46,7 +46,7 @@ function recorder(over: { hire?: (body: any) => unknown; catalog?: () => unknown
     calls.push({ path, body });
     if (path === "/api/starter-profiles") return over.catalog ? over.catalog() : CATALOG;
     expect(path).toBe("/api/setup/hire");
-    const value = over.hire ? over.hire(body) : { hired: [] };
+    const value = over.hire ? over.hire(body) : { hired: body.agents.map((agent: { key: string }) => ({ ...agent, botId: "bot-" + agent.key })) };
     if (value instanceof Error) throw value;
     return value;
   };
@@ -71,11 +71,20 @@ describe("the crew the business job installs", () => {
     expect(reading.routine).toMatchObject({ time: "09:00", weekdays: [1], durationMinutes: 15, enabledAfterInstall: false });
   });
 
-  it("treats a 409 as a yes, and does not swallow any other refusal", async () => {
-    const already = Object.assign(new Error("already"), { status: 409 });
-    expect((await installFirstRunCrew(recorder({ hire: () => already }).request)).agents).toHaveLength(2);
-    const { request } = recorder({ hire: () => Object.assign(new Error("nope"), { status: 400 }) });
-    await expect(installFirstRunCrew(request)).rejects.toThrow(/nope/);
+  // r1989: a 409 used to read as "already installed", so a refused payer settled the job with teammates that do not exist.
+  it.each([
+    ["the account for new bots changed", { status: 409, body: { code: "new_bot_payer_unavailable" } }],
+    ["any other conflict", { status: 409, body: {} }],
+    ["a bad request", { status: 400, body: {} }],
+  ])("passes a refusal on: %s", async (_name, answer) => {
+    const { request } = recorder({ hire: () => Object.assign(new Error("nope"), answer) });
+    await expect(installFirstRunCrew(request)).rejects.toMatchObject({ message: "nope", ...answer });
+  });
+
+  it("is installed when the answer names every teammate, and not when one is missing", async () => {
+    const there = (keys: string[]) => recorder({ hire: () => ({ hired: keys.map((key) => ({ key, botId: "bot-" + key })) }) }).request;
+    expect((await installFirstRunCrew(there(["business-planner", "draft-partner"]))).agents).toHaveLength(2);
+    await expect(installFirstRunCrew(there(["business-planner"]))).rejects.toThrow();
   });
 
   it("refuses to pretend when the profile is not on this computer", async () => {
@@ -119,7 +128,7 @@ describe("switching the Monday review on", () => {
       { id: "other", name: "Something else", enabled: false },
       { id: "review-1", name: REVIEW, enabled: false },
     ]);
-    await expect(enableFirstRunReview(request, REVIEW)).resolves.toBeUndefined();
+    await expect(enableFirstRunReview(request, "review-1")).resolves.toBeUndefined();
     expect(calls.map((call) => `${call.method} ${call.path}`))
       .toEqual(["GET /api/routines", "PATCH /api/routines/review-1"]);
     expect(calls[1].body).toEqual({ enabled: true });
@@ -129,33 +138,38 @@ describe("switching the Monday review on", () => {
     // A 404 from the desktop gate, or an id the store does not hold, both
     // come back without an enabled routine. Saying "On" there is the bug.
     const { request } = routines([{ id: "review-1", name: REVIEW, enabled: false }], () => ({ routine: { enabled: false } }));
-    await expect(enableFirstRunReview(request, REVIEW)).rejects.toThrow(/did not switch on/i);
+    await expect(enableFirstRunReview(request, "review-1")).rejects.toThrow(/did not switch on/i);
   });
 
   it("does not swallow a refusal from the route", async () => {
     const { request } = routines([{ id: "review-1", name: REVIEW, enabled: false }], () => Object.assign(new Error("no such route"), { status: 404 }));
-    await expect(enableFirstRunReview(request, REVIEW)).rejects.toThrow(/no such route/);
+    await expect(enableFirstRunReview(request, "review-1")).rejects.toThrow(/no such route/);
   });
 
   it("says so rather than switching nothing on when the review is not here", async () => {
     const { calls, request } = routines([{ id: "other", name: "Something else", enabled: false }]);
-    await expect(enableFirstRunReview(request, REVIEW)).rejects.toThrow(/nothing to switch on/i);
+    await expect(enableFirstRunReview(request, "review-1")).rejects.toThrow(/nothing to switch on/i);
     expect(calls.map((call) => call.method)).toEqual(["GET"]);
   });
 
   it("leaves an already running review alone", async () => {
     const { calls, request } = routines([{ id: "review-1", name: REVIEW, enabled: true }]);
-    await expect(enableFirstRunReview(request, REVIEW)).resolves.toBeUndefined();
+    await expect(enableFirstRunReview(request, "review-1")).resolves.toBeUndefined();
     expect(calls.map((call) => call.method)).toEqual(["GET"]);
   });
 
-  it("switches on the row that was just written when two carry the name", async () => {
+  it("shows the row that was just written when two carry the name", () => {
+    const rows = [{ id: "review-old", name: REVIEW }, { id: "review-new", name: REVIEW }];
+    expect(firstRunReview(rows, REVIEW)?.id).toBe("review-new");
+  });
+
+  it("switches on the review it was shown, whatever else carries the name", async () => {
     const { calls, request } = routines([
       { id: "review-old", name: REVIEW, enabled: false },
       { id: "review-new", name: REVIEW, enabled: false },
     ]);
-    await enableFirstRunReview(request, REVIEW);
-    expect(calls[1].path).toBe("/api/routines/review-new");
+    await enableFirstRunReview(request, "review-old");
+    expect(calls[1].path).toBe("/api/routines/review-old");
   });
 
   // THE WIRING ITSELF. The handler lives inside a component and this suite
@@ -166,6 +180,6 @@ describe("switching the Monday review on", () => {
     expect(card, "the switch went back to setting a flag with nothing behind it")
       .not.toContain("onSwitchOn={() => setReviewTaken(true)}");
     expect(card).toContain("onSwitchOn={() => void switchOnReview()}");
-    expect(card).toContain("await enableFirstRunReview(api, name)");
+    expect(card).toContain("await enableFirstRunReview(api, review.id, { payer, schedule: review.schedule })");
   });
 });

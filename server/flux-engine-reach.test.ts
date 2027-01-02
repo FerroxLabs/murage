@@ -201,7 +201,8 @@ describe("U05 turns on the real drivers", () => {
   it("a non-owner turn on a custom ACP engine (host unknown) is refused", async () => {
     instance = await CustomAcpDriver.create({ instanceId: "custom-reach", displayName: "Custom", environment: { HOME: home, MURAGE_DATA_DIR: join(home, "state") }, enabled: true, config: { cli: FAKE_ACP, fullAuto: true } });
     recorder = recordEvents(instance.adapter);
-    await expect(instance.adapter.sendTurn({ cwd: fixtureBotFolder(), text: "hi", ...NON_OWNER, threadId: "t-reach-custom", model: "agent-default" })).rejects.toThrow(FLUX_HEADER_REFUSAL);
+    // refused before the header guard is reached: an engine not proven to ask before it reads a file answers nobody but the owner
+    await expect(instance.adapter.sendTurn({ cwd: fixtureBotFolder(), text: "hi", ...NON_OWNER, threadId: "t-reach-custom", model: "agent-default" })).rejects.toThrow("Custom (ACP) can open files on this computer without asking");
   });
   it("an owner turn on a custom ACP engine (host unknown, so Flux) is refused too: explicit-only capture, fail closed", async () => {
     instance = await CustomAcpDriver.create({ instanceId: "custom-reach-owner", displayName: "Custom", environment: { HOME: home, MURAGE_DATA_DIR: join(home, "state") }, enabled: true, config: { cli: FAKE_ACP, fullAuto: true } });

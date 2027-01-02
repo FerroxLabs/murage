@@ -148,13 +148,14 @@ posixOnly("warm presence through the real server routes", () => {
   }, 180_000);
   afterAll(async () => { await fixture?.close(); });
 
-  it("W-PR1b (route): the desktop's lock report retires the idle owner engine at once (`owner away locked`)", async () => {
+  it("W-PR1b (route): the desktop's lock report leaves the engine that answered, and the chat's next message runs on it", async () => {
     await turn(a, "PRESENCE_A again");
-    expect(evictions(a.threadId).at(-1)).not.toBe("owner away locked");
     const reported = await deskReport({ visible: false, state: "locked" });
-    await waitUntil(() => evictions(a.threadId).includes("owner away locked"), "the lock to retire A's engine", 5_000).catch(() => {});
-    expect(evictions(a.threadId)).toContain("owner away locked"); // W-PR1b-route:lock-retires
     expect(reported.status, reported.text).toBe(204);
+    await deskReport({ visible: true });
+    await turn(a, "PRESENCE_A after the lock");
+    const last = serverLog().split("\n").filter((l) => l.startsWith(`claude dispatch thread=${a.threadId} `)).at(-1);
+    expect(last).toContain("process=reused"); // W-PR1b-route:kept-over-lock
   }, 60_000);
 
   it("W-PR1e (route): away, a /warm without a gesture starts nothing and logs `prewarm skipped reason=away`", async () => {

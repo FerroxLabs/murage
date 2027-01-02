@@ -116,6 +116,8 @@ describe("OpenCode catalog", () => {
     expect(instance.models.options.some((option) => option.id === "opencode-go/extra-two" && !option.custom)).toBe(true);
     await instance.refreshModels?.();
     expect(instance.models.options.some((option) => option.id === "openrouter/vendor/extra-three" && !option.custom)).toBe(true);
+    expect(instance.models.options.map(option => option.id)).toEqual(expect.arrayContaining(["opencode/beam-free", "opencode-go/extra-two"]));
+    expect(instance.models.default).toBe("opencode/beam-free");
     await instance.dispose();
   });
 
@@ -602,7 +604,7 @@ describe("OpenCode model source", () => {
     expect(failed.source).toBe("static");
   });
 
-  it("a person's Refresh asks the loader to refetch; startup and periodic lookups do not", async () => {
+  it("startup, periodic and hand checks each ask the loader to refetch", async () => {
     const asked: Array<boolean | undefined> = [];
     const driver = createOpenCodeDriver(async (_env, _cli, options) => {
       asked.push(options?.refresh);
@@ -618,7 +620,7 @@ describe("OpenCode model source", () => {
     try {
       await instance.refreshModels?.();
       await instance.refreshModels?.({ manual: true });
-      expect(asked).toEqual([false, false, true]);
+      expect(asked).toEqual([true, true, true]);
     } finally {
       await instance.dispose();
     }
@@ -736,4 +738,17 @@ it("c11-permission-safety rebuilds all OpenCode agent copies from a clean baseli
   for (const pattern of ["codesearch", "code*", "read", "plan_*", "*"]) expect(() => applyToolCatalogDenies(env, [[pattern, "deny"]], base)).toThrow();
   applyToolCatalogDenies(env, [], base);
   expect(JSON.parse(env.OPENCODE_CONFIG_CONTENT!)).toEqual(base);
+});
+
+it("a scheduled OpenCode catalog check requests fresh data from the installed program", async () => {
+  const refresh: boolean[] = [];
+  const driver = createOpenCodeDriver(async (_environment, _cli, options) => {
+    refresh.push(Boolean(options?.refresh));
+    return catalog("opencode/beam-free");
+  });
+  const instance = await driver.create({ instanceId: "scheduled", displayName: "OpenCode", environment: {}, enabled: true, config: driver.defaultConfig() });
+  try {
+    await instance.refreshModels?.({manual:false});
+    expect(refresh.at(-1)).toBe(true);
+  } finally { await instance.dispose(); }
 });

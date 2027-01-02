@@ -11,7 +11,7 @@ import type { PhoneCallService } from "./service.ts";
 export function phoneMount(input: PhoneMountInput): PhoneMountVerdict {
   if (!phoneCallsSupported() || !phoneKeyPresent() || !input.ownerAudience || input.projectRole) return { mounted: false, line: null };
   if (!input.agentsMcp) return { mounted: false, line: PHONE_ENGINE_ABSENT };
-  if (!input.botAllowed) return { mounted: false, line: "This bot isn't allowed to phone businesses. Change it in Settings > Connected apps > Phone calls." };
+  if (!input.botAllowed) return { mounted: false, line: "This bot isn't allowed to phone businesses. Change it in Settings > Voice and calls > Phone calls." };
   return { mounted: true };
 }
 

@@ -15,6 +15,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { beforeEach, describe, expect, it } from "vitest";
 import { autoVerdict } from "./auto-approve.ts";
+import { fixtureLink, systemBin, systemEtc } from "./testing/platform-fixtures.ts";
 
 type Context = Parameters<typeof autoVerdict>[3];
 const NO_LIMITS = { id: "owned", autoApprove: true, fullAccess: true, noLimits: true };
@@ -129,8 +130,8 @@ describe("WIN-PWSH-1018: pwsh `bash ./build.sh` at Full access runs as the Claud
     expect(direct(FULL, "rm -rf /")).toMatchObject({ approve: null, source: "always-ask", rule: "delete-root" });
   });
   it("a script reached through a link to a system folder holds at Full access with the same card the Claude Bash tool gets (the typed protected-path deny is the No limits read)", () => {
-    symlinkSync("/etc", join(dir, "etc-link"));
-    symlinkSync("/usr/bin", join(dir, "usrbin-link"));
+    fixtureLink(systemEtc, join(dir, "etc-link"), "dir");
+    fixtureLink(systemBin, join(dir, "usrbin-link"), "dir");
     // at Full access the link check holds it first (the typed protected-path deny is the owner's MARKS read); the pwsh text gets
     // exactly the card the Claude Bash tool's own text gets, never less
     for (const text of ["bash ./etc-link/x.sh", "bash etc-link/x.sh", "bash ./usrbin-link/x.sh"]) {

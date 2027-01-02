@@ -12,8 +12,19 @@ import { handleReplyRoute } from "./reply-route.ts";
 import * as system from "./system-voices.ts";
 import * as windows from "./windows-voices.ts";
 import { removeTempDirSync } from "../testing/cleanup.ts";
+import type { ReplyController } from "../../src/lib/tts/reply-controller.ts";
 const cleanups: Array<() => void> = [];
 afterEach(() => { for (const cleanup of cleanups.splice(0).reverse()) cleanup(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+function finished(controller: ReplyController, signal: AbortSignal) {
+  return new Promise<void>((resolve, reject) => {
+    const cleanup = () => { unsubscribe(); signal.removeEventListener("abort", abort); };
+    const abort = () => { cleanup(); reject(signal.reason); };
+    const check = () => { if (controller.snapshot.status !== "fetching") { cleanup(); resolve(); } };
+    const unsubscribe = controller.subscribe(check);
+    signal.addEventListener("abort", abort, { once: true });
+    if (signal.aborted) abort(); else check();
+  });
+}
 async function fixture() {
   const dir = mkdtempSync(join(tmpdir(), "murage-reply-workflow-")); cleanups.push(() => removeTempDirSync(dir));
   const db = new DatabaseSync(join(dir, "speech.db")); initializeReplySchema(db); cleanups.push(() => db.close());
@@ -48,18 +59,18 @@ async function fixture() {
   const settle = (messageId: string) => { state.begin("thread", messageId.startsWith("own") ? "eleven" : "flux", "g-" + messageId, "prompt"); state.bind("g-" + messageId, "p-" + messageId); state.settle("thread", "p-" + messageId, messageId, true); };
   return { db, boot, client, settle, payloads, synthesize, native, nativeWindows, persisted: () => readdirSync(dir).map(file => readFileSync(join(dir, file)).toString("utf8")).join(""), state: () => state };
 }
-it("S-budget real controller, routes and adapters keep a Flux hold across restart while own ElevenLabs manual and automatic speech work", async () => {
+it("S-budget real controller, routes and adapters keep a Flux hold across restart while own ElevenLabs manual and automatic speech work", async ({ signal }) => {
   const f = await fixture(), first = await f.client("first");
-  f.settle("flux-a"); await vi.waitFor(() => expect(first.controller.snapshot.notice).toBe("budget")); expect(f.payloads.map(row => row.provider)).toEqual(["flux"]);
-  first.controller.setEnabled(false); first.controller.manual({ threadId: "thread", messageId: "own-manual" }); await vi.waitFor(() => expect(first.players).toHaveLength(1)); first.players[0].ended();
-  first.controller.setEnabled(true); f.settle("own-automatic"); await vi.waitFor(() => expect(first.players).toHaveLength(2)); first.players[1].ended();
-  first.controller.manual({ threadId: "thread", messageId: "flux-alias" }); await vi.waitFor(() => expect(first.controller.snapshot.status).toBe("idle")); expect(f.payloads.filter(row => row.provider === "flux")).toHaveLength(1);
+  f.settle("flux-a"); await finished(first.controller, signal); expect(first.controller.snapshot.notice).toBe("budget"); expect(f.payloads.map(row => row.provider)).toEqual(["flux"]);
+  first.controller.setEnabled(false); first.controller.manual({ threadId: "thread", messageId: "own-manual" }); await finished(first.controller, signal); expect(first.players, JSON.stringify(first.controller.snapshot)).toHaveLength(1); first.players[0].ended();
+  first.controller.setEnabled(true); f.settle("own-automatic"); await finished(first.controller, signal); expect(first.players).toHaveLength(2); first.players[1].ended();
+  first.controller.manual({ threadId: "thread", messageId: "flux-alias" }); await finished(first.controller, signal); expect(first.controller.snapshot.status).toBe("idle"); expect(f.payloads.filter(row => row.provider === "flux")).toHaveLength(1);
   const scope = f.db.prepare("SELECT account_scope_id FROM speech_accounts WHERE binding_id='flux'").get()?.account_scope_id;
   first.controller.disconnect(); f.boot(); const second = await f.client("second");
-  second.controller.setEnabled(false); second.controller.manual({ threadId: "thread", messageId: "flux-after-restart" }); await vi.waitFor(() => expect(second.controller.snapshot.notice).toBe("budget")); expect(f.payloads.filter(row => row.provider === "flux")).toHaveLength(1);
+  second.controller.setEnabled(false); second.controller.manual({ threadId: "thread", messageId: "flux-after-restart" }); await finished(second.controller, signal); expect(second.controller.snapshot.notice).toBe("budget"); expect(f.payloads.filter(row => row.provider === "flux")).toHaveLength(1);
   expect(f.db.prepare("SELECT account_scope_id FROM speech_accounts WHERE binding_id='flux'").get()?.account_scope_id).toBe(scope);
-  second.controller.manual({ threadId: "thread", messageId: "own-after-restart" }); await vi.waitFor(() => expect(second.players).toHaveLength(1)); second.players[0].ended();
-  second.controller.setEnabled(true); f.settle("own-auto-after-restart"); await vi.waitFor(() => expect(second.players).toHaveLength(2));
+  second.controller.manual({ threadId: "thread", messageId: "own-after-restart" }); await finished(second.controller, signal); expect(second.players).toHaveLength(1); second.players[0].ended();
+  second.controller.setEnabled(true); f.settle("own-auto-after-restart"); await finished(second.controller, signal); expect(second.players).toHaveLength(2);
   expect(f.payloads.map(row => row.provider)).toEqual(["flux", "elevenlabs", "elevenlabs", "elevenlabs", "elevenlabs"]);
   expect(JSON.stringify(f.payloads)).not.toMatch(/hst0001|password:/); expect(f.native).not.toHaveBeenCalled(); expect(f.nativeWindows).not.toHaveBeenCalled();
   expect(f.persisted()).not.toMatch(/hst0001|Hello\.|own-fixture-key|sk-flux-workflow|synthetic-d24-audio-buffer-unique0123/);
@@ -68,4 +79,17 @@ it("S-restart-live a queued candidate cannot use the old session even before the
   const f = await fixture(), client = await f.client("first"); f.settle("own-a"); await vi.waitFor(() => expect(client.players).toHaveLength(1)); f.settle("own-b"); expect(client.controller.queue).toHaveLength(1);
   f.boot(); client.players[0].ended(); await vi.waitFor(() => expect(client.controller.snapshot.status).toBe("disconnected")); expect(f.payloads).toHaveLength(1); expect(client.players).toHaveLength(1);
   const fresh = await f.client("second"); expect(f.payloads).toHaveLength(1); f.settle("own-c"); await vi.waitFor(() => expect(fresh.players).toHaveLength(1)); expect(f.payloads).toHaveLength(2);
+});
+
+it("Flux credit spoken reply leaves the manual action usable", async () => {
+  const f = await fixture(), { controller, players } = await f.client("first");
+  f.synthesize.mockResolvedValueOnce(Response.json({ error: { code: "credit_unresolved" } }, { status: 402 }))
+    .mockResolvedValueOnce(new Response("audio", { headers: { "content-type": "audio/mpeg" } }));
+  f.settle("example");
+  await vi.waitFor(() => expect(controller.snapshot.notice).toBeTruthy());
+  expect(controller.snapshot.notice).toBe("unresolved");
+  expect(f.synthesize).toHaveBeenCalledOnce();
+  controller.manual({ threadId: "thread", messageId: "example" });
+  await vi.waitFor(() => expect(players).toHaveLength(1));
+  expect(f.synthesize).toHaveBeenCalledTimes(2);
 });

@@ -26,6 +26,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { removeTempDir } from "./testing/cleanup.ts";
 import { bootOnOwnPorts } from "./testing/own-ports.ts";
+import { openSse } from "./testing/sse.ts";
 import { withTurnSecrets } from "./testing/fixture-dump.ts";
 import { raiseLevel } from "./testing/raise-level.ts";
 import { fixtureDisplayReply, fixtureMessageEvidence } from "./testing/display-fixture.ts";
@@ -40,7 +41,7 @@ const TELEGRAM_PRELOAD = pathToFileURL(join(SERVER_DIR, "testing", "telegram-fet
 /** Auto stops at this (destructive guard); Full access, inside the bot's own
  * folder, does not. A shell profile read would stop both: the key guard
  * holds under Full access too. */
-const PROTECTED_READ = "rm -rf build";
+const PROTECTED_READ = process.platform === "win32" ? "Remove-Item -Recurse -Force build" : "rm -rf build";
 const TELEGRAM_OWNER = 777;
 const REFUSED = "Routines and webhooks can only be set up in the owner's own conversation with this bot, not from a routine or webhook run, a channel message, a room or a conversation for someone else.";
 const TELEGRAM_TOKEN = "123:abcdefghijklmnopqrstuvwxyz123456";
@@ -85,12 +86,12 @@ const decisions = (): any[] => {
   return existsSync(path) ? readFileSync(path, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line)) : [];
 };
 
-async function poll<T>(read: () => Promise<T | null | undefined>, ms: number): Promise<T | null> {
-  const deadline = Date.now() + ms;
+async function poll<T>(read: () => Promise<T | null | undefined>, limit: number | AbortSignal): Promise<T | null> {
+  const deadline = typeof limit === "number" ? Date.now() + limit : Infinity;
   for (;;) {
     const value = await read();
     if (value) return value;
-    if (Date.now() > deadline) return null;
+    if (Date.now() > deadline || (typeof limit !== "number" && limit.aborted)) return null;
     await new Promise((r) => setTimeout(r, 200));
   }
 }
@@ -123,18 +124,34 @@ async function deny(threadId: string, requestId: string) {
 }
 
 /** Start a held turn on the fake Claude and return its agents-tool token. */
-async function heldTurn(bot: { id: string }, threadId: string): Promise<Record<string, string>> {
+async function heldTurn(bot: { id: string }, threadId: string, signal: AbortSignal, promptBudgetMs?: number): Promise<Record<string, string>> {
   rmSync(holderDump, { force: true });
-  expect((await desktopApi("POST", `/api/bots/${bot.id}/messages`, { threadId, text: "set things up" })).status).toBe(202);
-  const dump = await poll(async () => {
-    try {
-      return withTurnSecrets(JSON.parse(readFileSync(holderDump, "utf8")));
-    } catch {
-      return null;
-    }
-  }, 20_000);
-  expect(dump, `the held turn never started. stderr: ${stderr.slice(-1500)}`).not.toBeNull();
-  return { authorization: `Bearer ${dump.mcpConfig.mcpServers.agents.env.MURAGE_COMMS_TOKEN}` };
+  const text = `set things up ${crypto.randomUUID()}`;
+  const controller = new AbortController();
+  const pending = AbortSignal.any([signal, controller.signal]);
+  const events = await openSse(`${base}/api/events`, desktopHeaders, pending);
+  try {
+    expect((await desktopApi("POST", `/api/bots/${bot.id}/messages`, { threadId, text })).status).toBe(202);
+    const acceptedAt = promptBudgetMs === undefined ? undefined : performance.now();
+    const promptWait = promptBudgetMs === undefined ? pending : AbortSignal.any([pending, AbortSignal.timeout(promptBudgetMs)]);
+    const receipt = poll(async () => {
+      try {
+        const dump = JSON.parse(readFileSync(holderDump, "utf8"));
+        return JSON.stringify(dump.prompt)?.includes(text) ? withTurnSecrets(dump) : null;
+      } catch {
+        return null;
+      }
+    }, promptWait);
+    const ended = events.until(frame => frame.kind === "runtime" && frame.event.type === "turn.completed" && frame.event.threadId === threadId)
+      .then(frame => { throw new Error(`The held turn ended before its prompt receipt: ${frame.event.stopReason ?? String(frame.event.ok)}`); });
+    const dump = await Promise.race([receipt, ended]);
+    expect(dump, `no held prompt receipt${promptBudgetMs === undefined ? "" : ` within ${promptBudgetMs} ms`}. stderr: ${stderr.slice(-1500)}`).not.toBeNull();
+    if (promptBudgetMs !== undefined) expect(performance.now() - acceptedAt!, "time from acceptance to the held prompt receipt").toBeLessThanOrEqual(promptBudgetMs);
+    return { authorization: `Bearer ${dump.mcpConfig.mcpServers.agents.env.MURAGE_COMMS_TOKEN}` };
+  } finally {
+    controller.abort();
+    events.close();
+  }
 }
 
 async function stopTurn(botId: string, threadId: string) {
@@ -209,7 +226,7 @@ describe("Full access default and its options", () => {
           // holds every turn open so the test can call the bot's own tools
           holder: {
             driver: "claudeAgent",
-            environment: { FAKE_CLAUDE_MODE: "hang", FAKE_CLAUDE_DUMP: holderDump, FAKE_CLAUDE_FINISH_GATE_DIR: finishGateDir },
+            environment: { FAKE_CLAUDE_MODE: "hang", FAKE_CLAUDE_DUMP: holderDump, FAKE_CLAUDE_DUMP_EACH_TURN: "1", FAKE_CLAUDE_FINISH_GATE_DIR: finishGateDir },
             config: { cli: FAKE_CLAUDE },
           },
           // Fuigo's folder-trust gate
@@ -239,6 +256,7 @@ describe("Full access default and its options", () => {
         },
         stdio: ["ignore", "pipe", "pipe", "ipc"],
       });
+      child.stdout!.resume(); // unread, a full pipe stops the server on Windows
       child.stderr!.on("data", (c) => (stderr += c));
       return child;
     }, { from: 18_799, span: 200, waitMs: 30_000 }).catch((error) => { throw new Error(`${error.message}. stderr:\n${stderr}`); })).port;
@@ -316,16 +334,18 @@ describe("Full access default and its options", () => {
     expect(storedBot(bot.id)).toMatchObject({ fullAccessChannelMessages: false, fullAccessSetupRequests: true });
   });
 
-  it(
-    "setup requests keep asking under Full access unless the option is on, and a routine or webhook turn cannot propose one",
-    async () => {
+  for (const promptBudgetMs of [undefined, 20_000]) it(
+    "setup requests keep asking under Full access unless the option is on, and a routine or webhook turn cannot propose one" +
+      (promptBudgetMs === undefined ? "" : " (held prompts within 20 seconds)"),
+    { timeout: 120_000, tags: promptBudgetMs === undefined ? [] : ["perf-budget"] },
+    async ({ signal }) => {
       const bot = await makeBot("Setup", "holder");
       // one conversation: the level lands on it and on the default
       expect((await raiseLevel(desktopApi, bot.id, { fullAccess: true, acknowledgeFullAccess: true })).status).toBe(200);
       expect(storedBot(bot.id)).not.toHaveProperty("fullAccessSetupRequests");
 
       // default: both cards wait for the owner
-      let auth = await heldTurn(bot, bot.threadId);
+      let auth = await heldTurn(bot, bot.threadId, signal, promptBudgetMs);
       const asked = await proposeRoutine(bot, bot.threadId, auth, "Default brief");
       expect(asked.status).toBe(201);
       expect(asked.body.autoApproved).not.toBe(true);
@@ -338,7 +358,7 @@ describe("Full access default and its options", () => {
 
       // the option on: the owner's own Full access turn approves them
       expect((await desktopApi("PATCH", `/api/bots/${bot.id}`, { fullAccessSetupRequests: true })).status).toBe(200);
-      auth = await heldTurn(bot, bot.threadId);
+      auth = await heldTurn(bot, bot.threadId, signal, promptBudgetMs);
       const approved = await proposeRoutine(bot, bot.threadId, auth, "Approved brief");
       expect(approved.status, JSON.stringify(approved.body)).toBe(201);
       // MAIN RULING INT-CONFLICT-DEFAULT D6 (BOT-CREATE-OUTSIDE-1019 r3.2 §6.7.8): setup applies only at the clean reply end; retain both enabled results and the Full access audit receipt.
@@ -366,7 +386,7 @@ describe("Full access default and its options", () => {
 
       // the option does nothing once this conversation is back on Auto
       expect((await desktopApi("PATCH", `/api/bots/${bot.id}/tasks/${bot.threadId}`, { fullAccess: false })).status).toBe(200);
-      auth = await heldTurn(bot, bot.threadId);
+      auth = await heldTurn(bot, bot.threadId, signal, promptBudgetMs);
       const onAuto = await proposeRoutine(bot, bot.threadId, auth, "Auto brief");
       expect(onAuto.status).toBe(201);
       expect(onAuto.body.autoApproved).not.toBe(true);
@@ -424,7 +444,6 @@ describe("Full access default and its options", () => {
       expect(await cardFor(threadId!, "routineRequest", "Hook brief")).toBeNull();
       await stopTurn(hooked.id, threadId!);
     },
-    120_000,
   );
 
   it(

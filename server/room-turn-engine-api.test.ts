@@ -6,11 +6,12 @@
 // skipped ("skipped this round") and nobody came back; the lead picked up 0
 // of 13 results without the owner typing again; a follow-up sent while the
 // room worked lived only in memory.
-import { chmodSync, existsSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { launchVerificationServer, type VerificationServer } from "../scripts/control-murage.ts";
+import { pidAlive } from "./procs.ts";
 import { openSse } from "./testing/sse.ts";
 import { POWER_BLOCK_UNWRAP_SOURCE } from "./testing/power-block-test.ts";
 
@@ -43,6 +44,7 @@ describe("the turn engine: queue, durable sends, wakes, caps", () => {
       CliMountRelay.create=async (...args)=>{
         const relay=await create(...args);
         if (!args[0].roomMember || !fs.existsSync(relayHold)) return relay;
+        fs.writeFileSync(relayHold+'.pids',JSON.stringify([...relay.mounts.values()].map(mount=>mount.child.pid)));
         fs.renameSync(relayHold,relayHold+'.waiting');
         await new Promise(resolve=>{
           const watch=fs.watch(path.dirname(relayHold),()=>{
@@ -207,8 +209,13 @@ describe("the turn engine: queue, durable sends, wakes, caps", () => {
     try {
       expect((await api("POST", `/api/groups/${desk.id}/messages`, { text: "Hold this turn in setup." })).status).toBe(202);
       await expect.poll(() => existsSync(`${hold}.waiting`), { timeout: 15000 }).toBe(true);
-      // the engine was already being asked, and could not confirm yet: the Stop is taken and says so
-      expect(await api("POST", `/api/groups/${desk.id}/interrupt`, {})).toEqual({ status: 200, body: { ok: true, unconfirmed: true } });
+      // The turn's tools run and its engine does not yet. The Stop closes them, and only then says it is done.
+      const tools = JSON.parse(readFileSync(`${hold}.pids`, "utf8")) as number[];
+      expect(tools.length).toBeGreaterThan(0);
+      expect(tools.filter(pidAlive)).toEqual(tools);
+      expect(await api("POST", `/api/groups/${desk.id}/interrupt`, {})).toEqual({ status: 200, body: { ok: true } });
+      expect(tools.filter(pidAlive), "a tool was still open when the Stop answered").toEqual([]);
+      expect(existsSync(`${hold}.waiting`), "the setup was still held when the Stop answered").toBe(true);
       rmSync(`${hold}.waiting`);
       const warning = async () => (await messages(desk.threadId)).some(m => /termination is unconfirmed/.test(m.tool?.name ?? ""));
       await expect.poll(async () => await idle(desk.id) || await warning(), { timeout: 20000 }).toBe(true);
@@ -216,7 +223,7 @@ describe("the turn engine: queue, durable sends, wakes, caps", () => {
       expect(await idle(desk.id)).toBe(true);
       expect((await api("POST", `/api/groups/${desk.id}/messages`, { text: "Reply to this next message." })).status).toBe(202);
       await expect.poll(async () => (await messages(desk.threadId)).some(m => m.from?.botId === worker.id && m.kind === "text" && m.text), { timeout: 20000 }).toBe(true);
-    } finally { rmSync(hold, { force: true }); rmSync(`${hold}.waiting`, { force: true }); }
+    } finally { for (const name of [hold, `${hold}.waiting`, `${hold}.pids`]) rmSync(name, { force: true }); }
   }, 90000);
 
   it("who a bot can message is set on the desktop, validated, and shown on the bot", async () => {

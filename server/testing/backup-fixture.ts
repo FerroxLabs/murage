@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -8,6 +8,31 @@ import { initializeMessageTables } from "../message-tables.ts";
 import { initializeImageOperations } from "../image-operations-schema.ts";
 import { migrateMemorySchema } from "../memory/schema.ts";
 import { backupAgePinForTarget } from "../../shared/backup-age-pin.ts";
+import { vi } from "vitest";
+import type { WindowsBackupRequest } from "../installation-windows-backup-transport.ts";
+
+/** Pass-through for tests of archive contents and stage errors. Native tool custody has its own round-trip suite. */
+export async function passThroughWindowsBackup() {
+  if (process.platform !== "win32") return () => {};
+  const encryption = await import("../installation-backup-encryption.ts");
+  const transport = await import("../installation-windows-backup-transport.ts");
+  const ageExecutable = "fixture";
+  const proof = vi.spyOn(encryption, "resolveWindowsBackupRuntime").mockResolvedValue({
+    ageExecutable, verifyHelper: async () => ({ executable: ageExecutable }),
+  });
+  const helper = vi.spyOn(transport, "runWindowsBackupTransport").mockImplementation(async <T>(request: WindowsBackupRequest<T>) => {
+    const directory = mkdtempSync(join(request.parentDirectory, ".murage-backup-"));
+    const plaintext = request.operation === "decrypt" ? join(directory, "authenticated.zip") : undefined;
+    if (plaintext) copyFileSync(request.ciphertext!, plaintext);
+    const identity = { volumeSerial: "fixture", fileId: "fixture" };
+    const { value, ciphertextSha256 } = await request.validate({
+      directory, plaintext, sourceIdentity: identity, stageIdentity: identity,
+      sourceBytes: plaintext ? statSync(plaintext).size : 0, signal: new AbortController().signal,
+    });
+    return { value, directory, plaintext, ciphertextSha256, guardsClosed: true, helperClosed: true };
+  });
+  return () => { helper.mockRestore(); proof.mockRestore(); };
+}
 /** Hosts where the product runs a raw pinned age (macOS, Linux). Windows only
  * runs age.exe beside its signed helper (resolveWindowsBackupRuntime), so the
  * raw-age suites skip there; its path is covered by the Windows transport

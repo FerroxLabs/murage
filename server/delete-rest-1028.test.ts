@@ -13,7 +13,7 @@ import { closeDatabase, database } from "./database.ts";
 import { removeTempDirSync } from "./testing/cleanup.ts";
 import { useOutsideStoreFixture } from "./testing/outside-store-fixture.ts";
 import { freePortBlock } from "./testing/ports.ts";
-import { desktopHeaders, healthOk, startServer, waitExited } from "./testing/strict-fs.ts";
+import { desktopHeaders, healthOk, signalServer, startServer, waitExited, waitForDeletionBootPass, type Run } from "./testing/strict-fs.ts";
 import { stopWalMaintenance } from "./wal-maintenance.ts";
 
 const NOW = Date.now() - 3_600_000;
@@ -37,14 +37,14 @@ async function home(seed: (db: DatabaseSync) => void = () => {}, empty: string[]
   put(at("groups.json"), JSON.stringify([{ id: "room", name: "Room", threadId: "room-main", memberIds: ["finch", "wren"], defaultResponder: { kind: "member", botId: "finch" }, bulletin: "", unread: false, createdAt: NOW, tasks: [task("room-main")] }]));
 }
 type Call = (method: string, path: string) => Promise<{ status: number; body: any }>;
-async function onServer<T>(use: (call: Call) => Promise<T>, env: Record<string, string> = {}): Promise<T> {
+async function onServer<T>(use: (call: Call, run: Run) => Promise<T>, env: Record<string, string> = {}): Promise<T> {
   const port = await freePortBlock([0, 1], 22_961, 2_000), run = startServer(dirname(DATA_DIR), port, { MURAGE_DATA_DIR: DATA_DIR, ...env });
   try {
     expect(await healthOk(port, run, 150_000), run.out().slice(-4000)).toBe(true);
     const headers = await desktopHeaders(port);
-    return await use(async (method, path) => { const response = await fetch(`http://127.0.0.1:${port}${path}`, { method, headers }); return { status: response.status, body: await response.json() }; });
+    return await use(async (method, path) => { const response = await fetch(`http://127.0.0.1:${port}${path}`, { method, headers }); return { status: response.status, body: await response.json() }; }, run);
   } finally {
-    run.child.kill("SIGTERM");
+    if (run.exited() === undefined) signalServer(run, "SIGTERM");
     expect(await waitExited(run), run.out().slice(-4000)).toBe(true);
   }
 }
@@ -61,7 +61,7 @@ const listed = async (call: Call) => (await call("GET", "/api/bots?messages=0"))
 const FAULT = (chat: string) => `CREATE TRIGGER fixture_fault BEFORE DELETE ON messages WHEN old.thread_id='${chat}' BEGIN SELECT RAISE(ABORT,'fixture fault'); END`;
 const mend = () => sql(db => db.exec("DROP TRIGGER fixture_fault"));
 
-it.each(["restart", "try again"] as const)("messages a bot's delete could not remove stay owed and go later (%s)", { timeout: 120_000 }, async how => {
+for (const how of ["restart", "try again"] as const) it(`messages a bot's delete could not remove stay owed and go later (${how})`, { timeout: 120_000 }, async ({ signal }) => {
   await home();
   await onServer(async call => {
     sql(db => db.exec(FAULT("finch-old")));
@@ -71,7 +71,7 @@ it.each(["restart", "try again"] as const)("messages a bot's delete could not re
     expect.soft(answer.body.leftovers).toContainEqual({ what: "Removed; finishing cleanup", where: "local memory; Murage retries automatically" });
     if (how === "try again") await call("POST", "/api/deletions/retry");
   });
-  if (how === "restart") await onServer(async () => { for (const end = Date.now() + 12_000; rows("finch-old") && Date.now() < end;) await new Promise(resolve => setTimeout(resolve, 100)); });
+  if (how === "restart") await onServer((_call, run) => waitForDeletionBootPass(run, signal));
   expect({ rows: rows("finch-old"), other: rows("wren-main") }).toEqual({ rows: 0, other: 1 });
 });
 

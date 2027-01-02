@@ -1,0 +1,55 @@
+{
+  "version": 1,
+  "reviewer": {
+    "kind": "agent",
+    "name": "fable-copyrev-0101",
+    "account": "claude-fable-5-2, independent read-only copy reader for MurageMain, 1 January 2027"
+  },
+  "author": "cl-1029-redsv",
+  "date": "2027-01-01",
+  "base": "460836c2e55bbc3c2255bd7cf13155f28ee06124",
+  "scope": "Exact confirmation label added in the r2269 RedSv join",
+  "strings": {
+    "stepup/en:label.settingsPayerChoices": {
+      "text": "Check who pays for AI in Settings",
+      "en": "Check who pays for AI in Settings",
+      "verdict": "pass"
+    },
+    "stepup/de:label.settingsPayerChoices": {
+      "text": "In den Einstellungen prüfen, wer für KI zahlt",
+      "en": "Check who pays for AI in Settings",
+      "verdict": "pass"
+    },
+    "stepup/es:label.settingsPayerChoices": {
+      "text": "Consultar en Ajustes quién paga por la IA",
+      "en": "Check who pays for AI in Settings",
+      "verdict": "pass"
+    },
+    "stepup/fr:label.settingsPayerChoices": {
+      "text": "Vérifier qui paie pour l’IA dans les paramètres",
+      "en": "Check who pays for AI in Settings",
+      "verdict": "pass"
+    },
+    "stepup/hi:label.settingsPayerChoices": {
+      "text": "सेटिंग्स में देखें कि एआई का भुगतान कौन करता है",
+      "en": "Check who pays for AI in Settings",
+      "verdict": "pass"
+    },
+    "stepup/ja:label.settingsPayerChoices": {
+      "text": "設定で AI の料金を誰が支払うか確認する",
+      "en": "Check who pays for AI in Settings",
+      "verdict": "pass"
+    },
+    "stepup/pt-br:label.settingsPayerChoices": {
+      "text": "Verificar nas configurações quem paga pela IA",
+      "en": "Check who pays for AI in Settings",
+      "verdict": "pass"
+    },
+    "stepup/zh:label.settingsPayerChoices": {
+      "text": "在设置中查看谁为 AI 付费",
+      "en": "Check who pays for AI in Settings",
+      "verdict": "pass"
+    }
+  },
+  "files": {}
+}

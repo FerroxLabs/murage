@@ -12,7 +12,7 @@ afterEach(() => { vi.unstubAllGlobals(); });
 
 describe("a refused Flux key", () => {
   it("on the desktop keeps the key wording and the Models button", () => {
-    expect(engineNeed(reading, [], false)).toMatchObject({ title: "Flux Router: the key is not working", label: "Open Models" });
+    expect(engineNeed(reading, [], false)).toMatchObject({ title: "Flux Router: the key is not working", label: "Open Flux Router" });
     expect(healthFromEngines(null, "key-problem", true).line).toBe("Flux Router: the key is not working");
     expect(engineTag({ engine: null, flux: "key-problem", connectivity: "online" } as never)).toMatchObject({ action: "flux" });
   });

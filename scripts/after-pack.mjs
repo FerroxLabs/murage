@@ -1,3 +1,4 @@
+import { verifyDriverNotices, verifyPackagedWindowsDriver } from "./cua-modified.mjs";
 import { assertAzureSigning } from "./windows-azure-signing.mjs";
 import { assertSignalPackaging } from "./signal-packaging.mjs";
 import { proveAnchoredReadResource } from "./anchored-read-resource.mjs";
@@ -14,7 +15,7 @@ import { fileURLToPath } from "node:url";
 import { validateEngineExclusionResource, loadEngineExclusionResource } from "./engine-exclusion-resource.mjs";
 import { ADDON_VERSION as ENGINE_EXCLUSION_ADDON_VERSION } from "../server/engine-exclusion.ts";
 import { validateNotificationAuthorizationResource } from "./notification-authorization-resource.mjs";
-import { LICENSE_FILES } from "./cua-linux-release.mjs";
+import { LICENSE_FILES, X11_FILES, sha256 } from "./cua-linux-release.mjs";
 import {
   executableTarget,
   verifyCloudflaredExecutable,
@@ -440,6 +441,8 @@ export default async function afterPack(context) {
     // signer. Any other signer, a weakened config, or missing Azure credentials (electron-builder does not check
     // the environment itself) refuses the package here, before anything is signed or archived.
     assertAzureSigning(context.packager.config);
+    const { file: driver } = verifyPackagedWindowsDriver(resources);
+    verifyDriverNotices(resources);
     const browser = browserBundlePaths(path.join(resources, "browser-engine"), "win32-x64");
     const recovery = path.join(resources, "murage-recovery.exe");
     await requireRegularFile(recovery);
@@ -477,7 +480,7 @@ export default async function afterPack(context) {
     // The packaged addon's own WinVerifyTrust check (no PowerShell anywhere: murage-releases #1); a package without it was refused above.
     const nativeSignatures = nativeAuthenticodeIn(resources);
     if (!nativeSignatures) throw new Error("Packaged Windows signature check needs the engine-exclusion addon (version " + ENGINE_EXCLUSION_ADDON_VERSION + ")");
-    await verifyWindowsBrowserSignatures(executables, process.env.SystemRoot, nativeSignatures);
+    await verifyWindowsBrowserSignatures([...executables, driver], process.env.SystemRoot, nativeSignatures);
     if (fuigoProbe) await stampSignedFuigoProbe(fuigoProbe);
   }
 
@@ -485,6 +488,17 @@ export default async function afterPack(context) {
   if (context.electronPlatformName !== "linux") return;
 
   await validatePackagedCage(resources, context.arch, Boolean(context.packager));
+  if (context.packager) {
+    const x11 = path.join(resources, "cua-x11-x64");
+    await requireRealDirectory(x11);
+    for (const [name, pin] of Object.entries(X11_FILES)) {
+      const file = path.join(x11, name);
+      await requireRegularFile(file, 0o755);
+      if (sha256(await readFile(file)) !== pin) throw new Error("Packaged X11 driver checksum mismatch: " + name);
+    }
+    verifyDriverNotices(resources);
+    for (const name of LICENSE_FILES) await requireRegularFile(path.join(resources, "licenses/cua-driver-previous", name), 0o644);
+  }
   const cuaRoot = path.join(resources, "cua-linux-x64");
   const licenses = path.join(cuaRoot, "licenses");
   for (const directory of [context.appOutDir, resources, cuaRoot, licenses]) {

@@ -116,6 +116,17 @@ ipcRenderer.on("tray:open",(_event,target)=>{
 // Main probes after a navigation that never committed; one reply proves this renderer is alive (app-readiness.mjs).
 ipcRenderer.on("app-readiness:probe", (_event, t) => { if (Number.isInteger(t)) ipcRenderer.send("app-readiness:alive", t); });
 
+let askWindowClose;
+ipcRenderer.on("desktop:settings-close", (event, keepSettings) => {
+  const port = event.ports?.[0];
+  if (!port) return;
+  const confirm = () => { port.postMessage(null); port.close(); };
+  if (!askWindowClose) { confirm(); return; }
+  // The Settings confirmation can wait for a person, including in a synchronous dialog.
+  if (keepSettings !== true) port.postMessage("stay");
+  askWindowClose(confirm, keepSettings === true);
+});
+
 let pendingPackageInstallUrl = null;
 const packageInstallListeners = new Set();
 ipcRenderer.on("package:install", (_event, url) => {
@@ -256,6 +267,7 @@ contextBridge.exposeInMainWorld("muragebox", {
     listBots: homeId => invokeShown("cloud-home:list-bots", homeId),
     listEngines: homeId => invokeShown("cloud-home:list-engines", homeId),
     /** BUYCONNECT: "buy" (Get Murage Cloud) or "cloud" (Connect my Cloud); nothing for the plain Connect. */
+    joinWaitlist: email => invokeShown("cloud-home:join-waitlist", email),
     connectStart: via => invokeShown("cloud-home:connect-start", ...(via === "buy" || via === "cloud" ? [via] : [])),
     connectCancel: (op) => invokeShown("cloud-home:connect-cancel", op),
     /** "Use copied link": no arguments. Main reads the clipboard itself; the link never passes through this window. */
@@ -318,12 +330,22 @@ contextBridge.exposeInMainWorld("muragebox", {
     postQuestion: (path, body) => ipcRenderer.invoke("desktop:post-question", serverLaunch, path, body),
   }),
   /** The chat on screen, so a window that follows a restarted engine reopens it. */
+  reportCallActive: (active) => ipcRenderer.send("desktop:call-active", active),
   reportOpenChat: (threadId) => ipcRenderer.send("desktop:open-chat", threadId),
   getCapabilities: () => ipcRenderer.invoke("desktop:capabilities"),
   onCapabilitiesChanged: (cb) => {
     const handler = (_event, capabilities) => cb(capabilities);
     ipcRenderer.on("desktop:capabilities-changed", handler);
     return () => ipcRenderer.removeListener("desktop:capabilities-changed", handler);
+  },
+  onWindowChromeChanged: (cb) => {
+    const handler = (_event, chrome) => cb(chrome);
+    ipcRenderer.on("desktop:window-chrome", handler);
+    return () => ipcRenderer.removeListener("desktop:window-chrome", handler);
+  },
+  onWindowCloseRequested: (ask) => {
+    askWindowClose = ask;
+    return () => { if (askWindowClose === ask) askWindowClose = undefined; };
   },
   /**
    * WHETHER THE ENGINE IS ALIVE, AND WHETHER IT IS COMING BACK.

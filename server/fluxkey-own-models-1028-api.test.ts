@@ -13,15 +13,20 @@ import { ROUTER_FIXTURE } from "./testing/h145-router-fixture.ts";
 const OWN = ["chatgpt/gpt-own", "xai/grok-own"];
 const LIVE = ["flux-auto", "claude-opus-5", ...OWN];
 // `fuigo models` prints the plan rows whatever Flux says about the key (measured on 1.0.53 and 1.0.54, whose fake this is).
-const FAKE_FUIGO = `const kind = process.argv.includes("--version") ? "version" : process.argv[2];
+const FAKE_FUIGO = `import { existsSync } from "node:fs";
+import { join } from "node:path";
+const kind = process.argv.includes("--version") ? "version" : process.argv[2];
 if (kind === "version") console.log("fuigo 1.0.53 (fake)");
-if (kind === "models") console.log("You are using FUIGO_API_KEY.\\n\\nDefault model: flux-auto\\n\\nAvailable models:\\n" + ${JSON.stringify(LIVE)}.map(id => (id === "flux-auto" ? "  * " + id + " (default)" : "  - " + id)).join("\\n"));
+const models = existsSync(join(process.env.FUIGO_HOME, "subscriptions")) ? ${JSON.stringify(LIVE)} : ${JSON.stringify(LIVE.filter(id => !OWN.includes(id)))};
+if (kind === "models") console.log("You are using FUIGO_API_KEY.\\n\\nDefault model: flux-auto\\n\\nAvailable models:\\n" + models.map(id => (id === "flux-auto" ? "  * " + id + " (default)" : "  - " + id)).join("\\n"));
 process.exit(kind === "version" || kind === "models" ? 0 : 1);
 `;
 const SETUP = `
-  { const fake = h145Path.join(h145Data, 'fake-fuigo.mjs'); h145Fs.writeFileSync(fake, ${JSON.stringify(FAKE_FUIGO)});
+  { const fake = h145Path.join(h145Data, 'fake-fuigo.mjs'), home = h145Path.join(h145Data, 'fuigo-home');
+    h145Fs.mkdirSync(h145Path.join(home, 'subscriptions'), {recursive:true});
+    h145Fs.writeFileSync(fake, ${JSON.stringify(FAKE_FUIGO)});
     const cfg = JSON.parse(h145Fs.readFileSync(h145File, 'utf8')), testing = name => h145Path.join(process.cwd(), 'server/testing', name);
-    cfg.instances = {...cfg.instances, fuigo:{driver:'fuigoAgent', config:{cli:'"' + process.execPath + '" "' + fake + '"'}}, codex:{driver:'codex', config:{cli:testing('fake-codex-app-server.ts')}}, grok:{driver:'grokAgent', config:{cli:testing('fake-acp-cli.ts')}}};
+    cfg.instances = {...cfg.instances, fuigo:{driver:'fuigoAgent', environment:{FUIGO_HOME:home}, config:{cli:'"' + process.execPath + '" "' + fake + '"'}}, codex:{driver:'codex', config:{cli:testing('fake-codex-app-server.ts')}}, grok:{driver:'grokAgent', config:{cli:testing('fake-acp-cli.ts')}}};
     h145Fs.writeFileSync(h145File, JSON.stringify(cfg));
     const routed = globalThis.fetch;
     globalThis.fetch = async (input, init) => {

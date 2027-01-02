@@ -1,10 +1,11 @@
+import { beginRestoreOpening } from "./installation-selection.mjs";
 import { randomUUID } from "node:crypto";
 import { captureFailureObject } from "../shared/backup-capture-failure.mjs";
 
 const updateActions = ["retry-backup","update-without-backup"];
 const actions = new Set(["state", "choose-backup", "choose-separate-backup", "restore-separate", "capture-separate", "backup", "restore", "rollback", "retry", "diagnostics", "review-installation", "activate", "backup-encrypted", "choose-encrypted-backup", "restore-encrypted-new", "set-aside-foreign"]);
 const code = value => typeof value === "string" && /^[A-Z][A-Z0-9_]{0,100}$/.test(value) ? value : "RECOVERY_OPERATION_FAILED";
-const controllerErrors = new Set(["UNTRUSTED_RECOVERY_SENDER", "INVALID_RECOVERY_REQUEST", "INVALID_RECOVERY_PREVIEW", "RECOVERY_SELECTION_EXPIRED", "RECOVERY_OWNERSHIP_REQUIRED", "BACKUP_IDENTITY_INVALID", "BACKUP_IDENTITY_MUST_BE_INDEPENDENT"]);
+const controllerErrors = new Set(["BACKUP_UNAVAILABLE", "UNTRUSTED_RECOVERY_SENDER", "INVALID_RECOVERY_REQUEST", "INVALID_RECOVERY_PREVIEW", "RECOVERY_SELECTION_EXPIRED", "RECOVERY_OWNERSHIP_REQUIRED", "BACKUP_IDENTITY_INVALID", "BACKUP_IDENTITY_MUST_BE_INDEPENDENT"]);
 
 /** The recovery page a refused start opens with. A data-folder lock still
  * held by another copy reads "Another copy of Murage may still be open", not
@@ -12,7 +13,8 @@ const controllerErrors = new Set(["UNTRUSTED_RECOVERY_SENDER", "INVALID_RECOVERY
  * lack of space (LOWDISK-DESIGN rev3a DESIGN 7, after the reserve was given back)
  * reads as the disk-full page. */
 export function startupRecoveryReason(code, ioErrno) {
-  return code === "RESTORE_REVIEW_REQUIRED" || code === "LEASE_FOREIGN_HOST" || code === "LEASE_INVALID" ? code
+  return code === "RESTORE_DATA_FOLDER_MISSING" || code === "RESTORE_REVIEW_REQUIRED" || code === "LEASE_FOREIGN_HOST" || code === "LEASE_INVALID" ? code
+    : code === "LEASE_UNREADABLE" ? "LEASE_INVALID"
     : code === "LEASE_BUSY" || code === "LEASE_CHILD_BUSY" ? "LEASE_BUSY"
     : code === "LEASE_IO" && ioErrno === "ENOSPC" ? "DISK_FULL" : "STARTUP_FAILED";
 }
@@ -42,11 +44,23 @@ export function createInstallationRecoveryController(host) {
   const authorize = event => {
     if (!host.isTrustedSender(event)) throw new Error("UNTRUSTED_RECOVERY_SENDER");
   };
+  const requireEncrypted = async event => {
+    authorize(event);
+    if (!host.isAvailable()) throw Error("RECOVERY_OWNERSHIP_REQUIRED");
+    if (host.encryptedAvailable?.() === true) return;
+    try { await host.verifyEncrypted?.(); }
+    catch { throw Error("BACKUP_UNAVAILABLE"); }
+    authorize(event);
+    if (!host.isAvailable()) throw Error("RECOVERY_OWNERSHIP_REQUIRED");
+    if (host.encryptedAvailable?.() !== true) throw Error("BACKUP_UNAVAILABLE");
+  };
+  // The page can offer a check even before there is a verified tool.
+  const canTryEncrypted = () => host.isAvailable() && (typeof host.verifyEncrypted === "function" || host.encryptedAvailable?.() === true);
   const canSeparate = () => host.canRestoreSeparate?.() === true;
   const canCapture = () => canSeparate() && host.canCaptureSeparate?.() === true;
   const canSetAside = () => host.canSetAsideForeign?.() === true;
   const allowed = () => host.updatePause?.() ? ["state", "diagnostics", ...(host.returnRevoked?.() ? [] : ["retry", ...(host.updateBackup ? updateActions : [])])] : [...actions];
-  const state = () => ({ allowedActions:allowed(), busy, available: host.isAvailable(), encryptedAvailable:host.encryptedAvailable?.()===true, separateAvailable: canSeparate(), captureAvailable: canCapture(), setAsideAvailable: canSetAside(), retainedDataDirectory: host.retainedDestination?.() ?? null, selection: selection ? { id: selection.id, name: selection.name, encrypted:!!selection.encrypted, coverage:selection.preview.coverage, separate: !!selection.plan, destination: selection.plan?.dataDirectory, snapshotId: selection.preview.snapshotId, sha256: selection.preview.sha256, skipped: selection.preview.skipped, omittedCount: selection.preview.omittedCount, missingCount: selection.preview.missingCount } : null, review: activationReview ? { id: activationReview.id, snapshotId: activationReview.report.snapshotId, files: activationReview.report.files, bytes: activationReview.report.bytes, ...(activationReview.report.notice ? { notice: activationReview.report.notice } : {}) } : null, result, error, errorAction: error ? errorAction : null, errorPath: error ? errorPath : null, errorObject: error ? errorObject : null, activationAvailable: !!activationReview });
+  const state = () => ({ allowedActions:allowed(), busy, available: host.isAvailable(), encryptedAvailable:canTryEncrypted(), separateAvailable: canSeparate(), captureAvailable: canCapture(), setAsideAvailable: canSetAside(), retainedDataDirectory: host.retainedDestination?.() ?? null, selection: selection ? { id: selection.id, name: selection.name, encrypted:!!selection.encrypted, coverage:selection.preview.coverage, separate: !!selection.plan, destination: selection.plan?.dataDirectory, snapshotId: selection.preview.snapshotId, sha256: selection.preview.sha256, skipped: selection.preview.skipped, omittedCount: selection.preview.omittedCount, missingCount: selection.preview.missingCount } : null, review: activationReview ? { id: activationReview.id, snapshotId: activationReview.report.snapshotId, files: activationReview.report.files, bytes: activationReview.report.bytes, ...(activationReview.report.notice ? { notice: activationReview.report.notice } : {}) } : null, result, error, errorAction: error ? errorAction : null, errorPath: error ? errorPath : null, errorObject: error ? errorObject : null, activationAvailable: !!activationReview });
 
   // A backup made here takes the Backups page's green sign away before it starts, and so does one that is refused.
   const backupActions = new Set(["backup", "backup-encrypted"]);
@@ -63,8 +77,8 @@ export function createInstallationRecoveryController(host) {
       if (!allowed().includes(input.action)) return {...state(),error:"BACKUP_UPGRADE_ACTION_UNAVAILABLE"};
       if (input.action === "state") return state();
       if (busy) return { ...state(), error: "RECOVERY_BUSY" };
-      if(input.action.includes("encrypted")&&host.encryptedAvailable?.()!==true)return{...state(),error:"BACKUP_UNAVAILABLE"};
       if (input.action === "capture-separate" ? !canCapture() : input.action === "set-aside-foreign" ? !canSetAside() : ["choose-separate-backup", "restore-separate"].includes(input.action) ? !canSeparate() : !host.isAvailable() && !["diagnostics", "retry"].includes(input.action)) return { ...state(), error: "RECOVERY_OWNERSHIP_REQUIRED" };
+      let finishOpening;
       busy = true; error = null; result = null; errorAction = input.action; errorPath = null; errorObject = null;
       if (input.action !== "activate") activationReview = null;
       try {
@@ -76,30 +90,35 @@ export function createInstallationRecoveryController(host) {
             await host.updateBackup(proceed);
           }
         }else if(input.action === "backup-encrypted"){
+          await requireEncrypted(event);
           const destination=await host.chooseEncryptedDestination(event);authorize(event);
           if(destination){
             const key=await host.chooseRecoveryIdentity(event);authorize(event);
             if(key){
               if(!key.recipient)throw Object.assign(new Error("BACKUP_IDENTITY_HEADER_REQUIRED"),{code:"BACKUP_IDENTITY_HEADER_REQUIRED"});
               if(await host.confirm(event,"backup-encrypted","",destination)){
-                authorize(event);if(!host.isAvailable()||host.encryptedAvailable?.()!==true)throw new Error("RECOVERY_OWNERSHIP_REQUIRED");
+                await requireEncrypted(event);
                 result=await runBackup("backup-encrypted",{output:destination,recipient:key.recipient,readIdentity:key.readIdentity});
               }
             }
           }
         }else if(input.action === "choose-encrypted-backup"){
+          await requireEncrypted(event);
           selection=null;const chosen=await host.chooseEncryptedBackup(event);authorize(event);
           if(chosen){const key=await host.chooseRecoveryIdentity(event);authorize(event);if(key){
-            if(!host.isAvailable()||host.encryptedAvailable?.()!==true)throw new Error("RECOVERY_OWNERSHIP_REQUIRED");
-            const preview=await host.run("inspect-encrypted",{archive:chosen.path,readIdentity:key.readIdentity});authorize(event);
-            if(!host.isAvailable()||host.encryptedAvailable?.()!==true||preview.operation!=="inspect-encrypted"||preview.activationAvailable!==false||!/^[a-f0-9]{64}$/.test(preview.sha256))throw new Error("INVALID_RECOVERY_PREVIEW");
+            await requireEncrypted(event);
+            const preview=await host.run("inspect-encrypted",{archive:chosen.path,readIdentity:key.readIdentity});
+            await requireEncrypted(event);
+            if(preview.operation!=="inspect-encrypted"||preview.activationAvailable!==false||!/^[a-f0-9]{64}$/.test(preview.sha256))throw new Error("INVALID_RECOVERY_PREVIEW");
             selection={id:randomUUID(),name:chosen.name,path:chosen.path,preview,plan:host.planSeparate(),encrypted:true,readIdentity:key.readIdentity};
           }}
         }else if(input.action === "restore-encrypted-new"){
           if(!selection?.encrypted||input.selectionId!==selection.id)throw new Error("RECOVERY_SELECTION_EXPIRED");
           const chosen=selection;
+          await requireEncrypted(event);
           if(await host.confirm(event,"restore-encrypted-new",chosen.name,chosen.plan.dataDirectory)){
-            authorize(event);if(!host.isAvailable()||host.encryptedAvailable?.()!==true)throw new Error("RECOVERY_OWNERSHIP_REQUIRED");
+            await requireEncrypted(event);
+            finishOpening = beginRestoreOpening(host);
             selection=null;result=await host.runEncryptedSeparate({archive:chosen.path,sha256:chosen.preview.sha256,readIdentity:chosen.readIdentity},chosen.plan);
             if(result?.status!=="restored-review-required"||result.activationAvailable!==false)throw new Error("INVALID_RECOVERY_PREVIEW");
             await host.relaunchAfterRestore();
@@ -157,12 +176,14 @@ export function createInstallationRecoveryController(host) {
           const separate = input.action === "restore-separate";
           if (!selection || selection.encrypted || input.selectionId !== selection.id || !!selection.plan !== separate) throw new Error("RECOVERY_SELECTION_EXPIRED");
           const chosen = selection;
-          if (await host.confirm(event, input.action, chosen.name, chosen.plan?.dataDirectory)) {
+          const confirmation = !separate && chosen.preview.originalIdentity === "new" ? "setup" : input.action;
+          if (await host.confirm(event, confirmation, chosen.name, chosen.plan?.dataDirectory)) {
             authorize(event);
             if (separate ? !canSeparate() : !host.isAvailable()) throw new Error("RECOVERY_OWNERSHIP_REQUIRED");
             selection = null;
+            finishOpening = beginRestoreOpening(host);
             result = separate ? await host.runSeparate({ archive: chosen.path, sha256: chosen.preview.sha256 }, chosen.plan)
-              : await host.run("restore", { archive: chosen.path, sha256: chosen.preview.sha256 });
+              : await host.run("restore", { archive: chosen.path, sha256: chosen.preview.sha256, originalIdentity: chosen.preview.originalIdentity });
             if (separate) { authorize(event); await host.relaunchAfterRestore(); }
           }
         } else if (input.action === "rollback") {
@@ -185,7 +206,10 @@ export function createInstallationRecoveryController(host) {
         error = failure?.code ? code(failure.code) : controllerErrors.has(failure?.message) ? failure.message : "RECOVERY_OPERATION_FAILED";
         errorPath = typeof failure?.path === "string" && failure.path.length <= 1024 && !/[\x00-\x1f\x7f]/.test(failure.path) ? failure.path : null;
         errorObject = captureFailureObject(error, failure?.object) ?? null;
-      } finally { busy = false; }
+      } finally {
+        if (error !== "INVALID_RECOVERY_RESULT" && error !== "RECOVERY_WORKER_TIMEOUT") finishOpening?.();
+        busy = false;
+      }
       return state();
     },
   };

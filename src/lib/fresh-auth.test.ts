@@ -481,3 +481,24 @@ describe("server refusals that end a spoken yes (SEC-006 Decision 7)", () => {
     expect(freshAuthSpoken("gone")).toContain("no longer waiting");
   });
 });
+
+it.each(["scriptOutside", "scriptBot", "scriptRoutine"] as const)("keeps Run once available after a save-only refusal for %s", async reason => {
+  const onError = vi.fn();
+  const post = vi.fn().mockRejectedValue({ status: 409, body: { code: "script_changed", reason } });
+  await decideWithFreshAuth(post, ctx, { onError, showError: vi.fn() });
+  expect(onError).toHaveBeenCalledWith(en[`ux.l1.why.${reason}`], "script_once");
+});
+
+it("closes a changed script instead of retrying the old command", async () => {
+  const onError = vi.fn();
+  const post = vi.fn().mockRejectedValue({ status: 409, body: { code: "script_changed", reason: "scriptChanged" } });
+  await decideWithFreshAuth(post, ctx, { onError, showError: vi.fn() });
+  expect(onError).toHaveBeenCalledWith(expect.stringContaining(en["ux.l1.why.scriptAgain"]), "script_changed");
+});
+
+it("an Allow delivered as a rejection reports failure to the card", async () => {
+  const onSuccess = vi.fn(), onError = vi.fn();
+  await decideWithFreshAuth(async () => ({ ok: true, outcome: "rejected" }), ctx, { showError: () => {}, onError, onSuccess });
+  expect([onSuccess.mock.calls.length, onError.mock.calls.length]).toEqual([0, 1]);
+  expect(onError.mock.calls[0][0]).toMatch(/couldn.t start/);
+});

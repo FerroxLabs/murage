@@ -210,7 +210,7 @@ export async function readGrokRosterNames(fs: MoveInFs = realMoveInFs): Promise<
 }
 
 /** One reading per finder at a time: a listing the OS holds is joined, never queued again behind itself. */
-type GrokScan = { packages: GrokImportResult[]; failed?: string };
+type GrokScan = { packages: (GrokImportResult & { rosterOnly?: true })[]; failed?: string };
 const reading = new WeakMap<MoveInFs, Promise<GrokScan>>();
 let cached: number | null = null;
 let refreshing: Promise<GrokScan> | null = null;
@@ -234,8 +234,8 @@ export function convertGrokExports(fs: MoveInFs = realMoveInFs, now = Date.now()
   return next;
 }
 
-async function convertOnce(fs: MoveInFs, texts: string[]): Promise<GrokImportResult[]> {
-  const out: GrokImportResult[] = [];
+async function convertOnce(fs: MoveInFs, texts: string[]): Promise<GrokScan["packages"]> {
+  const out: GrokScan["packages"] = [];
   for (const text of texts) {
     try {
       out.push(await grokImportFromInput(text));
@@ -250,7 +250,7 @@ async function convertOnce(fs: MoveInFs, texts: string[]): Promise<GrokImportRes
       const result = grokExportToPackage({ name, description: "", instructions: "Follow the owner's instructions.", skills: [], routines: [], apps: [], memories: [] });
       result.notes.push(`${name}: the app roster contains names only. Add instructions, skills and routines on the bot's profile, or import its export.`);
       result.notes.push("Memories from Grok Bot do not come across, so tell the bot anything it should remember in your first chat.");
-      out.push(result);
+      out.push({ ...result, rosterOnly: true });
     } catch { /* a name the package rules refuse is neither counted nor offered */ }
   }
   return out;

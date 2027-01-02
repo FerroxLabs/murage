@@ -146,6 +146,24 @@ describe("offline, timeouts and transient answers keep email visible (rule 1, ru
     expect(readCapsFile(file)).toMatchObject({ accountRef: REF_A, caps: { enabled: true } });
   });
 
+  it("cached on: a turn that starts before start() ran mounts email, and start() still runs its boot work once", async () => {
+    await firstSessionOn();
+    const calls = capsCalls();
+    const runtime = make();
+    expect(runtime.mount("g1", mountInput as never).mounted).toBe(true);
+    expect(capsCalls()).toBe(calls);
+    await runtime.start(); await runtime.whenBooted(); await flush();
+    expect(runtime.enabled()).toBe(true);
+    expect(capsCalls()).toBe(calls + 1);
+  });
+
+  it("no saved answer, or another key's: a turn that starts before start() ran mounts no email", async () => {
+    expect(make().mount("g1", mountInput as never).mounted).toBe(false);
+    await firstSessionOn();
+    accountKey = KEY_B;
+    expect(make().mount("g1", mountInput as never).mounted).toBe(false);
+  });
+
   it("503, 500, 429, 403, 404, 400, a reset, a 200 [] and a 200 {} each change nothing (state and file the same)", async () => {
     await firstSessionOn();
     const runtime = make();

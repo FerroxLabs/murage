@@ -1,5 +1,5 @@
 {
-  "@source": "1876fba36f6f3582913cf636c617e04bafd7904a",
+  "@source": "cecc7d6bfe8faad54e4361538424a0b459cb6985",
   "label.cloudPairing": "Ajouter un nouvel appareil à ton foyer Cloud",
   "label.cloudDevicesAccount": "Modifier les appareils ou le compte de ton foyer Cloud",
   "label.modelSigninStart": "Démarrer une connexion de modèle sur ton foyer Cloud",
@@ -37,8 +37,10 @@
   "label.cloudComputerControl": "Contrôler l'ordinateur cloud d'un bot",
   "label.botHostComputer": "Contrôler l'ordinateur hôte d'un bot",
   "label.botBrowser": "Modifier l'accès d'un bot au navigateur",
+  "label.browserSetup": "Connecter mon navigateur",
   "label.browserClients": "Activer ou couper l'accès des apps externes au navigateur, ajouter une app (cela ajoute un bot) ou en retirer une",
   "label.linuxSandbox": "Activer le navigateur du bot sur cet ordinateur Linux",
+  "label.settingsPayerChoices": "Vérifier qui paie pour l’IA dans les paramètres",
   "label.projectBudgetChange": "Modifier le budget d'un projet",
   "label.projectBudgetSet": "Définir le budget d'un projet",
   "label.projectWorkRoots": "Choisir les dossiers dans lesquels un projet peut travailler",

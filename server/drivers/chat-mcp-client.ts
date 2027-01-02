@@ -27,7 +27,7 @@ import {
 import { ChildTeardown } from "./child-teardown.ts";
 import { descendantIdentitiesKeepingUnknown, processParentsAndArgs, type ProcessIdentities } from "./process-tree.ts";
 import { linuxDescendantIdentities, linuxParentsAndArgs } from './linux-process-snapshot.ts';
-import { platformProcessHooks } from '../platform-process-hooks.ts';
+import { platformProcessHooks, processHandleInfo } from '../platform-process-hooks.ts';
 import { onServerQuit, serverQuitting } from "../quit-latch.ts";
 
 export const CHAT_MCP_PROTOCOL_VERSION = "2025-06-18";
@@ -62,7 +62,7 @@ export class ChatMcpError extends Error {
   }
 }
 
-export interface ChatMcpToolDef { name: string; description?: string; inputSchema: Record<string, unknown> }
+export interface ChatMcpToolDef { name: string; description?: string; inputSchema: Record<string, unknown>; /** the server says it changes nothing */ readOnly?: true }
 export interface ChatMcpCallResult { isError: boolean; text: string; droppedImages: number }
 /** Section 8: scrubs a parsed content block (every string leaf) before it is serialized; never JSON text, where escaping
  *  (`"` -> `\"`, `\` -> `\\`) would change a secret's bytes. */
@@ -123,8 +123,8 @@ function parseEntry(entry: unknown): Launch | null {
 
 /** A server with a release instance is one Murage starts from its own files (mcp-mounts.ts mount), admitted before this is asked, so it starts as
  *  the server's own child (cli-mount-relay.ts spawnMount); spawnCli refuses it any other way. One of those files, wipeMcp, runs the owner's own
- *  server command inside it: that one keeps the power block. On Windows it starts under it; on Mac and Linux spawnCli has no wrapped route for a
- *  release instance, so in a turn that is not the owner's own it is refused, never started without the block. */
+ *  server command inside it: that one keeps the power block, so in a turn that is not the owner's own the wrapper and the server in it start under
+ *  it, and never start when it cannot be applied. */
 const defaultSpawn = (command: string, args: string[], env: Record<string, string>, cwd: string, ownerTurn = false): ChildProcess =>
   !env.MURAGE_RELEASE_INSTANCE
     ? spawnCli(command, args, { cwd, windowsHide: true, stdio: ["pipe", "pipe", "pipe"], env }, engineJob({ ownerTurn }))
@@ -203,7 +203,7 @@ export class ChatMcpDescendants {
     this.#root = child.pid;
     this.#child = child;
     this.#active = platform !== "win32" && typeof child.pid === "number";
-    this.#local = platform === 'linux' && !platformProcessHooks().listTree;
+    this.#local = platform === 'linux' && (!platformProcessHooks().listTree || processHandleInfo(child)?.localMcpMount === true);
   }
 
   /** False on Windows (the job holds the tree) and for a child the OS never created: nothing to track. */
@@ -536,7 +536,7 @@ export class ChatMcpConnection implements ChatMcpSession, EngineTransport {
       const stop = (kind: "aborted" | "timeout") => {
         if (!this.#pending.delete(id)) return;
         cleanup();
-        try { this.#mount.ingress.cancel(id, frame => { NotModelRequest("Local MCP protocol for capability-bound chat tools and cancellation.", this.#child.stdin?.write(frame + "\n")); }); }
+        try { this.#mount.ingress.cancel(id, frame => { NotModelRequest("Local MCP protocol for capability-bound chat tools and cancellation.", this.#child.stdin?.write(frame + "\n")); }, kind); }
         catch { this.#mount.ingress.seal(); }
         this.#shutdown(CHAT_MCP_CANCEL_GRACE_MS);
         reject(new ChatMcpError(kind));
@@ -613,6 +613,7 @@ function toolDefOf(raw: unknown): ChatMcpToolDef | null {
     name: raw.name,
     ...(typeof raw.description === "string" ? { description: raw.description } : {}),
     inputSchema: isRecord(raw.inputSchema) ? raw.inputSchema : { type: "object", properties: {} },
+    ...(isRecord(raw.annotations) && raw.annotations.readOnlyHint === true ? { readOnly: true as const } : {}),
   };
 }
 

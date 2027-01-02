@@ -41,6 +41,7 @@ const recoveryCrash = `
 const gatePreload = `
   const fs = await import('node:fs');
   const path = await import('node:path');
+  const { fileURLToPath } = await import('node:url');
   const { registerHooks } = await import('node:module');
   const index = path.join(process.cwd(), 'server', 'index.ts');
   const gate = path.join(process.env.MURAGE_DATA_DIR, 'hold-before-provider');
@@ -57,7 +58,7 @@ const gatePreload = `
     });
   };
   registerHooks({ load(url, context, next) {
-    if (!url.startsWith('file:') || new URL(url).pathname !== index) return next(url, context);
+    if (!url.startsWith('file:') || fileURLToPath(url) !== index) return next(url, context);
     const original = next(url, context);
     const source = String(original.source);
     const anchor = '      watchdog.dispatched(threadId, bot.id, dispatchClaimId);';

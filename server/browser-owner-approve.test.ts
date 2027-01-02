@@ -52,7 +52,7 @@ const stringConst = (name: string): string => {
 
 type Reply = { status?: number; body?: any };
 type Call = { threadId: string; instanceId: string; requestId: string; behavior: string; options?: Record<string, unknown> };
-const CUT = ["respondToCard", "freshAuthRefusal", "browserFreshAuth", "folderTrustBrowserGate", "freshAuthRefusalBulk", "approveAllSurface", "requestBehavior", "botAnswerSurface", "sendDeviceFrom", "answerAskerFrom"] as const;
+const CUT = ["respondToCard", "staleRoutineScript", "freshAuthRefusal", "browserFreshAuth", "folderTrustBrowserGate", "freshAuthRefusalBulk", "approveAllSurface", "requestBehavior", "botAnswerSurface", "sendDeviceFrom", "answerAskerFrom"] as const;
 const THREAD = "t1";
 
 interface Fixture {

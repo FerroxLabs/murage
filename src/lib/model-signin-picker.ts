@@ -9,7 +9,8 @@ import type { PublicProviderConnection } from "../../shared/provider-connections
 
 export function signInPickerNote(driverKind: string | undefined, connections: readonly PublicProviderConnection[], selectedConnectionId?: string, now = Date.now()): string {
   const selected = selectedConnectionId ? connections.find(connection => connection.id === selectedConnectionId) : undefined;
-  const pausedUntil = selected?.signIn?.pausedUntil;
+  const { pausedUntil, retryAt } = selected?.signIn ?? {};
+  if (retryAt !== undefined && retryAt > now) return sw("picker.status.used");
   if (selected && pausedUntil && pausedUntil > now) return sw("modelPicker.signIn.paused", { name: selected.label, time: new Date(pausedUntil).toLocaleString() });
   if (!driverKind || !connections.some(connection => connection.signIn && connection.enabled)) return "";
   const gap = signInEngineGap(driverKind);

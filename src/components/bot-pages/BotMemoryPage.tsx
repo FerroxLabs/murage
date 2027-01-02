@@ -2,14 +2,17 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // Settings v10 B0: moved out of SettingsPanel.tsx verbatim (behaviour unchanged).
-import { ChevronDown } from "lucide-react";
+import { Brain, ChevronDown, NotebookText } from "lucide-react";
 import { notebookLastWrittenLine } from "../../lib/notebook-last-written";
-import { useState, useRef } from "react";
+import { useEffect, useId, useState, useRef } from "react";
 import { api, type Bot } from "@/state/store";
 import { cn } from "@/lib/cn";
-import { t } from "@/lib/i18n";
+import { botSettingsWord as word } from "../settings/bot-settings-words";
+import { localeCode, t } from "@/lib/i18n";
+import { fetchLearningCounts } from "@/lib/learning-counts";
 import { isCloudHome } from "@/lib/cloud-workspace";
 import { BotFreshStartAction } from "../BotFreshStartAction";
+import { SetRow } from "../settings/SettingRows";
 import { MemoryLauncher } from "../MemoryLauncher";
 import { CloudContinuityBlock, ContinuityBlock } from "../ContinuityBlock";
 import { useBotSettingsDraft } from "../bot-settings-drafts";
@@ -30,6 +33,7 @@ const formatBytes = (bytes: number) => (bytes < 1024 ? `${bytes} B` : `${Math.ro
  * every bot and most visits never look at memory — and an expand also
  * re-reads, so notes the bot wrote mid-session show up on the next open. */
 function MemoryCard({ bot }: { bot: Bot }) {
+  const heading = useId();
   const [open, setOpen] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -46,7 +50,7 @@ function MemoryCard({ bot }: { bot: Bot }) {
   const [topic, setTopic] = useState<{ name: string; text: string } | null>(null);
   // Set by a refused save (written elsewhere): reopening then reads the newer notebook, as the message says.
   const outdated = useRef(false);
-  useBotSettingsDraft("Legacy notebook", dirty, saving);
+  useBotSettingsDraft(word("memoryNotebookTitle"), dirty, saving);
 
   const load = async () => {
     setLoading(true);
@@ -108,7 +112,7 @@ function MemoryCard({ bot }: { bot: Bot }) {
   };
 
   return (
-    <div id="bot-setting-notebook" data-setting="bot.memory.notebook" className="rounded-xl bg-card p-4">
+    <section id="bot-setting-notebook" data-setting="bot.memory.notebook" aria-labelledby={heading} className="p-4">
       <button
         className="flex w-full items-center justify-between gap-4 text-left"
         aria-expanded={open}
@@ -119,13 +123,16 @@ function MemoryCard({ bot }: { bot: Bot }) {
           if (next && (!dirty || outdated.current)) void load();
         }}
       >
-        <div>
-          <div className="text-[15px] font-medium text-ink">{t("settings.bot.notebook.title")}</div>
+        <NotebookText size={20} aria-hidden="true" className="shrink-0 text-ink-secondary" />
+        <div className="min-w-0 flex-1">
+          <div id={heading} className="text-[15px] font-semibold text-ink">{word("memoryNotebookTitle")}</div>
           <div className="mt-0.5 text-[13px] text-ink-secondary">
-            {t("settings.bot.notebook.note")}
+            {word("memoryNotebookNote", { name: bot.name })}
           </div>
         </div>
-        <ChevronDown size={16} className={cn("shrink-0 text-ink-secondary transition-transform", open && "rotate-180")} />
+        <span className="bot-look-action shrink-0">
+          {word("memoryNotebookEdit")} <ChevronDown aria-hidden="true" size={14} className={cn("shrink-0 motion-safe:transition-transform", open && "rotate-180")} />
+        </span>
       </button>
 
       {open && loading && <div className="mt-3 text-[13px] text-ink-secondary">{t("settings.bot.notebook.loading")}</div>}
@@ -153,7 +160,7 @@ function MemoryCard({ bot }: { bot: Bot }) {
             className={cn(inputCls, "min-h-[160px] resize-y font-mono text-[12.5px] leading-relaxed")}
             value={text}
             placeholder={t("settings.bot.notebook.placeholder")}
-            aria-label={t("settings.bot.notebook.label")}
+            aria-labelledby={heading}
             onChange={(e) => {
               setText(e.target.value);
               setDirty(true);
@@ -198,26 +205,47 @@ function MemoryCard({ bot }: { bot: Bot }) {
       )}
 
       {error && <div className="mt-2 text-[12px] text-danger">{error}</div>}
-    </div>
+    </section>
   );
 }
 
 export function MemoryPart({ ctx }: { ctx: BotPanelCtx }) {
   const { bot, section, desktop } = ctx;
+  const [reading, setReading] = useState<{ botId: string; lessons: number; memories: number }>();
+  useEffect(() => {
+    if (section !== undefined && section !== "memory") return;
+    let live = true;
+    void fetchLearningCounts(api, bot.id).then(({ counts }) => {
+      if (live) setReading({ botId: bot.id, lessons: counts.lessons, memories: counts.memories });
+    }, () => { if (live) setReading(undefined); });
+    return () => { live = false; };
+  }, [bot.id, section]);
+  const facts = reading?.botId === bot.id ? [
+    { label: word("memoryThisMonth"), count: reading.memories, icon: Brain },
+    { label: word("memoryLessonsThisMonth"), count: reading.lessons, icon: NotebookText },
+  ].filter(fact => fact.count > 0) : [];
+
   return (
-    <>
-          <SettingsSection id="memory" active={section}>
-          {/* keyed so switching bots never shows one bot's notes under another's name */}
-          <section id="bot-setting-memory" data-setting="bot.memory.memory" className="rounded-xl bg-card p-4">
-            <h3 className="text-[15px] font-medium text-ink">{t("settings.bot.memory.title")}</h3>
-            <p className="mt-1 text-[12px] text-ink-secondary">{t("settings.bot.memory.note")}</p>
-            <MemoryLauncher key={`memory-${bot.id}`} botId={bot.id} botName={bot.name} />
-          </section>
-          {isCloudHome() ? <CloudContinuityBlock key={`continuity-${bot.id}`} bot={bot} desktop={desktop} /> :
-            desktop === true && <ContinuityBlock key={`continuity-${bot.id}`} bot={bot} />}
-          <MemoryCard key={bot.id} bot={bot} />
-          <BotFreshStartAction bot={bot} active={section === undefined || section === "memory"} />
-          </SettingsSection>
-    </>
+    <SettingsSection id="memory" active={section}>
+      {facts.length > 0 && <ul className="bot-memory-facts">
+        {facts.map(({ label, count, icon: Icon }) => <li key={label} className="bot-look-card flex items-center gap-3 p-4">
+          <Icon size={20} aria-hidden="true" className="shrink-0 text-ink-secondary" />
+          <div className="min-w-0">
+            <div className="text-[12px] text-ink-secondary">{label}</div>
+            <div className="text-[18px] font-semibold tabular-nums">{count.toLocaleString(localeCode())}</div>
+          </div>
+        </li>)}
+      </ul>}
+      <div className="bot-look-card bot-memory-rows divide-y divide-hairline">
+        <MemoryCard key={bot.id} bot={bot} />
+        <section id="bot-setting-memory" data-setting="bot.memory.memory">
+          <SetRow icon={Brain} title={word("memoryOpenFor", { name: bot.name })} text={t("settings.bot.memory.note")}
+            actions={<MemoryLauncher key={`memory-${bot.id}`} botId={bot.id} botName={bot.name} />} />
+        </section>
+        <BotFreshStartAction bot={bot} active={section === undefined || section === "memory"} />
+        {isCloudHome() ? <CloudContinuityBlock key={`continuity-${bot.id}`} bot={bot} desktop={desktop} /> :
+          desktop === true && <ContinuityBlock key={`continuity-${bot.id}`} bot={bot} />}
+      </div>
+    </SettingsSection>
   );
 }

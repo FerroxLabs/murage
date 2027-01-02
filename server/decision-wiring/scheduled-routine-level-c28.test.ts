@@ -21,16 +21,7 @@ function judge(bot: AutoApprover, at: { trigger?: 'schedule' | 'manual'; liveOwn
   const profile = { ...bot, threadId: 'bot-thread' };
   const initiator = at.webhook ? { k: 'webhook' }
     : { k: 'routine-run', form: 'run', sourceRunId: 'run', sourceBotId: 'bot', recipientGeneration: 'g', trigger: at.trigger ?? 'schedule' };
-  const { decisionLiveLevel } = wiring(['validDecisionRoutine', 'decisionRoutineLive', 'decisionNoLimitsOrigin', 'decisionLiveLevel'], {
-    routines: { runById: (id: string) => id === 'run' ? { id: 'run', botId: 'bot', triggerSource: at.trigger ?? 'schedule' } : undefined, routineRunForThread: () => ({ runId: 'run' }) },
-    currentTurnRoutineRunId: () => 'run', store: { bot: () => profile },
-    threadHumanPrincipal: (thread: string) => ({ personId: thread === 'bot-thread' && at.liveOwner === false ? 'someone-else' : 'workspace-owner' }),
-    isWorkspaceOwner: (p: { personId?: string }) => p?.personId === 'workspace-owner',
-    routineRunLevel: () => at.ceiling ? { routineId: 'r', mode: at.ceiling, alwaysAllow: [], executing: true } : null,
-    routineWakeByTurn: new Map(), routinePeerSources: new Map(), projectRoomRoutineCeiling: () => undefined,
-    routineConversationMode: () => null, admittedRoutineCeilings: new Map(),
-    applyResolvedRoutineCeilings, effectiveRoutinePermissionMode, permissionsForNoLimitsOrigin, hasNoLimits, noLimitsAppliesTo, permissionsForOrigin, botPermissionMode,
-  });
+  const { decisionLiveLevel } = routineDecisionWiring(profile, at).functions;
   const level = decisionLiveLevel({ generation: 'g', botId: 'bot', threadId: 't', roomOwnerOnly: true, initiator }, profile);
   // The approval listener judges the call on the registered level (index.ts: applyRoutinePermissionMode(asker, registration.level)).
   const { mode } = routineTurnApproval({ bot: applyRoutinePermissionMode(profile, level), speaker: applyRoutinePermissionMode(profile, level), run: null,
@@ -85,26 +76,29 @@ it('c28 S3 no-limits-origin.ts:27 via index.ts wireAppChildGuard noLimits: an ow
   expect(childGuardNoLimits(LEGACY_FULL)).toBe(false);
 });
 
-function decisionGlobals(profile: Record<string, unknown>, at: { trigger?: 'schedule' | 'manual'; liveOwner?: boolean; ceiling?: string }) {
-  return {
+function routineDecisionWiring(profile: Record<string, unknown>, at: { trigger?: 'schedule' | 'manual'; liveOwner?: boolean; ceiling?: string }) {
+  const globals = {
     routines: { runById: (id: string) => id === 'run' ? { id: 'run', botId: 'bot', triggerSource: at.trigger ?? 'schedule' } : undefined, routineRunForThread: () => ({ runId: 'run' }) },
     currentTurnRoutineRunId: () => 'run', store: { bot: () => profile },
     threadHumanPrincipal: (thread: string) => ({ personId: thread === 'bot-thread' && at.liveOwner === false ? 'someone-else' : 'workspace-owner' }),
     isWorkspaceOwner: (p: { personId?: string }) => p?.personId === 'workspace-owner',
     routineRunLevel: () => at.ceiling ? { routineId: 'r', mode: at.ceiling, alwaysAllow: [], executing: true } : null,
+    routineWakeByTurn: new Map(), routinePeerSources: new Map(), projectRoomRoutineCeiling: () => undefined,
+    routineConversationMode: () => null, admittedRoutineCeilings: new Map(),
+    applyResolvedRoutineCeilings, effectiveRoutinePermissionMode, permissionsForNoLimitsOrigin, hasNoLimits, noLimitsAppliesTo, permissionsForOrigin, botPermissionMode,
   };
+  return { globals, functions: wiring(['validDecisionRoutine', 'decisionRoutineLive', 'decisionNoLimitsOrigin', 'decisionLiveLevel'], globals) };
 }
 
 // S4: the service turn's No limits fact (index.ts startTurn -> servicePermissions.bindServiceTurn facts callback) judges a
 // scheduled routine (origin 'routine') on the stored bot record through noLimitsAppliesTo, the same deleted :27 line.
 function serviceTurnNoLimits(bot: Record<string, unknown>, at: { ceiling?: string; guest?: boolean } = {}) {
   const profile = { ...bot, threadId: 'bot-thread' };
-  const globals = { ...decisionGlobals(profile, at), applyResolvedRoutineCeilings, effectiveRoutinePermissionMode, hasNoLimits, noLimitsAppliesTo };
-  const { decisionNoLimitsOrigin } = wiring(['validDecisionRoutine', 'decisionRoutineLive', 'decisionNoLimitsOrigin'], globals);
+  const { globals, functions: { decisionNoLimitsOrigin, decisionLiveLevel } } = routineDecisionWiring(profile, at);
   const initiator = at.guest ? { k: 'guest' }
     : { k: 'routine-run', form: 'run', sourceRunId: 'run', sourceBotId: 'bot', recipientGeneration: 'g', trigger: 'schedule' };
   const facts = wiringCallArg('servicePermissions.bindServiceTurn', '4', {
-    ...globals, decisionNoLimitsOrigin, bot: { id: 'bot' }, threadId: 'bot-thread', opts: undefined, inheritedRoutine: undefined,
+    ...globals, applyRoutinePermissionMode, decisionNoLimitsOrigin, decisionLiveLevel, bot: { id: 'bot' }, threadId: 'bot-thread', opts: undefined, inheritedRoutine: undefined,
     peerContactSettings: () => profile, dispatchProvenance: { generation: 'g', botId: 'bot', threadId: 'bot-thread', roomOwnerOnly: true, initiator },
     directOwnerAudience: true, turnAudienceIsOwner: () => true, ownerSurfacesByThread: new Map(),
   });

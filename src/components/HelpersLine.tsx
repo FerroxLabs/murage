@@ -18,7 +18,11 @@ export function HelperRows({ helpers, id }: { helpers: Subtask[]; id?: string })
     <ul id={id} aria-label={t("helpers.list.aria")} data-testid="helper-rows" className="m-0 flex list-none flex-col gap-1 p-0 pl-1">
       {helpers.map((row) => (
         <li key={row.id} data-testid="helper-row" data-status={isWorking(row) ? "working" : row.status} className="flex min-w-0 items-baseline gap-2 text-[12.5px] text-ink-secondary">
-          <span className={cn("min-w-0 flex-1 truncate", row.status === "failed" && "text-danger")} title={row.label}>{row.label}</span>
+          <span className="min-w-0 flex-1">
+            <span className={cn("block truncate", row.status === "failed" && "text-danger")} title={row.label}>{row.label}</span>
+            {row.activity && row.activity !== row.result && <span className="block break-words">{row.activity}</span>}
+            {row.result && <span className="block break-words">{row.result}</span>}
+          </span>
           <span className="shrink-0">{statusLabel(row)}</span>
           <span className="shrink-0 tabular-nums">
             {isWorking(row) ? <WorkingTimer since={row.startedAt} /> : elapsedText(row)}

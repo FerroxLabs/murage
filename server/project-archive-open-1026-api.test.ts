@@ -27,6 +27,7 @@ beforeAll(async () => {
     instrumentationSource: `
       process.env.FAKE_CLAUDE_HOLD_MARKER = "Hold the retired tool turn";
       process.env.FAKE_CLAUDE_HOLD_GATE = process.env.MURAGE_DATA_DIR + "/release-retired-tool";
+      process.env.FAKE_CLAUDE_HOLD_SEEN = process.env.MURAGE_DATA_DIR + "/retired-tool-entered";
       const fs = await import("node:fs"), path = await import("node:path");
       const file = path.join(process.env.MURAGE_DATA_DIR, "config.json");
       const cfg = JSON.parse(fs.readFileSync(file, "utf8"));
@@ -837,17 +838,20 @@ it("W-P04-ARCHIVE-RETRY: a stale Retry stays cancelled through Reopen until the 
   const send = (text: string, sendId: string) => api("POST", group + "/messages", { text, threadId: b, responderId: ids[0], sendId });
   const gate = join(fixture.info.dataDir, "release-retired-tool");
   const text = "Keep this queued until requested";
+  const entered = join(fixture.info.dataDir, "retired-tool-entered");
+  rmSync(entered, { force: true });
   rmSync(gate, { force: true });
   try {
     expect((await send("Hold the retired tool turn for archive", "archive-retry-hold-send")).status).toBe(202);
     const running = () => rows("SELECT id FROM room_requests WHERE group_id=? AND verb='room_turn' AND state='running'", groupId)[0]?.id;
-    await expect.poll(running, { timeout: 15_000 }).toBeTruthy();
+    await expect.poll(() => running() && existsSync(entered), { timeout: 15_000 }).toBeTruthy();
     const turn = running();
     const queued = await send(text, "archive-retry-queued-send");
     expect(queued.body.queued).toBe(true);
     const wake = await api("POST", group + "/project/control/redirect", { threadId: b, text: "Check stock", clientId: "archive-redirect" });
     expect(wake.status).toBe(200);
-    expect((await api("POST", group + "/project/close", {})).status).toBe(200);
+    const closed = await api("POST", group + "/project/close", {});
+    expect(closed.status, JSON.stringify(closed.body)).toBe(200);
     expect((await api("GET", group + "/project")).body.lifecycle).toBe("closed");
     const id = queued.body.queueId;
     expect(rows("SELECT verb,state FROM room_requests WHERE id=?", id)).toEqual([{ verb: "owner_send", state: "cancelled" }]);
@@ -873,18 +877,21 @@ it("W-P09-ARCHIVE-RETRY: an archived project thread refuses Retry of every verb 
   const send = (text: string, sendId: string) => api("POST", group + "/messages", { text, threadId: b, responderId: ids[0], sendId });
   const gate = join(fixture.info.dataDir, "release-retired-tool");
   const text = "Keep this queued for the archived thread";
+  const entered = join(fixture.info.dataDir, "retired-tool-entered");
+  rmSync(entered, { force: true });
   rmSync(gate, { force: true });
   try {
     expect((await send("Hold the retired tool turn for thread archive", "thread-retry-hold-send")).status).toBe(202);
     const running = () => rows("SELECT id FROM room_requests WHERE group_id=? AND verb='room_turn' AND state='running'", groupId)[0]?.id;
-    await expect.poll(running, { timeout: 15_000 }).toBeTruthy();
+    await expect.poll(() => running() && existsSync(entered), { timeout: 15_000 }).toBeTruthy();
     const turn = running();
     const queued = await send(text, "thread-retry-queued-send");
     expect(queued.body.queued).toBe(true);
     const wake = await api("POST", group + "/project/control/redirect", { threadId: b, text: "Check stock", clientId: "thread-archive-redirect" });
     expect(wake.status).toBe(200);
     // Archive the project, then reopen it, so the queued row is cancelled before the thread is marked
-    expect((await api("POST", group + "/project/close", {})).status).toBe(200);
+    const closed = await api("POST", group + "/project/close", {});
+    expect(closed.status, JSON.stringify(closed.body)).toBe(200);
     const id = queued.body.queueId;
     expect(rows("SELECT verb,state FROM room_requests WHERE id=?", id)).toEqual([{ verb: "owner_send", state: "cancelled" }]);
     expect((await api("POST", group + "/project/reopen", {})).status).toBe(200);

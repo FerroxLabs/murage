@@ -1,3 +1,4 @@
+import { channel } from "node:diagnostics_channel";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { existsSync, readFileSync } from "node:fs";
@@ -17,6 +18,8 @@ import { cloudMcpStanza, CLOUD_MCP_PROXIES } from "../cloud-home/engine-render.t
 import type { SendTurnInput } from "../contracts.ts";
 import * as procs from "../procs.ts";
 import { ChatMcpDescendants, openChatMcpServers } from "./chat-mcp-client.ts";
+import * as processTree from "./process-tree.ts";
+import { gate } from "../testing/exec-check-spy.ts";
 
 const stop = vi.hoisted(() => ({ confirmed: true, alive: true }));
 vi.mock("../procs.ts", async original => ({
@@ -83,6 +86,31 @@ describe("S1 admitted relay", () => {
     x.children[0]!.stdout!.emit("data", Buffer.from(frame + "\n"));
     expect((await output)[0].toString()).toBe(frame + "\n");
     expect(x.f.refusals).toBe(0);
+  });
+  it("a late shim for a retired mount stops after one refusal without sending a tool request", async () => {
+    const x = fixture();
+    const relay = await x.create({ browser: { command: process.execPath, args: [SPAWNED_PROXIES.browser] } });
+    const spec = relay.servers.browser as { command: string; args: string[]; env: Record<string, string> };
+    expect(relay.retireSettledMount("browser", "failed")).toBe(true);
+    const sockets = channel("net.server.socket");
+    let attempts = 0;
+    const observe = (message: unknown) => {
+      const { socket } = message as { socket: Socket };
+      if (!socket.remoteAddress) socket.prependOnceListener("data", (chunk: Buffer) => {
+        if (chunk.includes('"server":"browser"')) attempts++;
+      });
+    };
+    sockets.subscribe(observe);
+    try {
+      const shim = spawn(spec.command, spec.args, { env: { ...process.env, ...spec.env }, stdio: ["pipe", "pipe", "pipe"] });
+      const write = vi.spyOn(x.children[0]!.stdin!, "write");
+      shim.stdin.write(request(1) + "\n");
+      await once(shim, "close");
+      expect(attempts).toBe(1);
+      expect(shim.stdout.read()).toBeNull();
+      expect(write).not.toHaveBeenCalled();
+      expect(shim.exitCode).toBe(1);
+    } finally { sockets.unsubscribe(observe); }
   });
   it("T-S1-SERVER-SPAWN: the admitted default spawn requests server MCP ownership and IPC", async () => {
     const x = fixture();
@@ -171,6 +199,318 @@ describe("S1 admitted relay", () => {
     x.children[0]!.stdout!.emit("data", Buffer.from(request(5) + "\n"));
     expect(output).toEqual([]); expect(x.f.refusals).toBe(0); expect(y.f.refusals).toBe(0);
   });
+  it.for(["late", "early", "pair", "ticket", "running", "repeat", "outside", "midturn", "delayed-proof", "older-proof", "no-wait"])("channel sequence %s", { timeout: 30_000 }, async (scenario, { signal }) => {
+    const x = fixture();
+    const replay = ["midturn", "delayed-proof", "older-proof"].includes(scenario);
+    const names = replay ? ["agents", "murage-memory"] : scenario === "pair" ? ["one", "two"] : ["one"];
+    if (replay && scenario !== "midturn") x.turn.warmIdentity!.audience = "non-owner";
+    const relay = await x.create(Object.fromEntries(names.map(name => [name, custom])));
+    const engine = spawn(process.execPath, ["-e", `
+      const peers = {};
+      process.on("message", ({key, spec, text}) => {
+        if (spec) {
+          const child = peers[key] = require("node:child_process").spawn(spec.command, spec.args, {env: {...process.env, ...spec.env}});
+          child.stdin.on("error", () => {});
+          require("node:readline").createInterface({input: child.stdout}).on("line", line => process.send({key, line}));
+          child.on("close", () => process.send({key, closed: true}));
+        }
+        text ? peers[key].stdin.write(text) : peers[key].stdin.end();
+      });
+    `], { stdio: ["ignore", "ignore", "ignore", "ipc"] });
+    const stopped = once(engine, "exit");
+    cleanups.push(async () => { await relay.finish(); engine.disconnect(); await stopped; });
+    relay.attach(engine, () => {});
+    if (replay || scenario === "no-wait") relay.awaitSuccessors(replay ? 5_000 : 0);
+    const received: string[] = [], closed: string[] = [], inputs: string[][] = [];
+    engine.on("message", ({ key, line, closed: gone }: any) => gone ? closed.push(key) : received.push(key + ":" + JSON.parse(line).id));
+    const running = scenario === "running";
+    const first = request(1, running || scenario === "repeat" ? "tools/call" : "initialize");
+    const firstWrites = names.map((name, i) => {
+      inputs.push([]);
+      const input = x.children[i]!.stdin!;
+      input.on("data", data => inputs[i]!.push(String(data).trim()));
+      const written = once(input, "data", { signal });
+      engine.send({ key: name, spec: relay.servers[name], text: first + "\n" });
+      return written;
+    });
+    await Promise.all(firstWrites);
+    expect(inputs).toEqual(names.map(() => [first]));
+    if (scenario === "ticket") {
+      const wrong = await socketFor(relay, "one", "other");
+      await once(wrong, "close");
+      expect(x.f.refusals).toBe(0);
+    }
+    if (scenario === "outside") {
+      const spec = relay.servers.one as { command: string; args: string[]; env: Record<string, string> };
+      const peer = spawn(spec.command, spec.args, { env: { ...process.env, ...spec.env } });
+      peer.stdin.write(request(2) + "\n");
+      await Promise.race([once(peer, "close"), once(x.children[0]!.stdin!, "data")]);
+      peer.stdin.end();
+      expect(inputs).toEqual([[first]]);
+      return;
+    }
+    for (const name of names) engine.send({ key: name + "2", spec: relay.servers[name], text: (running ? "" : first + "\n") + request(2, "ping") + "\n" });
+    await expect.poll(() => inputs.every(lines => lines.length >= 2) || closed.length > 0).toBe(true);
+    expect(inputs).toEqual(names.map(() => [first, request(2, "ping")]));
+    const early = scenario === "early" || scenario === "repeat";
+    if (early) {
+      engine.send({ key: "one" });
+      await expect.poll(() => closed).toContain("one");
+    }
+    for (const child of x.children) child.stdout!.emit("data", Buffer.from('{"jsonrpc":"2.0","id":1,"result":{}}\n{"jsonrpc":"2.0","id":2,"result":{}}\n'));
+    await expect.poll(() => received.length >= 2 * names.length || closed.some(key => key.endsWith("2"))).toBe(true);
+    expect(received.sort()).toEqual(names.flatMap(name => [(running ? name : name + "2") + ":1", name + "2:2"]).sort());
+    if (!early) {
+      for (const name of names) engine.send({ key: name, text: request(4, "tools/call") + "\n" });
+      for (const name of names) engine.send({ key: name });
+      await expect.poll(() => closed.sort()).toEqual(names);
+    }
+    for (const name of names) engine.send({ key: name + "2", text: request(3) + "\n" });
+    await expect.poll(() => inputs.every(lines => lines.length >= 3) || closed.some(key => key.endsWith("2"))).toBe(true);
+    expect(inputs).toEqual(names.map(() => [first, request(2, "ping"), request(3)]));
+    expect(x.f.refusals).toBe(0);
+    if (!replay) return;
+
+    const agents = relay.servers.agents as { command: string; args: string[]; env: Record<string, string> };
+    const third = request(4, "tools/call"), fourth = request(5, "tools/call");
+    if (scenario === "midturn") {
+      relay.stopAwaiting();
+      relay.promptStarted();
+      for (const name of names) engine.send({ key: name + "2" });
+      await expect.poll(() => closed).toEqual(expect.arrayContaining(names.map(name => name + "2")));
+    }
+    // The ticket alone cannot take either a connected or a disconnected mount.
+    const stranger = spawn(agents.command, agents.args, { env: { ...process.env, ...agents.env } });
+    stranger.stdin.on("error", () => {});
+    const strangerClosed = once(stranger, "close");
+    stranger.stdin.write(request(9, "tools/call") + "\n");
+    await strangerClosed;
+    expect(inputs[0]).not.toContain(request(9, "tools/call"));
+
+    if (scenario === "midturn") {
+      for (const name of names) engine.send({ key: name + "3", spec: relay.servers[name], text: third + "\n" });
+      await expect.poll(() => inputs.map(lines => lines.at(-1)), { timeout: 8_000 }).toEqual(names.map(() => third));
+      return;
+    }
+
+    const proofRead = gate(), finishRead = gate();
+    const read = processTree.processParentsAndArgs;
+    const probe = vi.spyOn(processTree, "processParentsAndArgs").mockImplementationOnce(async pids => {
+      proofRead.open();
+      await finishRead.promise;
+      return scenario === "delayed-proof" ? null : read(pids);
+    });
+    try {
+      engine.send({ key: "checking", spec: agents, text: third + "\n" });
+      await proofRead.promise;
+      if (scenario === "older-proof") {
+        engine.send({ key: "current", spec: agents, text: fourth + "\n" });
+        await expect.poll(() => inputs[0]!.at(-1)).toBe(fourth);
+      }
+      finishRead.open();
+      if (scenario === "older-proof") {
+        await expect.poll(() => closed).toContain("checking");
+        engine.send({ key: "current", text: request(6, "ping") + "\n" });
+        await expect.poll(() => inputs[0]!.at(-1)).toBe(request(6, "ping"));
+        expect(inputs[0]).not.toContain(third);
+      } else {
+        await expect.poll(() => inputs[0]!.at(-1), { timeout: 8_000 }).toBe(third);
+      }
+      expect(relay.mountUnavailable("agents")).toBe(false);
+    } finally { finishRead.open(); probe.mockRestore(); }
+  });
+  it.each(["successor", "ticket", "outside", "answered", "early", "withdrawn", "prompt-withdrawn", "prompt-answered", "renumbered", "stop", "over", "bound"])("a closed connection while the engine starts waits for the next one (%s)", async scenario => {
+    const x = fixture();
+    const relay = await x.create(scenario === "prompt-withdrawn" ? { browser: custom, agents: custom } : { browser: custom });
+    const engine = spawn(process.execPath, ["-e", `
+      const peers = {};
+      process.on("message", ({key, spec, text}) => {
+        if (spec) {
+          const child = peers[key] = require("node:child_process").spawn(spec.command, spec.args, {env: {...process.env, ...spec.env}});
+          child.stdin.on("error", () => {});
+          require("node:readline").createInterface({input: child.stdout}).on("line", line => process.send({key, line}));
+          child.on("close", () => process.send({key, closed: true}));
+        }
+        text ? peers[key].stdin.write(text) : peers[key].stdin.end();
+      });
+    `], { stdio: ["ignore", "ignore", "ignore", "ipc"] });
+    const stopped = once(engine, "exit");
+    cleanups.push(async () => { await relay.finish(); engine.disconnect(); await stopped; });
+    relay.attach(engine, () => {}); relay.awaitSuccessors(scenario === "bound" ? 1_000 : 60_000);
+    const received: string[] = [], closed: string[] = [], inputs: string[] = [];
+    engine.on("message", ({ key, line, closed: gone }: any) => gone ? closed.push(key) : received.push(key + ":" + JSON.parse(line).id));
+    x.children[0]!.stdin!.on("data", data => inputs.push(String(data).trim()));
+    const spec = relay.servers.browser as { command: string; args: string[]; env: Record<string, string> };
+    const call = request(1, scenario === "prompt-withdrawn" ? "tools/list" : "tools/call"), reply = (id: number) => x.children[0]!.stdout!.emit("data", Buffer.from(`{"jsonrpc":"2.0","id":${id},"result":{}}\n`));
+    const accepted = new Promise<Socket>(resolve => { const sockets = channel("net.server.socket"); const seen = (message: unknown) => { sockets.unsubscribe(seen); resolve((message as { socket: Socket }).socket); }; sockets.subscribe(seen); cleanups.push(async () => { sockets.unsubscribe(seen); }); });
+    engine.send({ key: "first", spec, text: call + "\n" });
+    await expect.poll(() => inputs, { timeout: 10_000 }).toEqual([call]);
+    if (scenario.startsWith("prompt-")) relay.promptStarted();
+    // Fuigo withdraws what the old connection still asks for, then closes it.
+    if (scenario === "withdrawn" || scenario === "prompt-withdrawn") {
+      engine.send({ key: "first", text: JSON.stringify({ jsonrpc: "2.0", method: "notifications/cancelled", params: { requestId: 1, reason: "request abandoned by the caller" } }) + "\n" });
+      if (scenario === "prompt-withdrawn") await expect.poll(() => inputs.length).toBe(2);
+    }
+    // What the child says meets the closed socket before its close is heard.
+    if (scenario === "early") { const socket = await accepted; socket.destroy(); x.children[0]!.stdout!.emit("data", Buffer.from('{"jsonrpc":"2.0","method":"notifications/tools/list_changed"}\n')); reply(1); }
+    else engine.send({ key: "first" });
+    await expect.poll(() => closed, { timeout: 10_000 }).toEqual(["first"]);
+    await expect.poll(() => relay.reconnecting("browser")).toBe(true);
+    expect(relay.mountUnavailable("browser")).toBe(false);
+    if (scenario === "ticket") await once(await socketFor(relay, "browser", "other"), "close");
+    if (scenario === "outside") {
+      const peer = spawn(spec.command, spec.args, { env: { ...process.env, ...spec.env } });
+      peer.stdin.on("error", () => {});
+      peer.stdin.write(request(9, "tools/call") + "\n");
+      await Promise.race([once(peer, "close"), expect.poll(() => inputs.length, { timeout: 10_000 }).toBeGreaterThan(1)]);
+      peer.stdin.end();
+    }
+    if (scenario === "ticket" || scenario === "outside") {
+      expect(inputs).toEqual([call]);
+      expect({ open: relay.reconnecting("browser"), gone: relay.mountUnavailable("browser"), connected: [...relay.authenticatedMounts()] }).toEqual({ open: true, gone: false, connected: [] });
+    }
+    if (scenario === "prompt-withdrawn") {
+      engine.send({ key: "next", spec, text: call + "\n" });
+      await expect.poll(() => closed).toContain("next");
+      expect({ gone: relay.mountUnavailable("browser"), refusals: x.f.refusals }).toEqual({ gone: true, refusals: 0 });
+      expect(inputs).toHaveLength(2);
+      const agents = x.children[1]!;
+      const sent = once(agents.stdin!, "data");
+      const ping = request(3, "ping");
+      engine.send({ key: "agents", spec: relay.servers.agents, text: ping + "\n" });
+      expect(String((await sent)[0]).trim()).toBe(ping);
+      agents.stdout!.emit("data", Buffer.from('{"jsonrpc":"2.0","id":3,"result":{}}\n'));
+      await expect.poll(() => received).toEqual(["agents:3"]);
+      return;
+    }
+    if (scenario === "prompt-answered") {
+      reply(1);
+      engine.send({ key: "next", spec, text: request(2, "ping") + "\n" });
+      await expect.poll(() => inputs.at(-1)).toBe(request(2, "ping"));
+      reply(2);
+      await expect.poll(() => received).toEqual(["next:2"]);
+      engine.send({ key: "next", text: call + "\n" });
+      await expect.poll(() => inputs.at(-1)).toBe(call);
+      reply(1);
+      await expect.poll(() => received).toEqual(["next:2", "next:1"]);
+      return;
+    }
+    if (scenario === "answered") reply(1);
+    if (scenario === "stop") { await relay.finish(); expect(relay.reconnecting("browser")).toBe(false); }
+    if (scenario === "over") { relay.stopAwaiting(); expect({ open: relay.reconnecting("browser"), gone: relay.mountUnavailable("browser") }).toEqual({ open: false, gone: true }); }
+    // Nobody ends the wait: it ends by itself.
+    if (scenario === "bound") await expect.poll(() => relay.mountUnavailable("browser"), { timeout: 5_000 }).toBe(true);
+    if (scenario === "renumbered") {
+      // The kept answer belongs to the request of the closed connection, not to another one under the same number.
+      const other = request(1, "ping");
+      reply(1);
+      engine.send({ key: "next", spec, text: other + "\n" });
+      await expect.poll(() => inputs, { timeout: 10_000 }).toEqual([call, other]);
+      expect(received).toEqual([]);
+      reply(1);
+      await expect.poll(() => received).toEqual(["next:1"]);
+      return;
+    }
+    engine.send({ key: "next", spec, text: call + "\n" + request(2, "ping") + "\n" });
+    if (scenario === "stop" || scenario === "over" || scenario === "bound") {
+      await expect.poll(() => closed, { timeout: 10_000 }).toEqual(["first", "next"]);
+      expect({ inputs, received }).toEqual({ inputs: [call], received: [] });
+      return;
+    }
+    // The call both connections asked for ran once.
+    await expect.poll(() => inputs, { timeout: 10_000 }).toEqual([call, request(2, "ping")]);
+    if (scenario !== "answered" && scenario !== "early") reply(1);
+    reply(2);
+    await expect.poll(() => received.sort()).toEqual(["next:1", "next:2"]);
+    expect({ gone: relay.mountUnavailable("browser"), refusals: x.f.refusals }).toEqual({ gone: false, refusals: 0 });
+  }, 30_000);
+  it.each(["renumbered", "silent", "pushed", "twice", "dead"])("the engine replaces a connection while it starts (%s)", async scenario => {
+    const x = fixture();
+    const relay = await x.create({ browser: custom });
+    const engine = spawn(process.execPath, ["-e", `
+      const peers = {};
+      process.on("message", ({key, spec, text}) => {
+        if (spec) {
+          const child = peers[key] = require("node:child_process").spawn(spec.command, spec.args, {env: {...process.env, ...spec.env}});
+          child.stdin.on("error", () => {});
+          require("node:readline").createInterface({input: child.stdout}).on("line", line => process.send({key, line}));
+          child.on("close", () => process.send({key, closed: true}));
+        }
+        text ? peers[key].stdin.write(text) : peers[key].stdin.end();
+      });
+    `], { stdio: ["ignore", "ignore", "ignore", "ipc"] });
+    const stopped = once(engine, "exit");
+    cleanups.push(async () => { await relay.finish(); if (engine.connected) engine.disconnect(); await stopped; });
+    relay.attach(engine, () => {}); relay.awaitSuccessors(scenario === "silent" ? 1_500 : 60_000);
+    const received: string[] = [], closed: string[] = [], inputs: string[] = [];
+    engine.on("message", ({ key, line, closed: gone }: any) => gone ? closed.push(key) : received.push(key + ":" + JSON.parse(line).id + ":" + JSON.stringify(JSON.parse(line).result)));
+    x.children[0]!.stdin!.on("data", data => inputs.push(...String(data).trim().split("\n")));
+    const spec = relay.servers.browser as { command: string; args: string[]; env: Record<string, string> };
+    const call = request(1, "tools/call"), other = request(1, "ping");
+    const reply = (id: number, n: number) => x.children[0]!.stdout!.emit("data", Buffer.from(`{"jsonrpc":"2.0","id":${id},"result":{"n":${n}}}\n`));
+    engine.send({ key: "first", spec, text: call + "\n" });
+    await expect.poll(() => inputs, { timeout: 10_000 }).toEqual([call]);
+    /** Somebody who holds the ticket and says nothing after the first line. */
+    const silent = async () => {
+      const socket = connect(relay.socketPath); cleanups.push(async () => { socket.destroy(); });
+      socket.on("error", () => {});
+      await once(socket, "connect");
+      socket.write(JSON.stringify({ ticket: relay.ticket, server: "browser", pid: process.pid, ack: true }) + "\n");
+      return socket;
+    };
+    const challenged = scenario === "silent" ? await silent().then(async socket => { await once(socket, "data"); return socket; }) : undefined;
+    engine.send({ key: "first" });
+    await expect.poll(() => closed, { timeout: 10_000 }).toEqual(["first"]);
+    if (scenario === "silent") {
+      // The deadline of the reply holds, whoever is still being checked.
+      await new Promise(resolve => setTimeout(resolve, 3_500));
+      relay.giveUpLost();
+      expect({ gone: relay.mountUnavailable("browser"), open: relay.reconnecting("browser"), claimant: challenged!.destroyed }).toMatchObject({ gone: true, open: false });
+      return;
+    }
+    if (scenario === "dead") {
+      engine.kill("SIGKILL"); await stopped;
+      await expect.poll(() => relay.reconnecting("browser"), { timeout: 3_000 }).toBe(false);
+      return;
+    }
+    if (scenario === "renumbered") {
+      // The first call still runs. The next connection asks something else under the same number: refused, or answered with its own answer.
+      engine.send({ key: "next", spec, text: other + "\n" });
+      await expect.poll(() => inputs.length > 1 || received.length > 0 || closed.includes("next"), { timeout: 10_000 }).toBe(true);
+      reply(1, 1);
+      if (inputs.length > 1) reply(1, 2);
+      await expect.poll(() => received.length > 0 || closed.includes("next"), { timeout: 3_000 }).toBe(true);
+      console.info("RENUMBERED", JSON.stringify({ inputs: inputs.length, received, closed }));
+      expect(received).not.toContain('next:1:{"n":1}');
+      return;
+    }
+    if (scenario === "pushed") {
+      // The engine's own next connection is being checked when another claimant comes.
+      const asked = new Promise<void>(resolve => {
+        const server = (relay as any);
+        const look = setInterval(() => { if (closed.includes("next") || received.length) { clearInterval(look); resolve(); } }, 1);
+        const sockets = channel("net.server.socket");
+        const observe = (message: unknown) => { const { socket } = message as { socket: Socket }; const write = socket.write.bind(socket) as (...args: any[]) => boolean;
+          socket.write = ((...args: any[]) => { const ok = write(...args); if (/^[0-9a-f]{32}\n$/.test(String(args[0]))) { clearInterval(look); sockets.unsubscribe(observe); void silent().then(() => resolve()); } return ok; }) as typeof socket.write; };
+        sockets.subscribe(observe); cleanups.push(async () => { clearInterval(look); sockets.unsubscribe(observe); void server; });
+      });
+      engine.send({ key: "next", spec, text: call + "\n" });
+      await asked;
+      reply(1, 1);
+      await expect.poll(() => received, { timeout: 8_000 }).toEqual(['next:1:{"n":1}']);
+      expect(inputs).toEqual([call]);
+      return;
+    }
+    // Two replacements in a row while the one call runs: it ran once, and the last connection has its answer.
+    engine.send({ key: "next", spec, text: call + "\n" + request(2, "ping") + "\n" });
+    await expect.poll(() => inputs, { timeout: 10_000 }).toEqual([call, request(2, "ping")]);
+    engine.send({ key: "next" });
+    await expect.poll(() => closed, { timeout: 10_000 }).toEqual(["first", "next"]);
+    reply(1, 1);
+    engine.send({ key: "last", spec, text: call + "\n" + request(3, "ping") + "\n" });
+    await expect.poll(() => inputs, { timeout: 10_000 }).toEqual([call, request(2, "ping"), request(3, "ping")]);
+    await expect.poll(() => received, { timeout: 5_000 }).toContain('last:1:{"n":1}');
+  }, 30_000);
   it("T-CLOUD-RELAY: strangers cannot refuse; authenticated duplicates seal", async () => {
     const x = fixture(); const relay = await x.create();
     expect(CLOUD_MCP_PROXIES.relay).toEqual({ script: "drivers/cli-mount-shim", arg: "server", env: ["MURAGE_RELAY_TICKET", "MURAGE_RELAY_SOCKET"] });
@@ -471,7 +811,9 @@ it.each(["child-error", "child-exit", "stdout-end", "stdin-error", "socket-close
   const before = x.f.budget.counts;
   if (event === "socket-close") {
     const socket = await socketFor(relay);
-    const received = once(x.children[0]!.stdin!, "data"); socket.write(request(2) + "\n"); await received;
+    // the engine's own request, not the first one still on its way
+    const received = new Promise<void>(resolve => x.children[0]!.stdin!.on("data", chunk => { if (String(chunk).includes('"id":2')) resolve(); }));
+    socket.write(request(2) + "\n"); await received;
     socket.destroy();
     await expect.poll(() => failed.mock.calls.length).toBe(1);
   } else if (event === "child-error") x.children[0]!.emit("error", native);
@@ -566,4 +908,42 @@ it("LLM a relay sealed before attach replays the refusal error to the late consu
   expect(failed).toHaveBeenCalledOnce();
   expect(failed.mock.calls[0]![0]).toBeUndefined();
   expect(isMemoryRefusal(failed.mock.calls[0]![1]), "late attach receives the sealed refusal").toBe(true);
+});
+
+it("the relay never passes inherited connector values to a child or its file", async () => {
+  const x = fixture();
+  const inherited = Object.create({ constructor: { FIXTURE_VALUE: "other" } });
+  const relay = await relayApi().CliMountRelay.create(x.turn, { constructor: custom }, inherited, x.cred, x.spawn);
+  cleanups.push(() => relay.finish());
+  expect(x.envs).toHaveLength(1);
+  expect.soft(x.envs[0]).not.toHaveProperty("FIXTURE_VALUE");
+  expect(JSON.parse(readFileSync(x.cred.path, "utf8")).constructor).not.toHaveProperty("FIXTURE_VALUE");
+});
+
+it("parallel replies let queued work run between tool launches", async () => {
+  const turns = [fixture(), fixture()];
+  let pending = false;
+  const order: string[] = [];
+  await Promise.all(turns.map(async x => {
+    const relay = await relayApi().CliMountRelay.create(x.turn, { one: custom, two: custom }, {}, x.cred, (command, args, env) => {
+      order.push(pending ? "blocked" : "ready");
+      pending = true;
+      setImmediate(() => { pending = false; });
+      return x.spawn(command, args, env);
+    });
+    cleanups.push(() => relay.finish());
+    expect([...relay.mounts.keys()]).toEqual(["one", "two"]);
+  }));
+  expect(order).toEqual(["ready", "ready", "ready", "ready"]);
+});
+
+it.each(["replace", "retire"])("a queued %s prevents the next tool from starting", async action => {
+  const x = fixture();
+  let retire: () => void;
+  const built = await relayApi().CliMountRelay.create(x.turn, { one: custom, two: custom }, {}, x.cred, (command, args, env) => {
+    if (!x.children.length) setImmediate(() => action === "replace" ? x.f.replace() : retire());
+    return x.spawn(command, args, env);
+  }, relay => { retire = () => relay.retire(); cleanups.push(() => relay.finish()); })
+    .then(() => "ready", (error: Error) => error.message);
+  expect([built, x.children.length]).toEqual(["MEMORY_CONTEXT_REVOKED", 1]);
 });

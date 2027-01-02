@@ -989,6 +989,7 @@ describe("harness HTTP API", () => {
         chiefOfStaff: true,
         autoApprove: false, // Ask set here, not left to F33's birth level (see AUTOOP1)
         fullAccess: false,
+        computer: "off", browser: false, composio: false,
         modelSelection: { instanceId: "claude", model: "claude-sonnet-5" },
       });
       expect(selected.status).toBe(200);
@@ -1030,7 +1031,7 @@ describe("harness HTTP API", () => {
       const rootThreadId = channel.threadId;
       // MAIN 2026-11-17 18:40Z Q3: Auto never bypasses the own-origin bot-write boundary for channel turns.
       expect((await desktopApi("PATCH", `/api/bots/${chief.id}`, { autoApprove: true, acknowledgeLocalAuto: true })).status).toBe(200);
-      expect((await desktopApi("PATCH", `/api/bots/${outsider.id}`, { autoApprove: true, acknowledgeLocalAuto: true })).status).toBe(200);
+      expect((await desktopApi("PATCH", `/api/bots/${outsider.id}`, { autoApprove: true, acknowledgeLocalAuto: true, computer: "off", browser: false, composio: false })).status).toBe(200);
       internalHeaders = (await startInternalFixtureTurn(chief.id, channel.id)).headers;
       const rootTask = await createOperator(rootThreadId, "Channel Root Operator");
       expect(rootTask).toEqual({ status: 403, body: { error: "Murage changes bots when the owner asks in their own chat." } });
@@ -1096,6 +1097,7 @@ describe("harness HTTP API", () => {
         chiefOfStaff: true,
         autoApprove: false, // Ask set here, not left to F33's birth level (see AUTOOP1)
         fullAccess: false,
+        computer: "off", browser: false, composio: false,
         modelSelection: { instanceId: "claude", model: "claude-sonnet-5" },
       })).status).toBe(200);
       const botCount = (await api("GET", "/api/bots?messages=0")).body.bots.length;
@@ -1597,6 +1599,7 @@ describe("harness HTTP API", () => {
 
   it("distinguishes persistent agents capability revocation from transport loss and recovers on a fresh turn", async () => {
     const bot = (await desktopApi("POST", "/api/bots", { name: "MCP lifecycle fixture" })).body.bot;
+    expect((await desktopApi("PATCH", `/api/bots/${bot.id}`, { browser: false, computer: "off", composio: false })).status).toBe(200);
     const clients: Awaited<ReturnType<typeof persistentAgentsClient>>[] = [];
     // Own the port throughout the negative control: reject connections without
     // routing any metadata request to a provider or another local service.
@@ -1626,9 +1629,12 @@ describe("harness HTTP API", () => {
       await localMethodsWork(original); await metadataWorks(original);
       // Let the fake engine complete normally, exercising terminal-event
       // revocation rather than manufacturing a token or touching live state.
-      writeFileSync(join(home, "finish-fake", String(first.dump.pid)), "finish");
-      await expect.poll(async () => (await api("GET", "/api/bots?messages=0")).body.bots
-        .find((entry: { id: string }) => entry.id === bot.id)?.busy, { timeout: 5_000 }).toBe(false);
+      writeFileSync(join(home, "finish-fake", String(first.dump.pid)), "finish-and-exit");
+      await expect.poll(async () => {
+        const busy = (await api("GET", "/api/bots?messages=0")).body.bots.find((entry: { id: string }) => entry.id === bot.id)?.busy;
+        try { process.kill(first.dump.pid, 0); return false; }
+        catch (error) { return (error as NodeJS.ErrnoException).code === "ESRCH" && busy === false; }
+      }, { timeout: 5_000 }).toBe(true);
       for (const path of ["/api/internal/agents", "/api/internal/image-models"]) {
         const response = await fetch(BASE + path, { headers: first.headers });
         // MAIN RULING NEW3-G2-AUTH-FIRST: comms authenticates before every
@@ -2481,7 +2487,7 @@ describe("harness HTTP API", () => {
     expect((await desktopApi("PATCH", `/api/bots/${bot.id}`, { name: "N".repeat(101) })).status).toBe(400);
     expect((await desktopApi("PATCH", `/api/bots/${bot.id}`, { name: "   " })).status).toBe(400);
     expect((await desktopApi("PATCH", `/api/bots/${bot.id}`, { title: "T".repeat(201) })).status).toBe(400);
-    expect((await desktopApi("PATCH", `/api/bots/${bot.id}`, { description: "D".repeat(4001) })).status).toBe(400);
+    expect((await desktopApi("PATCH", `/api/bots/${bot.id}`, { description: "D".repeat(8001) })).status).toBe(400);
     expect((await desktopApi("PATCH", `/api/bots/${bot.id}`, { description: 7 })).status).toBe(400);
 
     // the per-bot composio gate is a boolean, and it round-trips
@@ -3081,4 +3087,37 @@ describe("harness HTTP API", () => {
     }
   });
 
+});
+
+it("saves the Chief's full brief and rejects one more character without losing it", async () => {
+  const { id } = (await desktopApi("POST", "/api/bots")).body.bot;
+  const path = `/api/bots/${id}`, description = "Keep the whole line.".repeat(400);
+  try {
+    expect((await desktopApi("PATCH", path, { description })).status).toBe(200);
+    expect((await desktopApi("PATCH", path, { description: description + "!" })).status).toBe(400);
+    expect((await desktopApi("GET", path)).body.bot.description).toBe(description);
+  } finally { await desktopApi("DELETE", path); }
+});
+
+it("pages Chrome actions with tied times across an append, scoped to the requested bot and task", async () => {
+  const { id } = (await desktopApi("POST", "/api/bots")).body.bot;
+  const dir = join(home, ".murage", "browser-extension", "activity");
+  const { BrowserActivityStore } = await import("./browser-extension-activity.ts");
+  const now = Date.now(), store = new BrowserActivityStore(dir, () => now);
+  const entry = { botId: id, bindingId: "pages", taskId: "work", action: "click", site: "example.com", level: 1, decision: "free" } as const;
+  const path = `/api/bots/${id}/browser-extension/activity?bindingId=pages&taskId=work&limit=2`;
+  try {
+    for (const target of ["one", "two", "three"]) expect(store.record({ ...entry, target })).toBe(true);
+    store.record({ ...entry, taskId: "other" });
+    store.record({ ...entry, botId: "other" });
+    const first = await desktopApi("GET", path);
+    expect(first.body.activity.map((line: { target: string }) => line.target)).toEqual(["two", "three"]);
+    expect(first.body.nextCursor).toBeTruthy();
+    store.record({ ...entry, target: "four" });
+    const last = await desktopApi("GET", path + "&before=" + encodeURIComponent(first.body.nextCursor));
+    expect(last.body.activity.map((line: { target: string }) => line.target)).toEqual(["one"]);
+    expect(last.body.nextCursor).toBeFalsy();
+    expect((await desktopApi("GET", path + "&before=invalid")).status).toBe(400);
+    expect((await desktopApi("GET", path.replace("limit=2", "limit=0"))).status).toBe(400);
+  } finally { store.deleteBinding("pages"); await desktopApi("DELETE", `/api/bots/${id}`); }
 });

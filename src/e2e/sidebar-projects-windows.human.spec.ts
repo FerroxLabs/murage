@@ -76,7 +76,10 @@ const open = async (page: Page, origin: string) => {
 };
 /** Files let go at a point of the window. `on` is the row the browser last named; the point is what the pointer is over. */
 const letGo = async (page: Page, names: string[], on: string, over = on) => {
-  const box = (await row(page, over).boundingBox())!;
+  // Wait for the drawer to finish sliding before measuring the drop point.
+  const target = row(page, over);
+  await target.hover({ trial: true });
+  const box = (await target.boundingBox())!;
   await page.evaluate(([names, on, x, y]) => {
     const el = document.querySelector(`[data-sidebar-project="${on}"] [data-sb-kind]`)!, dataTransfer = new DataTransfer();
     for (const name of names) dataTransfer.items.add(new File([name], name, { type: "text/plain" }));

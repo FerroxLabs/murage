@@ -35,9 +35,10 @@ beforeAll(async () => {
     claudeSigninAnswers.remember(claudeSigninScope(process.platform, [{ path: project, source: 'project' }]), false);
     const file = path.join(process.env.MURAGE_DATA_DIR, 'config.json');
     const config = JSON.parse(fs.readFileSync(file, 'utf8'));
-    config.instances.verification.config.disallowedTools = ['Read', 'Bash'];
+    config.instances.verification.config.disallowedTools = ['Read', 'Bash', 'PowerShell'];
     fs.writeFileSync(file, JSON.stringify(config));
-    process.env.FAKE_CLAUDE_PERM_TOOL = 'Bash';
+    process.env.FAKE_CLAUDE_PERM_TOOL = 'native-shell';
+    process.env.FAKE_CLAUDE_DUMP_EACH_TURN = '1';
     process.env.FAKE_CLAUDE_PERM_INPUT_FILE = path.join(root, 'permission-input.json');
   ` });
   save('fixture-launch.json', fixture.info);
@@ -72,12 +73,14 @@ it('owner No limits bypasses saved sign-in/tool denials and runs Git inspection 
       expect(waited).toMatchObject({ status: 'settled' });
       expect(messages.messages.filter((message: any) => message.card?.requestId)).toEqual([]);
       expect(JSON.stringify(messages.messages)).toContain('permission: allowed');
-      const launch = JSON.parse(readFileSync(fixture.fixtureDumpPath, 'utf8')) as { argv: string[] };
+      const launch = JSON.parse(readFileSync(fixture.fixtureDumpPath, 'utf8')) as { argv: string[]; env: Record<string, string> };
       save(`launch-${index}.json`, launch);
       const at = launch.argv.indexOf('--disallowedTools');
       const denied = at < 0 ? [] : launch.argv[at + 1]!.split(',');
+      const powershell = launch.env.CLAUDE_CODE_USE_POWERSHELL_TOOL === '1';
       expect(denied).not.toContain('Read');
-      expect(denied).not.toContain('Bash');
+      expect(denied).not.toContain(powershell ? 'PowerShell' : 'Bash');
+      if (process.platform === 'win32') expect(denied).toContain(powershell ? 'Bash' : 'PowerShell');
     } finally {
       stream.close();
       await api('POST', `/api/bots/${bot.id}/interrupt`, { threadId: bot.threadId });

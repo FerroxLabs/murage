@@ -366,7 +366,7 @@ interface Found {
   fromShape?: Target;
 }
 
-const PAIR = /^\s*(?:export\s+)?["'`]?([A-Za-z_][A-Za-z0-9_.-]*)["'`]?\s*[:=]\s*(.+)$/;
+const PAIR = /^\s*(?:export\s+)?["'`]?([A-Za-z_][A-Za-z0-9_.-]*)["'`]?\s*[:=]\s*(.*)$/;
 
 function scanLines(blob: string, out: Found[]): void {
   for (const line of blob.split(/\r\n|\r|\n/)) {
@@ -545,7 +545,11 @@ export function providerConfigured(id: ProviderId, flags: ConfiguredFlags | null
   return flags[id as keyof ConfiguredFlags]?.configured ?? false;
 }
 
-/** Local provider hints for a single-key Models form; no inference or HTTP. */
-export function modelProviderCandidates(blob: string): ProviderPreset[] {
-  return [...new Set(extractKeys(blob).flatMap(candidate => candidate.providers.flatMap(id => PROVIDERS[id].modelPreset ? [PROVIDERS[id].modelPreset!] : [])))];
+/** The single-key editors still accept opaque keys, but a pasted assignment must yield an extracted value. */
+export function modelKeyPaste(blob: string) {
+  const raw = blob.trim();
+  const keys = extractKeys(raw);
+  const detected = [...new Set(keys.flatMap(candidate => candidate.providers.flatMap(id => PROVIDERS[id].modelPreset ? [PROVIDERS[id].modelPreset!] : [])))];
+  const value = keys.length === 1 ? keys[0]!.value : keys.length === 0 && !PAIR.test(raw) && !/[\r\n]/.test(raw) ? raw : "";
+  return { value, detected, count: keys.length };
 }

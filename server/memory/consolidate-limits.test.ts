@@ -222,9 +222,12 @@ it("stale-claim: a retry queued after a claim expired survives that claim's late
   expect(intent()).toMatchObject({ status: "deferred", cursor: B.length, skipped: [], retries: [{ cursor: 0, length: B.length }] });
   expect(intent().generation).toBeUndefined();
   const seen: string[] = [];
-  const working = vi.fn(async (text: string) => { seen.push(text[0]!); return "[]"; }) as unknown as TextOnlyExtractor;
+  const working: TextOnlyExtractor = async text => { seen.push(text); return "[]"; };
+  working.ground = async input => { seen.push(input.text); return '{"supported":true}'; };
   for (let n = 0; n < 4; n++) await consolidateMemorySource(job, working, signal());
-  expect(seen.join("")).toBe("bI");
+  // B still goes first. A resumes its revoked check without repeating extraction or its first successful check.
+  expect(seen).toEqual([B, "The owner drinks green tea (2)"]);
+  expect(database().prepare("SELECT count(*) AS n FROM memory_records WHERE state='active' AND kind='fact'").get()?.n).toBe(2);
   expect(intent()).toMatchObject({ status: "complete", cursor: B.length + A.length, skipped: [], retries: [], retried: [0] });
 });
 

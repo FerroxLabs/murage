@@ -16,7 +16,7 @@ const api = async <T = unknown>(method: string, path: string, body?: unknown): P
   expect(response.status, `${method} ${path} ${JSON.stringify(result)}`).toBeLessThan(300);
   return result;
 };
-type EngineRead = { tag: string; text: string; queued?: { status: number; body: { id?: string } } };
+type EngineRead = { tag: string; botId?: string; text: string; queued?: { status: number; body: { id?: string } } };
 function reads(): EngineRead[] {
   const file = join(fixture.info.dataDir, "handoff-inputs.jsonl");
   return existsSync(file) ? readFileSync(file, "utf8").trim().split("\n").filter(Boolean).map(line => JSON.parse(line)) : [];
@@ -38,11 +38,11 @@ async function bot(name: string) {
 
 const promptSeen = (tag: string) => expect.poll(() => reads().some(row => row.tag === tag), { timeout: 20_000 }).toBe(true);
 const threadMessages = async (threadId: string) => (await api<{ messages: Array<{ role: string; text?: string }> }>("GET", `/api/threads/${threadId}/messages?limit=100`)).messages;
-const idle = (botId: string, groupId?: string) => expect.poll(async () => {
-  const state = await api<{ bots: Array<{ id: string; busy?: boolean }>; groups?: Array<{ id: string; working?: boolean; busyBotId?: string }> }>("GET", "/api/bots?messages=0");
+const idle = (botId: string, lane?: { id: string; threadId: string }) => expect.poll(async () => {
+  const state = await api<{ bots: Array<{ id: string; busy?: boolean }>; groups?: Array<{ id: string; workingThreads?: Record<string, unknown> }> }>("GET", "/api/bots?messages=0");
   const owner = state.bots.find(bot => bot.id === botId);
-  const room = state.groups?.find(group => group.id === groupId);
-  return Boolean(owner?.busy || room?.working || room?.busyBotId);
+  const room = lane && state.groups?.find(group => group.id === lane.id);
+  return Boolean(owner?.busy || (lane && room?.workingThreads?.[lane.threadId]));
 }, { timeout: 20_000 }).toBe(false);
 
 /** The author says the deleted chat's words in the room. Its memory may not have them yet on a busy machine: then it is asked again. */
@@ -51,7 +51,7 @@ async function saidIn(author: { id: string; name: string }, room: { id: string; 
     const before = reads().filter(row => row.tag === `read-${tag}`).length;
     await api("POST", `/api/groups/${room.id}/messages`, { text: `@${author.name} FIXTURE read ${tag} Remind me of the orchard name` });
     await expect.poll(() => reads().filter(row => row.tag === `read-${tag}`).length, { timeout: 20_000 }).toBeGreaterThan(before);
-    await idle(author.id, room.id);
+    await idle(author.id, room);
     if ((await threadMessages(room.threadId)).some(row => row.role === "bot" && row.text?.includes(marker(tag)))) return;
     if (Date.now() > end) throw new Error("setup: the author never had the words");
   }
@@ -103,10 +103,11 @@ it.each([["card", true], ["card", false], ["setup", true], ["setup", false], ["r
   await saidIn(author, room, tag);
   const db = new DatabaseSync(at("messages.db"), { readOnly: true });
   const request = () => db.prepare("SELECT id,state FROM room_requests WHERE from_bot_id=? AND to_bot_id=? ORDER BY rowid LIMIT 1").get(asker.id, worker.id) as { id: string; state: string } | undefined;
-  const work = () => reads().filter(row => row.tag === `work-${tag}`);
+  const work = () => reads().filter(row => row.tag === `work-${tag}` && row.botId === worker.id);
+  const keepWork = at(`keep-work-${tag}-${worker.id}`);
   const deleteChat = () => api("DELETE", `/api/bots/${author.id}/tasks/${deleted ? gone : author.threadId}`);
   const openCard = async () => (await api<{ messages: Array<{ card?: { tool?: string; requestHandle?: string; answered?: unknown } }> }>("GET", `/api/threads/${room.threadId}/messages?limit=100`)).messages.find(row => row.card?.tool === "delegate_bot" && !row.card.answered)?.card?.requestHandle;
-  writeFileSync(at(`keep-queue-${tag}`), ""); writeFileSync(at(`keep-work-${tag}`), "");
+  writeFileSync(at(`keep-queue-${tag}`), ""); writeFileSync(keepWork, "");
   try {
     await api("POST", `/api/groups/${room.id}/messages`, { text: `@${asker.name} FIXTURE queue ${tag} ${worker.id} Ask for the orchard sign` });
     await promptSeen(`queue-${tag}`);
@@ -115,7 +116,7 @@ it.each([["card", true], ["card", false], ["setup", true], ["setup", false], ["r
     rmSync(at(`keep-queue-${tag}`));
     if (wait === "card") {
       await expect.poll(openCard, { timeout: 20_000 }).toBeTruthy();
-      await idle(asker.id, room.id);
+      await idle(asker.id, room);
       await deleteChat();
       await api("POST", `/api/threads/${room.threadId}/respond`, { requestHandle: await openCard(), action: "allow" });
     } else if (wait === "setup") {
@@ -123,11 +124,12 @@ it.each([["card", true], ["card", false], ["setup", true], ["setup", false], ["r
       await deleteChat();
       writeFileSync(at("engine-open"), "");
     } else {
-      await promptSeen(`work-${tag}`);
+      await expect.poll(() => work().length, { timeout: 20_000 }).toBe(1);
       expect(work()[0]!.text).toContain(marker(tag));
-      await api("POST", `/api/groups/${room.id}/interrupt`, { threadId: `handoff-${request()!.id}` });
+      const threadId = `handoff-${request()!.id}`;
+      await api("POST", `/api/groups/${room.id}/interrupt`, { threadId });
       await expect.poll(() => request()?.state, { timeout: 20_000 }).not.toBe("running");
-      await idle(worker.id, room.id);
+      await idle(worker.id, { id: room.id, threadId });
       await deleteChat();
       const again = await fetch(`${fixture.info.url}/api/groups/${room.id}/requests/${request()!.id}/retry`, { method: "POST", headers: { ...headers, "content-type": "application/json" }, body: "{}" });
       expect([again.status, await again.json()]).toEqual(deleted ? [409, { error: "not_allowed", reason: "That conversation is gone." }] : [200, expect.anything()]);
@@ -139,11 +141,11 @@ it.each([["card", true], ["card", false], ["setup", true], ["setup", false], ["r
       return;
     }
     if (wait !== "retry") await expect.poll(() => request()?.state, { timeout: 20_000 }).toBe("cancelled");
-    await idle(worker.id, room.id);
+    await idle(worker.id, { id: room.id, threadId: `handoff-${request()!.id}` });
     expect(work().length).toBe(before);
   } finally {
     db.close();
-    writeFileSync(at("engine-open"), ""); rmSync(at(`keep-queue-${tag}`), { force: true }); rmSync(at(`keep-work-${tag}`), { force: true });
+    writeFileSync(at("engine-open"), ""); rmSync(at(`keep-queue-${tag}`), { force: true }); rmSync(keepWork, { force: true });
   }
 }, 90_000);
 
@@ -160,15 +162,17 @@ it.each([["active", true], ["paused", true], ["off", true], ["off", false]] as c
   await saidIn(author, room, tag);
   const db = new DatabaseSync(at("messages.db"), { readOnly: true });
   const requests = () => db.prepare("SELECT id,state FROM room_requests WHERE from_bot_id=? AND to_bot_id=? ORDER BY rowid").all(middle.id, worker.id) as Array<{ id: string; state: string }>;
-  const work = () => reads().filter(row => row.tag === `work-${tag}`);
-  writeFileSync(at(`nest-${tag}`), worker.id); writeFileSync(at(`keep-work-${tag}`), "");
+  const work = () => reads().filter(row => row.tag === `work-${tag}` && row.botId === worker.id);
+  const keepWork = at(`keep-work-${tag}-${worker.id}`);
+  writeFileSync(at(`nest-${tag}`), worker.id); writeFileSync(keepWork, "");
   try {
     await api("POST", `/api/groups/${room.id}/messages`, { text: `@${asker.name} FIXTURE queue ${tag} ${middle.id} Ask for the orchard sign` });
     await expect.poll(() => work().length, { timeout: 20_000, message: "setup: handed on" }).toBe(1).catch(error => { console.log("READS", JSON.stringify(reads().filter(row => row.tag.endsWith(tag)))); throw error; });
     expect(work()[0]!.text).toContain(marker(tag));
-    await api("POST", `/api/groups/${room.id}/interrupt`, { threadId: `handoff-${requests()[0]!.id}` });
+    const threadId = `handoff-${requests()[0]!.id}`;
+    await api("POST", `/api/groups/${room.id}/interrupt`, { threadId });
     await expect.poll(() => requests()[0]!.state, { timeout: 20_000 }).not.toBe("running");
-    await idle(worker.id, room.id);
+    await idle(worker.id, { id: room.id, threadId });
     await api("POST", "/api/memory/action", { action: "configure", mode });
     rmSync(at("engine-open")); rmSync(at("engine-open.waiting"), { force: true });
     await api("POST", `/api/groups/${room.id}/requests/${requests()[0]!.id}/retry`, {});
@@ -181,7 +185,7 @@ it.each([["active", true], ["paused", true], ["off", true], ["off", false]] as c
     if (deleted) expect(requests()[1]!.state).toBe("cancelled");
   } finally {
     db.close();
-    writeFileSync(at("engine-open"), ""); rmSync(at(`keep-work-${tag}`), { force: true });
+    writeFileSync(at("engine-open"), ""); rmSync(keepWork, { force: true });
     await api("POST", "/api/memory/action", { action: "configure", mode: "active" });
   }
 }, 90_000);

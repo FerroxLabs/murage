@@ -26,6 +26,11 @@ async function api(method: string, path: string, body?: unknown) {
 const resultsPath = () => join(fixture.info.dataDir, 'memsearch-1024-results.jsonl');
 const results = (): Array<Record<string, any>> =>
   existsSync(resultsPath()) ? readFileSync(resultsPath(), 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line)) : [];
+const pendingSavesSql = `SELECT count(*) AS n FROM json_each(?) j WHERE NOT EXISTS (
+  SELECT 1 FROM memory_records r JOIN memory_projection_receipts p
+    ON p.record_id=r.id AND p.record_version=r.version
+  WHERE r.id=j.value AND r.state='active' AND p.lexical_status='indexed'
+)`;
 
 beforeAll(async () => {
   const anchor = 'emit({ type: "item.completed", itemType: "assistant_text", origin: "engine", text: "Hello from late", threadId: turn.threadId, turnId });';
@@ -45,7 +50,7 @@ beforeAll(async () => {
       // ranked list and past its limit; this row counts the ranked slot, so it searches once the index has taken both saves. The index
       // takes saves between turns, not while one runs, so the test waits for it before it sends (indexTookSaves); here it is only checked
       const { database } = await import(${JSON.stringify(pathToFileURL(join(process.cwd(), 'server/database.ts')).href)});
-      const pending = Number(database().prepare("SELECT count(*) AS n FROM json_each(?) j LEFT JOIN memory_projection_receipts p ON p.record_id=j.value WHERE p.lexical_status IS NOT 'indexed'").get(JSON.stringify(plan.ids)).n);
+      const pending = Number(database().prepare(${JSON.stringify(pendingSavesSql)}).get(JSON.stringify(plan.ids)).n);
       const search = await call('/api/internal/memory/search', { query: plan.query, limit: 1 });
       saveFs.appendFileSync(out, JSON.stringify({ kind: 'find', pending, search }) + '\\n');
     } else if (String(turn.text).includes('just answer')) {
@@ -90,7 +95,7 @@ beforeAll(async () => {
       if (!ranked.length) return;
       fs.rmSync(flag);
       db.prepare("UPDATE memory_records SET state='deleted' WHERE id=? AND version=?").run(ranked[0].id, ranked[0].version);
-      fs.writeFileSync(path.join(process.env.MURAGE_DATA_DIR, 'memsearch-withdrawn.json'), JSON.stringify({ id: ranked[0].id, candidates: ranked.length, before: candidates.indexOf(ranked[0]) }));
+      fs.writeFileSync(path.join(process.env.MURAGE_DATA_DIR, 'memsearch-withdrawn.json'), JSON.stringify(ranked.map(hit => hit.id)));
     };
     const patch = (url, pairs) => { let source = fs.readFileSync(new URL(url),'utf8'); for (const [anchor, add] of pairs) { if (source.split(anchor).length !== 2) throw Error('revoke park fixture anchor changed: ' + anchor.slice(0, 60)); source = source.replace(anchor, anchor + add); } return {format:'module-typescript',shortCircuit:true,source}; };
     registerHooks({load(url, context, next) {
@@ -141,19 +146,22 @@ it('W-WITHDRAWN-SLOT a record withdrawn before the final read never takes the sl
   writeFileSync(join(fixture.info.dataDir, 'memsearch-plan.json'), JSON.stringify({ query: 'fixture keeps', ids }));
   const indexTookSaves = () => expect.poll(() => {
     const db = new DatabaseSync(join(fixture.info.dataDir, 'messages.db'), { readOnly: true, timeout: 5000 });
-    try { return ids.filter(id => (db.prepare('SELECT lexical_status AS s FROM memory_projection_receipts WHERE record_id=?').get(id) as { s: string } | undefined)?.s === 'indexed').length; } finally { db.close(); }
-  }, { timeout: 30000, message: 'setup: the index took both saves while no turn ran' }).toBe(2);
+    try { return Number(db.prepare(pendingSavesSql).get(JSON.stringify(ids))?.n); } finally { db.close(); }
+  }, { timeout: 30000, message: 'setup: the index took both saves while no turn ran' }).toBe(0);
   await indexTookSaves();
   // control: with nothing withdrawn, a limit-1 search answers one match
   const quiet = await say('Please find it: what does the fixture keep?');
   expect(quiet.pending, 'setup: the index took both saves before the control search').toBe(0);
   expect({ status: quiet.search?.status, hits: (quiet.search?.result?.hits ?? []).length }, 'setup: the control search').toEqual({ status: 200, hits: 1 });
-  // the row: whatever ranks first is withdrawn just before the final pass; both saved records match, so a readable match always stands below it
+  // Withdraw the first ranked record just before the final pass and check the actual next ranked record.
   writeFileSync(join(fixture.info.dataDir, 'memsearch-withdraw'), '1');
   const found = await say('Please find it again: what does the fixture keep?');
-  const withdrawn = JSON.parse(readFileSync(join(fixture.info.dataDir, 'memsearch-withdrawn.json'), 'utf8')) as { id: string; candidates: number };
-  // the hook ran on this search, with at least one saved record ranked besides the one it withdrew
-  expect({ ranked: withdrawn.candidates >= 2, savedStands: ids.some(id => id !== withdrawn.id) }, 'setup: the hook withdrew the first of several candidates').toEqual({ ranked: true, savedStands: true });
+  expect(found.pending, 'setup: both saves are indexed during the withdrawal search').toBe(0);
+  const ranked = JSON.parse(readFileSync(join(fixture.info.dataDir, 'memsearch-withdrawn.json'), 'utf8')) as string[];
+  expect(ranked, 'setup: both saved records participated in the real ranking').toEqual(expect.arrayContaining(ids));
+  const [withdrawn, next] = ranked;
+  expect(next, 'setup: another ranked record stands after the withdrawal').toBeDefined();
   const hits = (found.search?.result?.hits ?? []).map((hit: any) => hit.id);
-  expect({ status: found.search?.status, answered: hits.length, withdrawnAnswered: hits.includes(withdrawn.id) }, 'the limit-1 answer after the top record was withdrawn').toEqual({ status: 200, answered: 1, withdrawnAnswered: false });
+  expect({ status: found.search?.status, answered: hits.length, withdrawnAnswered: hits.includes(withdrawn) }, 'the limit-1 answer after the top record was withdrawn').toEqual({ status: 200, answered: 1, withdrawnAnswered: false });
+  expect(hits).toEqual([next]);
 }, 240000);

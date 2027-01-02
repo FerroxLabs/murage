@@ -1,0 +1,480 @@
+{
+  "version": 1,
+  "reviewer": {
+    "kind": "agent",
+    "name": "settingslook-copy-reader",
+    "account": "Independent read-only Astra review of the Settings frame, Overview and Usage copy in eight languages"
+  },
+  "author": "cl-1029-setlooka",
+  "date": "2026-12-31",
+  "base": "135f2239266ffa8f3994d268820680989de1c16b",
+  "scope": "Approved Settings frame, Overview and Usage copy",
+  "strings": {
+    "en:settings.names.note.overview": {
+      "text": "What needs you, what your bots are doing, and the settings people change most.",
+      "en": "What needs you, what your bots are doing, and the settings people change most.",
+      "verdict": "pass"
+    },
+    "en:settings.ai.note.usage": {
+      "text": "Your limits, what you pay and to whom, and a usual day.",
+      "en": "Your limits, what you pay and to whom, and a usual day.",
+      "verdict": "pass"
+    },
+    "en:settings.frame.updateReady": {
+      "text": "Update ready",
+      "en": "Update ready",
+      "verdict": "pass"
+    },
+    "en:settings.frame.forAllBots": {
+      "text": "For all bots",
+      "en": "For all bots",
+      "verdict": "pass"
+    },
+    "en:settings.usagePage.whatYouPay": {
+      "text": "What you pay, and to whom",
+      "en": "What you pay, and to whom",
+      "verdict": "pass"
+    },
+    "en:settings.usagePage.averageDay": {
+      "text": "An average day",
+      "en": "An average day",
+      "verdict": "pass"
+    },
+    "en:settings.usagePage.mostReplies": {
+      "text": "Most replies this month",
+      "en": "Most replies this month",
+      "verdict": "pass"
+    },
+    "en:settings.usagePage.yourLimits": {
+      "text": "Limits you set",
+      "en": "Limits you set",
+      "verdict": "pass"
+    },
+    "en:settings.home.alreadyPay": {
+      "text": "I already pay for ChatGPT or Claude",
+      "en": "I already pay for ChatGPT or Claude",
+      "verdict": "pass"
+    },
+    "en:settings.home.startWithAI": {
+      "text": "Start by connecting an AI.",
+      "en": "Start by connecting an AI.",
+      "verdict": "pass"
+    },
+    "en:settings.home.startWithAIHelp": {
+      "text": "Your bots answer as soon as one is connected. Everything else on this page fills in as you use Murage.",
+      "en": "Your bots answer as soon as one is connected. Everything else on this page fills in as you use Murage.",
+      "verdict": "pass"
+    },
+    "en:settings.home.rightNow": {
+      "text": "Right now",
+      "en": "Right now",
+      "verdict": "pass"
+    },
+    "en:settings.home.aiAndCredit": {
+      "text": "AI and credit",
+      "en": "AI and credit",
+      "verdict": "pass"
+    },
+    "en:settings.home.botsCanUse": {
+      "text": "What your bots can use",
+      "en": "What your bots can use",
+      "verdict": "pass"
+    },
+    "de:settings.names.note.overview": {
+      "text": "Was deine Aufmerksamkeit braucht, was deine Bots tun und die am häufigsten geänderten Einstellungen.",
+      "en": "What needs you, what your bots are doing, and the settings people change most.",
+      "verdict": "pass"
+    },
+    "de:settings.frame.updateReady": {
+      "text": "Update bereit",
+      "en": "Update ready",
+      "verdict": "pass"
+    },
+    "de:settings.frame.forAllBots": {
+      "text": "Für alle Bots",
+      "en": "For all bots",
+      "verdict": "pass"
+    },
+    "de:settings.usagePage.averageDay": {
+      "text": "Ein durchschnittlicher Tag",
+      "en": "An average day",
+      "verdict": "pass"
+    },
+    "de:settings.usagePage.mostReplies": {
+      "text": "Die meisten Antworten diesen Monat",
+      "en": "Most replies this month",
+      "verdict": "pass"
+    },
+    "de:settings.usagePage.yourLimits": {
+      "text": "Deine festgelegten Limits",
+      "en": "Limits you set",
+      "verdict": "pass"
+    },
+    "de:settings.home.alreadyPay": {
+      "text": "Ich zahle schon für ChatGPT oder Claude",
+      "en": "I already pay for ChatGPT or Claude",
+      "verdict": "pass"
+    },
+    "de:settings.home.startWithAI": {
+      "text": "Verbinde zuerst eine KI.",
+      "en": "Start by connecting an AI.",
+      "verdict": "pass"
+    },
+    "de:settings.home.rightNow": {
+      "text": "Gerade jetzt",
+      "en": "Right now",
+      "verdict": "pass"
+    },
+    "de:settings.home.aiAndCredit": {
+      "text": "KI und Guthaben",
+      "en": "AI and credit",
+      "verdict": "pass"
+    },
+    "de:settings.home.botsCanUse": {
+      "text": "Was deine Bots nutzen können",
+      "en": "What your bots can use",
+      "verdict": "pass"
+    },
+    "es:settings.names.note.overview": {
+      "text": "Qué necesita tu atención, qué hacen tus bots y los ajustes que más se cambian.",
+      "en": "What needs you, what your bots are doing, and the settings people change most.",
+      "verdict": "pass"
+    },
+    "es:settings.ai.note.usage": {
+      "text": "Tus límites, qué pagas y a quién, y un día normal.",
+      "en": "Your limits, what you pay and to whom, and a usual day.",
+      "verdict": "pass"
+    },
+    "es:settings.frame.updateReady": {
+      "text": "Actualización lista",
+      "en": "Update ready",
+      "verdict": "pass"
+    },
+    "es:settings.frame.forAllBots": {
+      "text": "Para todos los bots",
+      "en": "For all bots",
+      "verdict": "pass"
+    },
+    "es:settings.usagePage.whatYouPay": {
+      "text": "Qué pagas y a quién",
+      "en": "What you pay, and to whom",
+      "verdict": "pass"
+    },
+    "es:settings.usagePage.yourLimits": {
+      "text": "Límites que estableces",
+      "en": "Limits you set",
+      "verdict": "pass"
+    },
+    "es:settings.home.startWithAI": {
+      "text": "Empieza conectando una IA.",
+      "en": "Start by connecting an AI.",
+      "verdict": "pass"
+    },
+    "es:settings.home.startWithAIHelp": {
+      "text": "Tus bots responderán en cuanto conectes una IA. El resto de esta página se irá mostrando a medida que uses Murage.",
+      "en": "Your bots answer as soon as one is connected. Everything else on this page fills in as you use Murage.",
+      "verdict": "pass"
+    },
+    "es:settings.home.rightNow": {
+      "text": "Ahora mismo",
+      "en": "Right now",
+      "verdict": "pass"
+    },
+    "es:settings.home.aiAndCredit": {
+      "text": "IA y crédito",
+      "en": "AI and credit",
+      "verdict": "pass"
+    },
+    "es:settings.home.botsCanUse": {
+      "text": "Lo que pueden usar tus bots",
+      "en": "What your bots can use",
+      "verdict": "pass"
+    },
+    "fr:settings.names.note.overview": {
+      "text": "Ce qui demande ton attention, ce que font tes bots et les réglages les plus modifiés.",
+      "en": "What needs you, what your bots are doing, and the settings people change most.",
+      "verdict": "pass"
+    },
+    "fr:settings.ai.note.usage": {
+      "text": "Tes limites, ce que tu paies et à qui, et une journée type.",
+      "en": "Your limits, what you pay and to whom, and a usual day.",
+      "verdict": "pass"
+    },
+    "fr:settings.frame.updateReady": {
+      "text": "Mise à jour prête",
+      "en": "Update ready",
+      "verdict": "pass"
+    },
+    "fr:settings.frame.forAllBots": {
+      "text": "Pour tous les bots",
+      "en": "For all bots",
+      "verdict": "pass"
+    },
+    "fr:settings.usagePage.whatYouPay": {
+      "text": "Ce que tu paies et à qui",
+      "en": "What you pay, and to whom",
+      "verdict": "pass"
+    },
+    "fr:settings.usagePage.averageDay": {
+      "text": "Une journée moyenne",
+      "en": "An average day",
+      "verdict": "pass"
+    },
+    "fr:settings.usagePage.mostReplies": {
+      "text": "Le plus de réponses ce mois-ci",
+      "en": "Most replies this month",
+      "verdict": "pass"
+    },
+    "fr:settings.usagePage.yourLimits": {
+      "text": "Les limites que tu fixes",
+      "en": "Limits you set",
+      "verdict": "pass"
+    },
+    "fr:settings.home.startWithAI": {
+      "text": "Commence par connecter une IA.",
+      "en": "Start by connecting an AI.",
+      "verdict": "pass"
+    },
+    "fr:settings.home.startWithAIHelp": {
+      "text": "Tes bots répondent dès qu'une IA est connectée. Le reste de la page se remplit à mesure que tu utilises Murage.",
+      "en": "Your bots answer as soon as one is connected. Everything else on this page fills in as you use Murage.",
+      "verdict": "pass"
+    },
+    "fr:settings.home.rightNow": {
+      "text": "En ce moment",
+      "en": "Right now",
+      "verdict": "pass"
+    },
+    "fr:settings.home.aiAndCredit": {
+      "text": "IA et crédit",
+      "en": "AI and credit",
+      "verdict": "pass"
+    },
+    "fr:settings.home.botsCanUse": {
+      "text": "Ce que tes bots peuvent utiliser",
+      "en": "What your bots can use",
+      "verdict": "pass"
+    },
+    "hi:settings.frame.updateReady": {
+      "text": "अपडेट तैयार है",
+      "en": "Update ready",
+      "verdict": "pass"
+    },
+    "hi:settings.frame.forAllBots": {
+      "text": "सभी बॉट के लिए",
+      "en": "For all bots",
+      "verdict": "pass"
+    },
+    "hi:settings.usagePage.averageDay": {
+      "text": "एक औसत दिन",
+      "en": "An average day",
+      "verdict": "pass"
+    },
+    "hi:settings.usagePage.mostReplies": {
+      "text": "इस महीने सबसे ज़्यादा जवाब",
+      "en": "Most replies this month",
+      "verdict": "pass"
+    },
+    "hi:settings.usagePage.yourLimits": {
+      "text": "आपकी तय की हुई सीमाएँ",
+      "en": "Limits you set",
+      "verdict": "pass"
+    },
+    "hi:settings.home.startWithAI": {
+      "text": "पहले एक एआई जोड़ें।",
+      "en": "Start by connecting an AI.",
+      "verdict": "pass"
+    },
+    "hi:settings.home.rightNow": {
+      "text": "अभी",
+      "en": "Right now",
+      "verdict": "pass"
+    },
+    "hi:settings.home.aiAndCredit": {
+      "text": "एआई और क्रेडिट",
+      "en": "AI and credit",
+      "verdict": "pass"
+    },
+    "hi:settings.home.botsCanUse": {
+      "text": "आपके बॉट क्या इस्तेमाल कर सकते हैं",
+      "en": "What your bots can use",
+      "verdict": "pass"
+    },
+    "ja:settings.names.note.overview": {
+      "text": "対応が必要なこと、ボットの動き、よく変更される設定。",
+      "en": "What needs you, what your bots are doing, and the settings people change most.",
+      "verdict": "pass"
+    },
+    "ja:settings.ai.note.usage": {
+      "text": "利用上限、支払う金額と支払先、そして普段の1日の利用状況。",
+      "en": "Your limits, what you pay and to whom, and a usual day.",
+      "verdict": "pass"
+    },
+    "ja:settings.frame.updateReady": {
+      "text": "更新の準備完了",
+      "en": "Update ready",
+      "verdict": "pass"
+    },
+    "ja:settings.frame.forAllBots": {
+      "text": "すべてのボット向け",
+      "en": "For all bots",
+      "verdict": "pass"
+    },
+    "ja:settings.usagePage.whatYouPay": {
+      "text": "支払う金額と支払先",
+      "en": "What you pay, and to whom",
+      "verdict": "pass"
+    },
+    "ja:settings.usagePage.averageDay": {
+      "text": "平均的な1日",
+      "en": "An average day",
+      "verdict": "pass"
+    },
+    "ja:settings.usagePage.yourLimits": {
+      "text": "自分で設定する上限",
+      "en": "Limits you set",
+      "verdict": "pass"
+    },
+    "ja:settings.home.startWithAI": {
+      "text": "まずAIを接続してください。",
+      "en": "Start by connecting an AI.",
+      "verdict": "pass"
+    },
+    "ja:settings.home.rightNow": {
+      "text": "現在",
+      "en": "Right now",
+      "verdict": "pass"
+    },
+    "ja:settings.home.aiAndCredit": {
+      "text": "AIとクレジット",
+      "en": "AI and credit",
+      "verdict": "pass"
+    },
+    "ja:settings.home.botsCanUse": {
+      "text": "ボットが使えるもの",
+      "en": "What your bots can use",
+      "verdict": "pass"
+    },
+    "pt-br:settings.names.note.overview": {
+      "text": "O que precisa da sua atenção, o que seus bots estão fazendo e as configurações mais alteradas.",
+      "en": "What needs you, what your bots are doing, and the settings people change most.",
+      "verdict": "pass"
+    },
+    "pt-br:settings.ai.note.usage": {
+      "text": "Seus limites, o que você paga e para quem, e um dia típico.",
+      "en": "Your limits, what you pay and to whom, and a usual day.",
+      "verdict": "pass"
+    },
+    "pt-br:settings.frame.updateReady": {
+      "text": "Atualização pronta",
+      "en": "Update ready",
+      "verdict": "pass"
+    },
+    "pt-br:settings.frame.forAllBots": {
+      "text": "Para todos os bots",
+      "en": "For all bots",
+      "verdict": "pass"
+    },
+    "pt-br:settings.usagePage.whatYouPay": {
+      "text": "O que você paga e para quem",
+      "en": "What you pay, and to whom",
+      "verdict": "pass"
+    },
+    "pt-br:settings.usagePage.yourLimits": {
+      "text": "Limites que você define",
+      "en": "Limits you set",
+      "verdict": "pass"
+    },
+    "pt-br:settings.home.alreadyPay": {
+      "text": "Já pago pelo ChatGPT ou Claude",
+      "en": "I already pay for ChatGPT or Claude",
+      "verdict": "pass"
+    },
+    "pt-br:settings.home.startWithAI": {
+      "text": "Comece conectando uma IA.",
+      "en": "Start by connecting an AI.",
+      "verdict": "pass"
+    },
+    "pt-br:settings.home.startWithAIHelp": {
+      "text": "Seus bots respondem assim que uma IA for conectada. O resto da página aparece à medida que você usa o Murage.",
+      "en": "Your bots answer as soon as one is connected. Everything else on this page fills in as you use Murage.",
+      "verdict": "pass"
+    },
+    "pt-br:settings.home.rightNow": {
+      "text": "Agora",
+      "en": "Right now",
+      "verdict": "pass"
+    },
+    "pt-br:settings.home.aiAndCredit": {
+      "text": "IA e crédito",
+      "en": "AI and credit",
+      "verdict": "pass"
+    },
+    "pt-br:settings.home.botsCanUse": {
+      "text": "O que seus bots podem usar",
+      "en": "What your bots can use",
+      "verdict": "pass"
+    },
+    "zh:settings.names.note.overview": {
+      "text": "需要你处理的事项、机器人正在做的事，以及最常更改的设置。",
+      "en": "What needs you, what your bots are doing, and the settings people change most.",
+      "verdict": "pass"
+    },
+    "zh:settings.ai.note.usage": {
+      "text": "你的限额、你付多少钱和付给谁，以及平常一天的使用情况。",
+      "en": "Your limits, what you pay and to whom, and a usual day.",
+      "verdict": "pass"
+    },
+    "zh:settings.frame.updateReady": {
+      "text": "更新已就绪",
+      "en": "Update ready",
+      "verdict": "pass"
+    },
+    "zh:settings.frame.forAllBots": {
+      "text": "适用于所有机器人",
+      "en": "For all bots",
+      "verdict": "pass"
+    },
+    "zh:settings.usagePage.whatYouPay": {
+      "text": "你付多少钱，付给谁",
+      "en": "What you pay, and to whom",
+      "verdict": "pass"
+    },
+    "zh:settings.usagePage.mostReplies": {
+      "text": "本月回复最多",
+      "en": "Most replies this month",
+      "verdict": "pass"
+    },
+    "zh:settings.usagePage.yourLimits": {
+      "text": "你设置的限额",
+      "en": "Limits you set",
+      "verdict": "pass"
+    },
+    "zh:settings.home.alreadyPay": {
+      "text": "我已付费使用 ChatGPT 或 Claude",
+      "en": "I already pay for ChatGPT or Claude",
+      "verdict": "pass"
+    },
+    "zh:settings.home.startWithAI": {
+      "text": "请先连接一个 AI。",
+      "en": "Start by connecting an AI.",
+      "verdict": "pass"
+    },
+    "zh:settings.home.rightNow": {
+      "text": "现在",
+      "en": "Right now",
+      "verdict": "pass"
+    },
+    "zh:settings.home.aiAndCredit": {
+      "text": "AI 和余额",
+      "en": "AI and credit",
+      "verdict": "pass"
+    },
+    "zh:settings.home.botsCanUse": {
+      "text": "你的机器人可以使用的功能",
+      "en": "What your bots can use",
+      "verdict": "pass"
+    }
+  },
+  "files": {}
+}

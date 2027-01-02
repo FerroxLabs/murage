@@ -189,6 +189,7 @@ globalThis.fetch = (input, init) => {
         FLUX_API_KEY: "sk-flux-fixture-only" },
       stdio: ["ignore", "pipe", "pipe", "ipc"],
     });
+    child.stdout!.resume(); // unread, a full pipe stops the server on Windows
     child.stderr!.on("data", (c) => (stderr += c));
     const deadline = Date.now() + 60_000;
     for (;;) {

@@ -232,7 +232,7 @@ export function FolderTrustNoteView({ folder, results, error, busy, onForget, on
       )}
       {(folder || conversation) && results?.map(({ subject, status }) => (
         <div key={subject?.id ?? "folder"} className="mt-1" data-folder-trust-member={subject?.id}>
-          {status.destination && <div data-testid="folder-trust-engine">
+          {status.engineGates && status.destination && <div data-testid="folder-trust-engine">
             {subject?.name ? `${subject.name}: ` : ""}{t(`folderTrust.destination.${status.destination}`)}
             {" · "}{t("folderTrust.engineVersion", { generation: status.trustGeneration ?? 2, version: status.observedVersion ?? "unknown" })}
           </div>}

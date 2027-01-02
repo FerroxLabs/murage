@@ -192,9 +192,15 @@ function installation() {
   const dir = mkdtempSync(join(tmpdir(), "murage-inbox-resume-")); dirs.push(dir);
   const path = join(dir, "messages.db");
   const seed = new DatabaseSync(path);
-  initializeMessageTables(seed);
-  bulk(seed, 2_000, 40, 10);
-  seed.close();
+  try {
+    initializeMessageTables(seed);
+    // Fixture setup need not sync each approval row before the crash sweep begins.
+    seed.exec("BEGIN");
+    bulk(seed, 2_000, 40, 10);
+    seed.exec("COMMIT");
+  } finally {
+    seed.close();
+  }
   return path;
 }
 const owed = (db: DatabaseSync) => listInbox(db, { view: "decisions" }, access);

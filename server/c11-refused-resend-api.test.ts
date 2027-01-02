@@ -72,6 +72,12 @@ beforeAll(async () => {
     ...(oldRoot ? { serverRoot: oldRoot } : {}),
     ...(nativeUpgrade ? { env: { NODE_ENV: "test", MURAGE_ENGINE_EXCLUSION_PATH: addon } } : {}),
     instrumentationSource: `
+    // doorrefuse: the one status check with this task id arrives on a path no route has
+    { const { Server } = process.getBuiltinModule('node:http'), emit = Server.prototype.emit;
+      Server.prototype.emit = function (event, req, ...rest) {
+        if (event === 'request' && req.url?.startsWith('/api/internal/delegations/c09-door-no-route')) req.url = '/api/internal/no-such-route';
+        return emit.call(this, event, req, ...rest);
+      }; }
     if (process.cwd() !== ${JSON.stringify(oldRoot ?? null)}) {
     process.env.NODE_ENV='test'; globalThis[Symbol.for('murage.hostPower.testUnwrapped')]=true;
     await import(${JSON.stringify(new URL("./testing/recall-ready-preload.mjs", import.meta.url).href)});
@@ -160,10 +166,12 @@ beforeAll(async () => {
       };
       if(input.environment.FAKE_C11_DUPLICATE){const subscribe=instance.adapter.onEvent.bind(instance.adapter);instance.adapter.onEvent=listener=>subscribe((event,source)=>{listener(event,source);if(event.type==='turn.completed'){listener(event,source);setTimeout(()=>{listener(event,source);fs.writeFileSync(input.environment.FAKE_C11_LOG+'.duplicated','');},50);}});}
       instance.adapter.sendTurn=async turn=>{
-        const value=await send({...turn,...(input.environment.FAKE_C11_UNCONFIRMED?{onEngineWrite:undefined,attemptWritten:undefined}:{})});
         const gate=input.environment.FAKE_C11_HANDBACK;
         // roomnohandback: only the instance's first turn is held at its handback (the refused one); later turns hand back at once
-        if(gate&&!fs.existsSync(gate)&&!(input.environment.FAKE_C11_HANDBACK_ONCE&&fs.existsSync(gate+'.waiting'))){fs.writeFileSync(gate+'.waiting','');await new Promise(resolve=>{const poll=setInterval(()=>{if(fs.existsSync(gate)){clearInterval(poll);resolve();}},5);});}
+        const holding=gate&&!fs.existsSync(gate)&&!(input.environment.FAKE_C11_HANDBACK_ONCE&&fs.existsSync(gate+'.waiting'));
+        // The fake engine accepts the turn now. Only its reply to the server is delayed.
+        const value=await send({...turn,...(holding?{whenAccepted:undefined}:{}),...(input.environment.FAKE_C11_UNCONFIRMED?{onEngineWrite:undefined,attemptWritten:undefined}:{})});
+        if(holding){fs.writeFileSync(gate+'.waiting','');await new Promise(resolve=>{const poll=setInterval(()=>{if(fs.existsSync(gate)){clearInterval(poll);resolve();}},5);});}
         // earlystopnever: the engine's child exits before it hands the turn id back: the close resolves now (no handback, no timer)
         if(gate&&fs.existsSync(gate)&&fs.readFileSync(gate,'utf8')==='close'){turn.admissionNotLaunched?.();throw new Error('engine closed before handback');}
         return value;
@@ -176,7 +184,7 @@ beforeAll(async () => {
     const controls=${JSON.stringify(REQUIRED_CONTROLS.filter(n => n !== "project_propose"))};
     // ENGINES-C11-1018:15: the provider consumes every catalog page before its session can prompt.
     cfg.instances.c11={driver:'c11Fixture',displayName:'C11 fixture',config:{cli:${JSON.stringify(join(dir, "testing/fake-acp-cli.ts"))}},environment:{...(process.platform==='win32'?{PATH:path.dirname(process.execPath)}:{}),FAKE_ACP_MODE:'c11-budget',FAKE_C11_LOG:path.join(data,'c11.jsonl'),FAKE_C11_SPEC:JSON.stringify({native:11,limit:40,awaitCatalogExit:true,recoveryGate:path.join(data,'c11-gate'),catalogs:{agents:[...controls,...Array.from({length:40},(_,i)=>'extra'+i)],'murage-memory':[]}})}};
-    for(const variant of ['early','confirmed','uncertain','correction','unwritten','duplicate','stopped','teardowncard','concurrentA','concurrentB','restart','retained','refuse','roomunwritten','roompinned','roomqueue','roomconfirmed','roomuncertain','roomstop','roomclose','earlystop','earlyclose','earlystopfirst','earlystopnever','earlystopheld','roomnoview','roomclosenever','roomcloseunconfirmed','directclosenever','directcloseunconfirmed','directcloseheld','roomnohandback','roomnohandbackstuck','roomnohandbackrace','roomnohandbackraceok','roomnohandbacklate','roomcleanupfail','directcleanupfail','directcleanupfail-watermark','directnohandbacklate','directnohandbackok','directnohandbacknever','directnohandbackstop','directnohandbacksecond','directnohandbackrestart','plainrestart','plainbacklog','plainclose','plaintext','directnohandbackclose','acpprompt','relaydeny','directnohandbackinside','doordeny']){
+    for(const variant of ['early','confirmed','uncertain','correction','unwritten','duplicate','stopped','teardowncard','concurrentA','concurrentB','restart','retained','refuse','roomunwritten','roompinned','roomqueue','roomconfirmed','roomuncertain','roomstop','roomclose','earlystop','earlyclose','earlystopfirst','earlystopnever','earlystopheld','roomnoview','roomclosenever','roomcloseunconfirmed','directclosenever','directcloseunconfirmed','directcloseheld','roomnohandback','roomnohandbackstuck','roomnohandbackrace','roomnohandbackraceok','roomnohandbacklate','roomcleanupfail','directcleanupfail','directcleanupfail-watermark','directnohandbacklate','directnohandbackok','directnohandbacknever','directnohandbackstop','directnohandbacksecond','directnohandbackrestart','plainrestart','plainbacklog','plainclose','plaintext','directnohandbackclose','acpprompt','relaydeny','directnohandbackinside','doordeny','doorrefuse']){
       const item=structuredClone(cfg.instances.c11);
       item.environment.FAKE_C11_LOG=path.join(data,variant+'.jsonl');
       const spec=JSON.parse(item.environment.FAKE_C11_SPEC);spec.recoveryGate=path.join(data,variant+'-gate');item.environment.FAKE_C11_SPEC=JSON.stringify(spec);
@@ -213,7 +221,7 @@ beforeAll(async () => {
       if(variant==='acpprompt'){spec.limit=500;spec.unprovenArm=path.join(data,variant+'-unproven');item.environment.FAKE_C11_SPEC=JSON.stringify(spec);}
       // C09 row (c1): one relayed tools/call held until the test's go file (spec.relayCall), under the engine limit
       if(variant==='relaydeny'){spec.limit=500;spec.relayCall=path.join(data,variant+'-call');item.environment.FAKE_C11_SPEC=JSON.stringify(spec);}
-      if(variant==='doordeny'){spec.limit=500;spec.relayCall=path.join(data,variant+'-call');spec.relayTarget={server:'agents',tool:'check_delegation',args:{task_id:'c09-door-unknown-task'}};item.environment.FAKE_C11_SPEC=JSON.stringify(spec);}
+      if(variant==='doordeny'||variant==='doorrefuse'){spec.limit=500;spec.relayCall=path.join(data,variant+'-call');spec.relayTarget={server:'agents',tool:'check_delegation',args:{task_id:variant==='doorrefuse'?'c09-door-no-route':'c09-door-unknown-task'}};item.environment.FAKE_C11_SPEC=JSON.stringify(spec);}
       if(variant==='earlystopheld'){item.environment.FAKE_C11_HANDBACK=path.join(data,variant+'-handback');item.environment.FAKE_C11_TEARDOWN=path.join(data,variant+'-teardown');item.environment.FAKE_C11_CLOSE_GATE=path.join(data,variant+'-close');}
       cfg.instances[variant]=item;
     }
@@ -759,7 +767,16 @@ it.each(["directclosenever", "directcloseunconfirmed"])("q1024-steerhang direct 
   const busy = async () => Boolean((await api("GET", "/api/bots?messages=0")).body.bots.find((b: any) => b.id === bot.id)?.busy);
   const cards = (list: any[]) => list.filter(m => m.memoryNote === "resend" || m.tool?.name?.includes("The original message was submitted."));
   // the refused turn is released although its close never confirmed: the bot is free again (before: busy until quit)
-  await expect.poll(busy, { timeout: 30000 }).toBe(false);
+  try { await expect.poll(busy, { timeout: 30000 }).toBe(false); }
+  catch (error) {
+    const trace = join(fixture.info.dataDir, "refused-settle.jsonl");
+    console.error("refused direct turn", {
+      messages: (await messages()).map(m => m.tool?.name ?? m.text),
+      settlement: existsSync(trace) ? readFileSync(trace, "utf8").slice(-2000) : "",
+      events: readFileSync(fixture.info.logPath, "utf8").split("\n").filter(line => line.includes(bot.threadId)).slice(-30),
+    });
+    throw error;
+  }
   // JOINT RULING STOP-VS-REFUSAL: no Stop was confirmed, so the refused turn ends with its refusal row, once
   expect(cards(await messages())).toHaveLength(1);
   // the next message queued behind it is not stranded: it left the queue and its turn ran to a visible outcome after the refusal row
@@ -1011,7 +1028,7 @@ it.each(SH02_ROWS)("C09 direct the owner's next message after a refused turn who
 // owner's next message must be answered. (c) the ACP driver's own mount gate (drivers/acp/core.ts "not listed by the engine ... refusing
 // this turn", then refuseDirect): words nobody proved (no desktop secret: a non-owner audience keeps murage-memory required) while the
 // engine never brings murage-memory up. On this route refuseDirect hands the refusal to the turn's lease (site=lease.ledger), so it never
-// logs site=acp-prompt. The arm is gone before the owner's message. (b) has its own row below (doordeny); (a), the session continuation
+// logs site=acp-prompt. The arm is gone before the owner's message. (b) has its own row below (doorrefuse); (a), the session continuation
 // check, is traced in the lane's SITES.md (ruling (2) last sentence): the first rebuild drops the resumed cursor and its session proof.
 const C09_ENTRY_ROWS: ReadonlyArray<readonly [string, string, string]> = [
   ["acpprompt", "(c) ACP driver mount gate refusal", "Murage's MCP servers not listed by the engine"],
@@ -1082,11 +1099,10 @@ it("C09 entry the owner's next message after the ACP mount relay denied a relaye
   expect((await afterSecond()).some(m => m.role === "bot" && m.provenance === "provider" && m.text === "Fixture complete"), `the engine's answer to the owner's next message; rows ${JSON.stringify(said)}`).toBe(true);
 }, 150000);
 
-// C09 entry (b), the bound consuming-http door (server/index.ts /api/internal/ branch: a bound turn's request on a route the dispatcher has
-// not registered -> responseBinding.onLedgerRefused({checking, not-built}) + denyConsumingHttp). The owner's own turn mounts Murage's agents
-// proxy (a real child, relayed); the engine calls its check_delegation with a task id no delegation has, so the proxy's own credential takes
-// GET /api/internal/delegations/<id> past the ingress to the door, which refuses it. Then the owner's next message must be answered.
-it("C09 entry the owner's next message after the bound consuming-http door refused a proxy request is answered", async () => {
+// Beside C09 entry (b): a status check for a task id this installation has no record of (its receipt is kept for about 48 hours). The owner's own turn
+// mounts Murage's agents proxy (a real child, relayed); the engine calls its check_delegation with such an id. The call gets the status route's
+// own answer, the turn that made it goes on to its reply, and the owner's next message is answered.
+it("C09 entry a status check for a task id with no record answers that call and the owner's turn completes", async () => {
   const variant = "doordeny";
   log = join(fixture.info.dataDir, variant + ".jsonl"); gate = join(fixture.info.dataDir, variant + "-gate");
   const call = join(fixture.info.dataDir, variant + "-call");
@@ -1095,6 +1111,38 @@ it("C09 entry the owner's next message after the bound consuming-http door refus
   expect((await api("PATCH", `/api/bots/${bot.id}`, { computer: "off", browser: false, composio: false })).status).toBe(200);
   await recallReady(bot, bot.threadId);
   const seen = causes().length;
+  writeFileSync(gate, "release"); // the fixture engine holds every start after a first prompt until this file exists
+  writeFileSync(call + ".arm", ""); writeFileSync(call, "go");
+  const messages = async () => (await api("GET", `/api/threads/${bot.threadId}/messages?limit=100`)).body.messages as any[];
+  const busy = async () => Boolean((await api("GET", "/api/bots?messages=0")).body.bots.find((b: any) => b.id === bot.id)?.busy);
+  for (const text of ["Owner request that checks an old task", "Owner message after the task check"]) {
+    expect((await api("POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text })).status).toBe(202);
+    const after = async () => { const all = await messages(), at = all.findIndex(m => m.role === "user" && m.text === text); return at < 0 ? [] : all.slice(at + 1); };
+    await expect.poll(async () => (await after()).some(m => m.role === "bot"), { timeout: 30000 }).toBe(true);
+    await expect.poll(busy, { timeout: 30000 }).toBe(false);
+    console.log(`C09ENTRY ${variant} causes ${JSON.stringify(causes().slice(seen))} engine ${JSON.stringify(rows().filter(r => /relay/.test(r.event)))} rows ${JSON.stringify((await after()).map(m => `${m.role}:${m.kind}:${m.text ?? m.tool?.name ?? ""}`.slice(0, 140)))}`);
+    expect((await after()).filter(m => blockedRow(m) || m.text === LEDGER_REFUSAL_LINE), "a refusal row in the owner's chat").toEqual([]);
+    expect((await after()).some(m => m.role === "bot" && m.provenance === "provider" && m.text === "Fixture complete"), "the engine's answer").toBe(true);
+  }
+  expect(rows().filter(r => r.event === "relaycall").map(r => `${r.server}:${r.tool}`), "setup: the engine called check_delegation once").toEqual(["agents:check_delegation"]);
+  expect(rows().find(r => r.event === "relayanswer")?.answer, "the call's own answer").toContain("unknown task id");
+  expect(causes().slice(seen).filter(line => line.includes("ledger refusal"))).toEqual([]);
+}, 150000);
+
+// C09 entry (b), the bound consuming-http door (server/index.ts /api/internal/ branch: a bound turn's request on a route the dispatcher has
+// not registered -> responseBinding.onLedgerRefused({checking, not-built}) + denyConsumingHttp). The engine calls the relayed agents proxy's
+// check_delegation, and the fixture server's hook (see doorrefuse in beforeAll) moves that one real request, with the proxy's own
+// credential, to a path no route has. Then the owner's next message must be answered.
+it("C09 entry the owner's next message after the bound consuming-http door refused a proxy request is answered", async () => {
+  const variant = "doorrefuse";
+  log = join(fixture.info.dataDir, variant + ".jsonl"); gate = join(fixture.info.dataDir, variant + "-gate");
+  const call = join(fixture.info.dataDir, variant + "-call");
+  const created = await api("POST", "/api/bots", { name: variant, modelSelection: { instanceId: variant, model: "opencode/mock" } });
+  expect(created.status).toBe(201); const bot = created.body.bot;
+  expect((await api("PATCH", `/api/bots/${bot.id}`, { computer: "off", browser: false, composio: false })).status).toBe(200);
+  await recallReady(bot, bot.threadId);
+  const seen = causes().length;
+  writeFileSync(gate, "release");
   writeFileSync(call + ".arm", ""); writeFileSync(call, "go");
   const messages = async () => (await api("GET", `/api/threads/${bot.threadId}/messages?limit=100`)).body.messages as any[];
   const busy = async () => Boolean((await api("GET", "/api/bots?messages=0")).body.bots.find((b: any) => b.id === bot.id)?.busy);
@@ -1103,6 +1151,7 @@ it("C09 entry the owner's next message after the bound consuming-http door refus
   await expect.poll(() => causes().slice(seen).some(line => line.includes("cause=checking:not-built")), { timeout: 30000, message: "setup: the door told the turn's lease (not-built)" }).toBe(true);
   // door-only line: denyConsumingHttp (consuming-turn-response.ts) is its only writer
   await expect.poll(() => causes().slice(seen).some(line => line.includes("cause=consuming-http-denied")), { timeout: 30000, message: "setup: the consuming-http door denied the proxy's request" }).toBe(true);
+  expect(readFileSync(fixture.info.logPath, "utf8"), "the door names its place").toContain("site=http.internal:unregistered");
   await expect.poll(busy, { timeout: 30000 }).toBe(false);
   expect((await messages()).filter(m => m.text === LEDGER_REFUSAL_LINE), "one visible refusal from the consuming HTTP door").toHaveLength(1);
   console.log(`C09ENTRY ${variant} causes ${JSON.stringify(causes().slice(seen))} engine ${JSON.stringify(rows().filter(r => /relay/.test(r.event)))} first ${JSON.stringify((await messages()).map(m => `${m.role}:${m.kind}:${m.text ?? m.tool?.name ?? ""}`.slice(0, 120)))}`);

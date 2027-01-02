@@ -402,7 +402,7 @@ describe("when an engine keeps its files busy", () => {
       expect(report.failed).toContain(fx.homes[0]!.home);
       await delay(600);
     } finally { Object.assign(mutOps, real); }
-    const sentence = "Codex was using its history. A folder in use is cleared at the next start, or press Try again now once it is closed.";
+    const sentence = "Codex is using its history. Press Finish now when it stops using the history, or Murage will try again at the next start.";
     expect(deletions.notices().map((item) => item.text)).toEqual([sentence]);
     expect(owed.filter((texts) => texts.length)).toEqual([[sentence]]); // broadcast once, when it appeared
     expect(deletions.pending()[0]!.owed?.items.map((item) => [item.engine, item.code, item.named])).toEqual([["codex", "using", true]]);
@@ -426,7 +426,7 @@ describe("when an engine keeps its files busy", () => {
         expect(text).toContain(label);
       }
     }
-    expect(ownerNoticeText("Claude Code", "using")).toBe("Claude Code was using its history. A folder in use is cleared at the next start, or press Try again now once it is closed.");
+    expect(ownerNoticeText("Claude Code", "using")).toBe("Claude Code is using its history. Press Finish now when it stops using the history, or Murage will try again at the next start.");
     expect(owedCodeOf("busy")).toBe("using");
     expect(owedCodeOf("changed")).toBe("using");
     expect(owedCodeOf("engine-running")).toBe("using");
@@ -439,7 +439,7 @@ describe("when an engine keeps its files busy", () => {
     // the line for an engine that has its files open: exact words, with the engine named, same rules as the others
     for (const label of [...new Set(Object.values(ENGINE_LABEL))]) {
       const line = ownerNoticeText(label, "engine-open");
-      expect(line).toBe(`${label} is open, so Murage could not finish removing this conversation yet. A folder in use is cleared at the next start, or press Try again now once it is closed.`);
+      expect(line).toBe(`${label} is still open. Close it and press Finish now, or Murage will try again at the next start.`);
       expect(line).not.toMatch(/—|–|[\\/]|\bsafe(ly|ty)?\b|\bunsafe\b|\bEIO\b|\bEACCES\b|\berror\b|engine-open/i);
     }
     expect(owedCodeOf("something else: /home/someone/.codex/x")).toBe("other");

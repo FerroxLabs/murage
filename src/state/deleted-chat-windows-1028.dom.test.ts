@@ -128,3 +128,16 @@ it("what was typed for it goes, what was typed for the chat that stays does not"
   await flush(1_000);
   expect([kept(), page.text()]).toEqual([["stays"], "for the chat that stays"]);
 });
+
+it("Stop retracts just the temporary notice in an open room", async () => {
+  const page = await device.open(A), threadId = "room-main";
+  const group = { id: "green", name: "Green", threadId, memberIds: ["blue"], tasks: [task(threadId, 100)], messages: [said], hasMore: false };
+  await page.frame({ kind: "group", group });
+  const notice = { id: "temporary", parentId: said.id, kind: "activity", role: "bot", at: 3, tool: { name: "error: out of space", ok: false } };
+  await page.frame({ kind: "message", threadId, message: notice });
+  await page.frame({ kind: "message", threadId, message: { ...said, at: 4, id: "later", parentId: notice.id } });
+  const rows = () => page.held().state.groups.find(g => g.id === group.id)?.messages.map(m => [m.id, m.parentId]);
+  expect(rows()).toEqual([[said.id, null], [notice.id, said.id], ["later", notice.id]]);
+  await page.frame({ kind: "message.retracted", threadId, messageId: notice.id });
+  expect(rows()).toEqual([[said.id, null], ["later", said.id]]);
+});

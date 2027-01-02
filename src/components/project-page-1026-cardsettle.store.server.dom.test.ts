@@ -115,7 +115,7 @@ posixOnly("q1026-p01bgate W16: a settled card frees the Projects page by itself 
       cfg.instances.verification.environment={...(cfg.instances.verification.environment??{}),FAKE_CLAUDE_SCRIPT:${JSON.stringify(JSON.stringify(script))},FAKE_CLAUDE_SCRIPT_STATE:path.join(process.env.MURAGE_DATA_DIR,'script-turn')};
       fs.writeFileSync(file,JSON.stringify(cfg));
       const {Store}=await import(${JSON.stringify(pathToFileURL(join(process.cwd(), "server/store.ts")).href)});
-      const store=new Store(()=>({instanceId:'verification',model:'sonnet'}));
+      const store=new Store(()=>({instanceId:'verification',model:'claude-sonnet-5'}));
       const {database}=await import(${JSON.stringify(pathToFileURL(join(process.cwd(), "server/database.ts")).href)});
       const {createProjectRows}=await import(${JSON.stringify(pathToFileURL(join(process.cwd(), "server/project-new.ts")).href)});
       const {materializeProjectCreation}=await import(${JSON.stringify(pathToFileURL(join(process.cwd(), "server/project-migration.ts")).href)});

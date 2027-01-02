@@ -73,7 +73,7 @@ async function routineTurn(asker: { id: string }, tag: string) {
   expect(created.status, JSON.stringify(created.body)).toBe(201);
   expect((await post(`/api/routines/${created.body.routine.id}/run`, {})).status).toBe(201);
   const turn = await turnFor(tag);
-  return { turn, token: tokenOf(turn), threadId: threadOf(turn) };
+  return { turn, token: tokenOf(turn), threadId: threadOf(turn), routineId: created.body.routine.id };
 }
 /** An ordinary owner conversation's held turn on the asker (the control). */
 async function ownerTurn(asker: { id: string }, tag: string) {
@@ -153,3 +153,12 @@ describe.skipIf(process.platform === "win32")("a live routine run hands work to 
     finish(drained);
   }, 150000);
 });
+
+it("a mid-run raise keeps peer contact at the admitted Ask level", async () => {
+  const { peer, third } = await trio("review");
+  const { turn, threadId, routineId } = await routineTurn(peer, "REVIEW_HANDOFF");
+  try {
+    expect((await post("/api/routines/" + routineId, { permissionMode: "full" }, desktop, "PATCH")).status).toBe(200);
+    expect(await secondHop(turn, { id: peer.id, threadId }, third)).toMatch(ASKED);
+  } finally { finish(turn); }
+}, 60_000);

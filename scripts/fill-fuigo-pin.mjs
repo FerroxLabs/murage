@@ -117,18 +117,21 @@ export async function fillFuigoPin(args, {
   const current = JSON.parse(readFileSync(join(root, RECEIPT), "utf8"));
   assert.equal(current.version, FUIGO_VERSION);
   const packages = [], inputs = [];
-  let source;
+  let source, pinnedWrapper;
   for (const target of ["wrapper", ...Object.keys(FUIGO_ASSETS)]) {
     const name = target === "wrapper" ? "fuigo" : `@fuigo/${target}`;
     const meta = JSON.parse((await get(`${FUIGO_REGISTRY}/${name.replace("/", "%2f")}/${FUIGO_VERSION}`)).toString());
+    const previous = current.packages.find(row => row.target === target);
     if (target === "wrapper") {
-      assert.match(meta.gitHead, /^[a-f0-9]{40}$/, "wrapper source commit required");
-      source = meta.gitHead;
-    }
+      // npm can omit gitHead for a published tarball. Require its reviewed release pin and every platform's commit.
+      pinnedWrapper = meta.gitHead === undefined;
+      source = pinnedWrapper ? current.source : meta.gitHead;
+      assert.match(source, /^[a-f0-9]{40}$/, "wrapper source commit required");
+      if (pinnedWrapper) assert.match(previous?.tarballSha256, /^[a-f0-9]{64}$/, "reviewed wrapper archive required");
+    } else if (pinnedWrapper) assert.equal(meta.gitHead, source, `${target} source commit required`);
     // Use our exact URL, never a URL supplied by unverified metadata.
     const url = `${FUIGO_REGISTRY}/${name}/-/${name.split("/").at(-1)}-${FUIGO_VERSION}.tgz`;
     const archive = await get(url);
-    const previous = current.packages.find(row => row.target === target);
     const row = verifyPackage(meta, archive, target, reviewed[target], source);
     for (const key of ["tarballSha256", "binarySha256", "integrity", "shasum"]) {
       if (previous?.[key] !== undefined && previous[key] !== PENDING) assert.equal(row[key], previous[key], `${target} ${key} changed`);

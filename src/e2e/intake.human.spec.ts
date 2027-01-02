@@ -179,7 +179,7 @@ const ask = async (page: Page, answer: string) => {
 };
 
 /** THE C2 ASSERTION, in the only place it can honestly be made. */
-const fitsTheViewport = async (page: Page, surface: "desktop" | "remote" = "desktop") => {
+const fitsTheViewport = async (page: Page) => {
   await card(page).scrollIntoViewIfNeeded();
   const viewport = page.viewportSize()!;
   const box = await card(page).boundingBox();
@@ -190,10 +190,9 @@ const fitsTheViewport = async (page: Page, surface: "desktop" | "remote" = "desk
   // The question and the way out are both still reachable, whatever came back.
   await expect(card(page).getByText(QUESTION)).toBeVisible();
   await expect(page.getByRole("button", { name: "Hide this question" })).toBeVisible();
-  // The desktop frame returns to chat even at phone width. A remote phone still closes a window.
   const name = FIXTURES.blank.name;
-  const settings = page.getByRole("dialog", { name: surface === "remote" ? `Bot settings: ${name}` : `${name}'s settings`, exact: true });
-  const exit = settings.getByRole("button", { name: surface === "remote" ? "Close bot settings" : `Back to New task, chat with ${name}`, exact: true });
+  const settings = page.getByRole("region", { name: `${name}'s settings`, exact: true });
+  const exit = settings.getByRole("button", { name: "Back to chat", exact: true });
   await expect(exit).toBeInViewport();
   // The footer can clip the card even when it fits inside the screen.
   const view = await settings.locator("[data-settings-scroll]").boundingBox();
@@ -461,7 +460,7 @@ test.describe("the phone", () => {
 
     await openSetup(app, FIXTURES.blank.name);
     await ask(app, "help me build a pitch deck");
-    await fitsTheViewport(app, "remote");
+    await fitsTheViewport(app);
     await expect(card(app).getByText("Add this on your desktop")).toBeVisible();
     await expect(card(app).getByRole("button", { name: /^Set up .* as / })).toHaveCount(0);
     expect(deniedWrites).toEqual([]);

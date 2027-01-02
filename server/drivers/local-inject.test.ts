@@ -1,3 +1,4 @@
+import { parse as parseYaml } from "yaml";
 import { useOutsideStoreFixture } from "../testing/outside-store-fixture.ts";
 import { fixtureBotFolder } from "../testing/bot-folder-fixture.ts";
 import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
@@ -407,7 +408,26 @@ describe("ensureKimiInjectAlias", () => {
     expect(text).toContain(`max_context_size = 262144`);
   });
 
-  it("amends an existing alias with protocol and context size and leaves user keys", () => {
+  // An existing table with no matching write must stay byte-for-byte intact.
+  function pickAlongside(home: string) {
+    const read = () => readFileSync(join(home, ".kimi-code/config.toml"), "utf8");
+    const before = read();
+    const pick = () => ensureKimiInjectAlias("omlx::GLM-5.2-fp8", { HOME: home });
+    expect(pick()).toBe("omlx-2/GLM-5.2-fp8");
+    const after = read();
+    expect(pick()).toBe("omlx-2/GLM-5.2-fp8");
+    expect(read()).toBe(after);
+    const text = after.slice(0, before.length), added = after.slice(before.length);
+    expect(text).toBe(before);
+    expect(added.match(/^\[models\..+\]$/gm)).toEqual(['[models."omlx-2/GLM-5.2-fp8"]']);
+    expect(added).toContain('provider = "omlx-2"');
+    expect(added).toContain('model = "GLM-5.2-fp8"');
+    expect(added.match(/^protocol = .+$/gm)).toEqual(['protocol = "openai"']);
+    expect(added.match(/^max_context_size = .+$/gm)).toEqual(["max_context_size = 262144"]);
+    return { text, added };
+  }
+
+  it("adds protocol and context size beside the existing alias and leaves user keys", () => {
     const home = mkdtempSync(join(tmpdir(), "murage-kimi-patch-"));
     scratchDirs.push(home);
     const root = join(home, ".kimi-code");
@@ -430,15 +450,13 @@ describe("ensureKimiInjectAlias", () => {
         "",
       ].join("\n"),
     );
-    expect(ensureKimiInjectAlias("omlx::GLM-5.2-fp8", { HOME: home })).toBe("omlx/GLM-5.2-fp8");
-    expect(ensureKimiInjectAlias("omlx::GLM-5.2-fp8", { HOME: home })).toBe("omlx/GLM-5.2-fp8");
-    const text = readFileSync(join(root, "config.toml"), "utf8");
+    const { text, added } = pickAlongside(home);
     expect(text).toContain("[[hooks]]");
     expect(text).toContain('display_name = "keep me"');
     expect(text).toContain('provider = "omlx"');
     expect(text).toContain('model = "GLM-5.2-fp8"');
-    expect(text.match(/protocol = "openai"/g)?.length).toBe(1);
-    expect(text.match(/max_context_size = 262144/g)?.length).toBe(1);
+    expect(added.match(/protocol = "openai"/g)?.length).toBe(1);
+    expect(added.match(/max_context_size = 262144/g)?.length).toBe(1);
   });
 
   it("does not overwrite a user's protocol or context size", () => {
@@ -457,8 +475,7 @@ describe("ensureKimiInjectAlias", () => {
         "",
       ].join("\n"),
     );
-    ensureKimiInjectAlias("omlx::GLM-5.2-fp8", { HOME: home });
-    const text = readFileSync(join(root, "config.toml"), "utf8");
+    const { text } = pickAlongside(home);
     expect(text).toContain('protocol = "openai_responses"');
     expect(text).toContain("max_context_size = 8192");
     expect(text).not.toContain('protocol = "openai"');
@@ -480,13 +497,12 @@ describe("ensureKimiInjectAlias", () => {
         "",
       ].join("\n"),
     );
-    ensureKimiInjectAlias("omlx::GLM-5.2-fp8", { HOME: home });
-    const text = readFileSync(join(root, "config.toml"), "utf8");
+    const { text, added } = pickAlongside(home);
     expect(text.match(/protocol/g)?.length).toBe(1);
-    expect(text).toContain("max_context_size = 262144");
+    expect(added).toContain("max_context_size = 262144");
   });
 
-  it("finds a heading with a trailing comment and does not append a second table", () => {
+  it("finds a heading with a trailing comment and does not duplicate its id", () => {
     const home = mkdtempSync(join(tmpdir(), "murage-kimi-heading-"));
     scratchDirs.push(home);
     const root = join(home, ".kimi-code");
@@ -495,11 +511,10 @@ describe("ensureKimiInjectAlias", () => {
       join(root, "config.toml"),
       ['[models."omlx/GLM-5.2-fp8"] # keep', 'provider = "omlx"', 'model = "GLM-5.2-fp8"', ""].join("\n"),
     );
-    ensureKimiInjectAlias("omlx::GLM-5.2-fp8", { HOME: home });
-    const text = readFileSync(join(root, "config.toml"), "utf8");
+    const { text, added } = pickAlongside(home);
     expect(text.match(/\[models\./g)?.length).toBe(1);
     expect(text).toContain("# keep");
-    expect(text).toContain('protocol = "openai"');
+    expect(added).toContain('protocol = "openai"');
   });
 
   it("does not hide a model table behind an apostrophe in a preceding comment", () => {
@@ -517,12 +532,11 @@ describe("ensureKimiInjectAlias", () => {
         "",
       ].join("\n"),
     );
-    ensureKimiInjectAlias("omlx::GLM-5.2-fp8", { HOME: home });
-    const text = readFileSync(join(root, "config.toml"), "utf8");
+    const { text, added } = pickAlongside(home);
     expect(text.match(/\[models\./g)?.length).toBe(1);
     expect(text).toContain("# user's setting");
-    expect(text).toContain('protocol = "openai"');
-    expect(text).toContain("max_context_size = 262144");
+    expect(added).toContain('protocol = "openai"');
+    expect(added).toContain("max_context_size = 262144");
   });
 
   it("stops a model table before a following array-of-tables heading", () => {
@@ -542,10 +556,11 @@ describe("ensureKimiInjectAlias", () => {
         "",
       ].join("\n"),
     );
-    ensureKimiInjectAlias("omlx::GLM-5.2-fp8", { HOME: home });
-    const text = readFileSync(join(root, "config.toml"), "utf8");
-    expect(text.indexOf('protocol = "openai"')).toBeLessThan(text.indexOf("[[hooks]]"));
-    expect(text.indexOf("max_context_size = 262144")).toBeLessThan(text.indexOf("[[hooks]]"));
+    const { text, added } = pickAlongside(home);
+    expect(text).not.toContain('protocol = "openai"');
+    expect(text).not.toContain("max_context_size = 262144");
+    expect(added).toContain('protocol = "openai"');
+    expect(added).toContain("max_context_size = 262144");
     expect(text).toMatch(/\[\[hooks\]\]\s*event = "Stop"/);
   });
 
@@ -558,12 +573,11 @@ describe("ensureKimiInjectAlias", () => {
       join(root, "config.toml"),
       ['[models."omlx/GLM-\\u0035.2-fp8"]', 'provider = "omlx"', 'model = "GLM-5.2-fp8"', ""].join("\n"),
     );
-    ensureKimiInjectAlias("omlx::GLM-5.2-fp8", { HOME: home });
-    const text = readFileSync(join(root, "config.toml"), "utf8");
+    const { text, added } = pickAlongside(home);
     expect(text.match(/\[models\./g)?.length).toBe(1);
     expect(text).toContain("GLM-\\u0035.2-fp8");
-    expect(text).toContain('protocol = "openai"');
-    expect(text).toContain("max_context_size = 262144");
+    expect(added).toContain('protocol = "openai"');
+    expect(added).toContain("max_context_size = 262144");
   });
 
   it("does not treat a malformed escape as a canonical alias", () => {
@@ -593,11 +607,10 @@ describe("ensureKimiInjectAlias", () => {
       join(root, "config.toml"),
       ['[models . "omlx/GLM-5.2-fp8"]', 'provider = "omlx"', 'model = "GLM-5.2-fp8"', ""].join("\n"),
     );
-    ensureKimiInjectAlias("omlx::GLM-5.2-fp8", { HOME: home });
-    const text = readFileSync(join(root, "config.toml"), "utf8");
+    const { text, added } = pickAlongside(home);
     expect(text.match(/\[models/g)?.length).toBe(1);
-    expect(text).toContain('protocol = "openai"');
-    expect(text).toContain("max_context_size = 262144");
+    expect(added).toContain('protocol = "openai"');
+    expect(added).toContain("max_context_size = 262144");
   });
 
   it("does not treat a triple-quote inside a single-line string as multiline", () => {
@@ -616,10 +629,9 @@ describe("ensureKimiInjectAlias", () => {
         "",
       ].join("\n"),
     );
-    ensureKimiInjectAlias("omlx::GLM-5.2-fp8", { HOME: home });
-    const text = readFileSync(join(root, "config.toml"), "utf8");
+    const { text, added } = pickAlongside(home);
     expect(text.match(/protocol = "openai"/g)?.length).toBe(1);
-    expect(text).toContain("max_context_size = 262144");
+    expect(added).toContain("max_context_size = 262144");
   });
 
   it("does not treat a triple-quote inside a comment as multiline", () => {
@@ -638,10 +650,9 @@ describe("ensureKimiInjectAlias", () => {
         "",
       ].join("\n"),
     );
-    ensureKimiInjectAlias("omlx::GLM-5.2-fp8", { HOME: home });
-    const text = readFileSync(join(root, "config.toml"), "utf8");
+    const { text, added } = pickAlongside(home);
     expect(text.match(/protocol = "openai"/g)?.length).toBe(1);
-    expect(text).toContain("max_context_size = 262144");
+    expect(added).toContain("max_context_size = 262144");
   });
 
   it("does not treat a bracket line inside a multiline string as a table", () => {
@@ -662,15 +673,14 @@ describe("ensureKimiInjectAlias", () => {
         "",
       ].join("\n"),
     );
-    ensureKimiInjectAlias("omlx::GLM-5.2-fp8", { HOME: home });
-    const text = readFileSync(join(root, "config.toml"), "utf8");
+    const { text, added } = pickAlongside(home);
     expect(text).toContain('protocol = "skip"');
-    expect(text).toContain('protocol = "openai"');
+    expect(added).toContain('protocol = "openai"');
     const notesOpen = text.indexOf('"""', text.indexOf("notes"));
     const notesClose = text.indexOf('"""', notesOpen + 3);
-    const protocolAt = text.indexOf('protocol = "openai"');
+    const protocolAt = (text + added).indexOf('protocol = "openai"');
     expect(protocolAt).toBeGreaterThan(notesClose);
-    expect(text).toContain("[providers.omlx]");
+    expect(added).toContain("[providers.omlx-2]");
     expect(text).toContain("[providers.evil]");
   });
 
@@ -793,7 +803,7 @@ describe("ensureDroidInjectModel", () => {
     });
   });
 
-  it("persists a generated id onto a matching customModels row that has none", () => {
+  it("persists a generated id beside a matching customModels row that has none", () => {
     const home = mkdtempSync(join(tmpdir(), "murage-droid-inject-noid-"));
     scratchDirs.push(home);
     mkdirSync(join(home, ".factory"), { recursive: true });
@@ -808,8 +818,9 @@ describe("ensureDroidInjectModel", () => {
       customModels: Array<{ id?: string; model: string }>;
     };
     expect(id).toBe("custom:murage-omlx-MiniMax-M3-4bit");
-    expect(settings.customModels).toHaveLength(1);
-    expect(settings.customModels[0]?.id).toBe(id);
+    expect(settings.customModels).toHaveLength(2);
+    expect(settings.customModels[0]).toStrictEqual({ model: "MiniMax-M3-4bit", baseUrl: "http://127.0.0.1:8080/v1", displayName: "local" });
+    expect(settings.customModels[1]?.id).toBe(id);
   });
 });
 
@@ -880,7 +891,7 @@ describe("applyDroidLocalAuthEnv", () => {
 });
 
 describe("ensureOpenCodeInjectModel", () => {
-  it("merges a host provider into opencode.json without dropping existing models", () => {
+  it("selects a host provider without changing existing models in opencode.json", () => {
     const home = mkdtempSync(join(tmpdir(), "murage-opencode-inject-"));
     scratchDirs.push(home);
     const dir = join(home, ".config", "opencode");
@@ -898,13 +909,18 @@ describe("ensureOpenCodeInjectModel", () => {
         },
       }),
     );
-    const native = ensureOpenCodeInjectModel("omlx::GLM-5.2-fp8", { HOME: home });
-    expect(native).toBe("omlx/GLM-5.2-fp8");
+    const before = readFileSync(join(dir, "opencode.json"), "utf8");
+    const turn = { HOME: home, OPENCODE_CONFIG_CONTENT: "{}" };
+    const native = ensureOpenCodeInjectModel("omlx::GLM-5.2-fp8", turn);
+    expect(native).toBe("omlx-2/GLM-5.2-fp8");
+    expect(readFileSync(join(dir, "opencode.json"), "utf8")).toBe(before);
     const config = JSON.parse(readFileSync(join(dir, "opencode.json"), "utf8")) as {
       provider: { omlx: { models: Record<string, { name: string }>; options: { baseURL: string } } };
     };
     expect(config.provider.omlx.models["already-there"]).toEqual({ name: "Keep me" });
-    expect(config.provider.omlx.models["GLM-5.2-fp8"]).toBeTruthy();
+    const selected = JSON.parse(turn.OPENCODE_CONFIG_CONTENT).provider["omlx-2"];
+    expect(selected.models["GLM-5.2-fp8"]).toStrictEqual({ name: "GLM-5.2-fp8 (oMLX)" });
+    expect(selected.options.baseURL).toBe("http://127.0.0.1:8080/v1");
     expect(config.provider.omlx.options.baseURL).toBe("http://127.0.0.1:8080/v1");
   });
 
@@ -991,7 +1007,42 @@ describe("ensureHermesInjectProvider", () => {
     expect(text).toContain("api_key: omlx");
   });
 
-  it("replaces a nested provider block without leaving orphan YAML lines", () => {
+  it("keeps the existing provider at its original level", () => {
+    const home = mkdtempSync(join(tmpdir(), "murage-hermes-level-"));
+    scratchDirs.push(home);
+    mkdirSync(join(home, ".hermes"));
+    const path = join(home, ".hermes", "config.yaml");
+    const original = "providers:\n    omlx:\n        base_url: http://old\n        api_key: personal\n";
+    writeFileSync(path, original);
+    const selected = ensureHermesInjectProvider("omlx::mock", { HOME: home });
+    const parsed = parseYaml(readFileSync(path, "utf8"));
+    expect(parsed.providers.omlx).toStrictEqual({ base_url: "http://old", api_key: "personal" });
+    expect(selected).toBe("custom:omlx-2:mock");
+    expect(parsed.providers["omlx-2"].base_url).toBe("http://127.0.0.1:8080/v1");
+    expect(removeHermesLocalHost({ id: "omlx" } as Parameters<typeof removeHermesLocalHost>[0], { HOME: home })).toBe("removed");
+    expect(readFileSync(path, "utf8")).toBe(original);
+  });
+
+  it.each([
+    ["an entry of the owner's", "model:\r\n  provider: auto\r\nproviders:\r\n  other:\r\n    base_url: http://other\r\n", ""],
+    ["an empty section", "providers:\r\nmodel:\r\n  provider: auto\r\n", ""],
+    ["no section", "model:\r\n  provider: auto\r\n", "providers:\r\n"],
+  ])("takes its key back out of a file with CRLF line ends and %s", (_name, original, left) => {
+    const home = mkdtempSync(join(tmpdir(), "murage-hermes-crlf-"));
+    scratchDirs.push(home);
+    mkdirSync(join(home, ".hermes"));
+    const path = join(home, ".hermes", "config.yaml");
+    writeFileSync(path, original);
+    expect(ensureHermesInjectProvider("omlx::mock", { HOME: home })).toBe("custom:omlx:mock");
+    const written = readFileSync(path, "utf8");
+    expect(parseYaml(written).providers.omlx).toStrictEqual({ base_url: "http://127.0.0.1:8080/v1", api_key: "omlx" });
+    expect(ensureHermesInjectProvider("omlx::mock", { HOME: home })).toBe("custom:omlx:mock");
+    expect(removeHermesLocalHost({ id: "omlx" } as Parameters<typeof removeHermesLocalHost>[0], { HOME: home })).toBe("removed");
+    expect(readFileSync(path, "utf8")).toBe(original + left);
+    expect(written.replaceAll("\r\n", "")).not.toMatch(/[\r\n]/);
+  });
+
+  it("preserves the nested provider block without leaving orphan YAML lines", () => {
     const home = mkdtempSync(join(tmpdir(), "murage-hermes-nested-"));
     scratchDirs.push(home);
     mkdirSync(join(home, ".hermes"), { recursive: true });
@@ -1009,12 +1060,14 @@ describe("ensureHermesInjectProvider", () => {
         "",
       ].join("\n"),
     );
-    ensureHermesInjectProvider("omlx::gemma-4-31b-it-bf16", { HOME: home });
+    const original = readFileSync(join(home, ".hermes", "config.yaml"), "utf8");
+    expect(ensureHermesInjectProvider("omlx::gemma-4-31b-it-bf16", { HOME: home })).toBe("custom:omlx-2:gemma-4-31b-it-bf16");
     const text = readFileSync(join(home, ".hermes", "config.yaml"), "utf8");
+    expect(text.endsWith(original.slice("providers:\n".length))).toBe(true);
     expect(text).toContain("  other:\n    base_url: http://other");
     expect(text).toContain("base_url: http://127.0.0.1:8080/v1");
-    expect(text).not.toContain("nested: keep-sibling-not-this");
-    expect(text).not.toContain("http://old");
+    expect(text).toContain("nested: keep-sibling-not-this");
+    expect(text).toContain("http://old");
     expect(text.match(/^  omlx:$/gm)?.length).toBe(1);
   });
 });

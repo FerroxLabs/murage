@@ -16,6 +16,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 
 import {
   applyManagedBrokerMessage,
+  authorizeService,
   BROKER_UNAVAILABLE,
   connectedServices,
   connectedServicesSettled,
@@ -170,6 +171,21 @@ describe("which broker a data call uses", () => {
     // An install that never registered with the Worker at all.
     await readyFlux({ legacy: false });
     expect(connectionBroker(cfg())).toBe("flux");
+  });
+
+  it("first calendar authorization cannot switch to the legacy broker", async () => {
+    await readyFlux({ claim: { state: "pending" } });
+    await authorizeService(cfg(), "googlecalendar", "personal", { fluxOnly: () => true }).catch(() => undefined);
+    expect(requests.filter(row => row.path.endsWith("/authorize")).map(row => row.path)).toEqual([]);
+  });
+
+  it("a calendar is never authorized under another Flux account than the one asked for", async () => {
+    await readyFlux({ claim: { state: "claimed" } });
+    const asked = () => requests.filter(row => row.path.endsWith("/authorize")).length;
+    await expect(authorizeService(cfg(), "googlecalendar", "personal", { fluxOnly: () => false })).rejects.toThrow(BROKER_UNAVAILABLE);
+    expect(asked()).toBe(0);
+    await authorizeService(cfg(), "googlecalendar", "personal", { fluxOnly: () => true }).catch(() => undefined);
+    expect(asked()).toBe(1);
   });
 
   it("keeps the Worker while it is still the identity holding the connections", async () => {

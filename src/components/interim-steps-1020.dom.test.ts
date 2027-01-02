@@ -4,8 +4,8 @@
 // (Fuigo via Flux Auto, owner chat, No limits) is item.completed assistant_text 4-0 -> item.started tool web_search 4-1
 // -> item.completed tool 4-1 ok -> item.completed assistant_text 4-2 -> turn.completed. With the step out of sight
 // (Tool calls off, the default) the two texts rendered back to back as two separate answers. The step must stay named
-// between them, for every engine, in a direct chat and a room. Since 1.0.28 (spec/STEPS.md) the step is named by the turn's one
-// steps line above the answer, and a one-line note the bot wrote on the way stands inside that line, one press away.
+// between them, for every engine, in a direct chat and a room. The opening text stays a bubble, followed by the steps line
+// and the answer. A short note between two steps stands inside that line, one press away.
 import { act, createElement as h } from 'react';
 import { afterAll, afterEach, beforeAll, expect, it, vi } from 'vitest';
 import { cleanup, installDOMHarness, mount, settle } from '../testing/dom-harness';
@@ -63,10 +63,14 @@ afterEach(async () => { cleanup(); await settle(); document.body.replaceChildren
 
 async function render(messages: Message[], { room = false, show = false } = {}) {
   fixture.state.showToolCalls = show; fixture.state.config = { features: { showToolCalls: show } };
-  const common: any = { messages, transcript: messages, onReply: vi.fn(), scrollRef: { current: null }, followRef: { current: false }, follow: false };
-  const app = mount(room ? h(Transcript, { ...common, group: { id: 'room', threadId: 'thread' }, members: [bot] }) : h(MessagesList, { ...common, bot, editingId: null, editDrafts: {}, canRetryLast: false }));
+  const view = (rows: Message[], busy = false) => {
+    const common: any = { messages: rows, transcript: rows, onReply: vi.fn(), scrollRef: { current: null }, followRef: { current: false }, follow: false };
+    return room ? h(Transcript, { ...common, group: { id: 'room', threadId: 'thread', busyBotId: busy ? bot.id : undefined }, members: [bot] })
+      : h(MessagesList, { ...common, bot: { ...bot, busy }, editingId: null, editDrafts: {}, canRetryLast: false });
+  };
+  const app = mount(view(messages));
   await settle();
-  return app;
+  return { ...app, update: (rows: Message[], busy = false) => app.rerender(view(rows, busy)) };
 }
 
 const lines = () => [...document.querySelectorAll<HTMLElement>('[data-testid="steps"]')];
@@ -74,23 +78,37 @@ const drawn = async (count: number) => { await expect.poll(async () => { await s
 const body = () => document.body.textContent ?? '';
 const press = async () => { act(() => lines()[0]!.querySelector<HTMLElement>('[data-run-toggle]')!.click()); await settle(); };
 
+it('keeps the same keyed opening bubble when the first step arrives', async () => {
+  const opening = project(RECORDED.slice(0, 1), { settled: false });
+  const app = await render(opening);
+  const row = () => app.container.querySelector(`[data-vkey="${opening[0]!.id}"] [data-testid="msg-bubble"]`);
+  const bubble = row();
+  expect(bubble?.textContent).toContain(INTERIM);
+
+  app.update(project(RECORDED.slice(0, 2), { settled: false }), true);
+  await drawn(1);
+  expect(row()).toBe(bubble);
+  expect(lines()[0]!.dataset.state).toBe('live');
+  expect(lines()[0]!.textContent).not.toContain(INTERIM);
+});
+
 // Fuigo/ACP and Codex call it web_search; Claude's CLI calls it WebSearch; an MCP mount prefixes it.
 it.each([
   ['Fuigo/ACP', 'web_search'],
   ['Codex', 'web_search'],
   ['Claude', 'WebSearch'],
   ['MCP mount', 'mcp__murage__web_search'],
-])('W1 %s: interim text, a web search and the answer read as ONE reply: one line that names the step, then the answer', async (_engine, tool) => {
+])('W1 %s: the opening bubble, the web search and the answer stay in order', async (_engine, tool) => {
   for (const room of [false, true]) {
     const app = await render(project(RECORDED, { tool }), { room });
     await drawn(1);
     expect(lines()[0]!.textContent).toContain('Searched the web');
+    const opening = app.container.querySelector('[data-mid="row-4-0"] [data-testid="msg-bubble"]');
+    expect(opening?.textContent).toContain(INTERIM);
+    expect(body().indexOf(INTERIM)).toBeLessThan(body().indexOf('Searched the web'));
     expect(body().indexOf('Searched the web')).toBeLessThan(body().indexOf(ANSWER));
     expect(body()).not.toContain(tool);
-    // the note the bot wrote on the way is not lost: it stands before the step it announced
-    expect(body()).not.toContain(INTERIM);
-    await press();
-    expect([...document.querySelectorAll('[data-testid="step-note"], [data-testid="step-row"]')].map(row => row.textContent)).toEqual([INTERIM, 'Searched the web']);
+    expect(lines()[0]!.textContent).not.toContain(INTERIM);
     app.unmount();
   }
 });
@@ -105,11 +123,24 @@ it('W2 live turn (not settled yet): the step is named as soon as the answer text
   }
 });
 
-it('W3 Tool calls on: the same one line, open from the start, so the note and the step are in view', async () => {
-  const app = await render(project(RECORDED), { show: true });
+it('W3 Tool calls on: the steps start open with the note between them', async () => {
+  const rows = project(RECORDED);
+  const closing = rows.pop()!;
+  rows.push(
+    { ...closing, id: 'note', at: closing.at - 2, turnTerminal: false, text: 'Checking a second source.' },
+    { ...rows[1]!, id: 'second-step', at: closing.at - 1, tool: { name: 'WebFetch', ok: true } },
+    closing,
+  );
+  const app = await render(rows, { show: true });
   await drawn(1);
   expect(body()).toContain(INTERIM);
-  expect(document.querySelectorAll('[data-testid="step-row"]')).toHaveLength(1);
+  const details = () => [...lines()[0]!.querySelectorAll('[data-testid="step-note"], [data-testid="step-row"]')].map(row => row.getAttribute('data-mid'));
+  expect(details()).toEqual(['row-4-1', 'note', 'second-step']);
+  await press();
+  expect(body()).toContain(INTERIM);
+  expect(details()).toEqual([]);
+  await press();
+  expect(details()).toEqual(['row-4-1', 'note', 'second-step']);
   app.unmount();
 });
 

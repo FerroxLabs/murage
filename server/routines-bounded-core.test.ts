@@ -28,7 +28,7 @@ describe("A1 fixed-depth history indexes", () => {
   });
 });
 
-import { appendFileSync, mkdtempSync, readFileSync } from "node:fs";
+import { appendFileSync, fsyncSync, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, vi } from "vitest";
@@ -36,6 +36,11 @@ import { RoutineManager, routineWorkCounters, ScopeEscape, type RoutineRun, type
 import { plainCopy } from "./tracked-state.ts";
 import { readRoutinesWithRuns } from "./routine-runs-journal.ts";
 import { removeTempDirSync } from "./testing/cleanup.ts";
+
+vi.mock("node:fs", async original => {
+  const fs = await original<typeof import("node:fs")>();
+  return { ...fs, fsyncSync: vi.fn(fs.fsyncSync) };
+});
 
 const roots: string[] = [], instances: RoutineManager[] = [];
 const measurements: Array<{ test?: string; work: typeof routineWorkCounters; history: Record<string, number> }> = [];
@@ -139,7 +144,11 @@ async function manual(f: ReturnType<typeof fixture>, id?: string) {
 
 describe("A2/A3/A4 bounded manager", () => {
   for (const count of [100, 2000]) it(`P1/P2/P3/P8/P9/P15/P17/P19/P26/P27: ${count} real dispatches`, async () => {
-    const f = await productionHistory(count), i = inside(f.m);
+    // Fixture population exercises the real dispatches and journal writes without timing each disk flush.
+    const sync = vi.mocked(fsyncSync);
+    if (count === 2000) sync.mockImplementation(() => {});
+    const f = await productionHistory(count).finally(() => sync.mockReset()), i = inside(f.m);
+    expect(readRoutinesWithRuns(join(f.root, "routines.json")).runs).toHaveLength(count);
     expect(f.m.verifyIndexes(true)).toEqual([]);
     f.m.listRuns(); // A prewarmed owner cache is not an internal save dependency.
     const sample = i.indexes.runsById.values().next().value!;

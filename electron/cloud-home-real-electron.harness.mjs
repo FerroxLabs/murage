@@ -7,7 +7,7 @@
 // will-download to the handlers open() really installed. Nothing here calls a handler. Prints one line: RESULT <json>.
 // Run under a D-Bus session bus (dbus-run-session) with libnotify loadable: the harness puts a desktop notification server
 // (org.freedesktop.Notifications) on that bus, so a page notification Electron really displays arrives there.
-import { app, BrowserWindow, net, protocol, session } from "electron";
+import { app, BrowserWindow, net, Notification, protocol, session } from "electron";
 import { execFile } from "node:child_process";
 import { createServer } from "node:http";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -115,7 +115,8 @@ vt = VT(cb, None, None)
 conn = g.g_bus_get_sync(2, None, None)
 if not conn: print("NOBUS", flush=True); sys.exit(2)
 iface = g.g_dbus_node_info_lookup_interface(g.g_dbus_node_info_new_for_xml(XML, None), b"org.freedesktop.Notifications")
-g.g_dbus_connection_register_object(conn, b"/org/freedesktop/Notifications", iface, ctypes.byref(vt), None, None, None)
+if not g.g_dbus_connection_register_object(conn, b"/org/freedesktop/Notifications", iface, ctypes.byref(vt), None, None, None):
+    sys.exit("Could not register the desktop notification interface")
 r = g.g_dbus_connection_call_sync(conn, b"org.freedesktop.DBus", b"/org/freedesktop/DBus", b"org.freedesktop.DBus", b"RequestName",
   g.g_variant_parse(None, b"('org.freedesktop.Notifications', uint32 4)", None, None, None), None, 0, -1, None, None)
 print("READY " + (g.g_variant_print(r, 0).decode() if r else "none"), flush=True)
@@ -241,6 +242,7 @@ const WORKER_NOTIFICATION = `new Promise((resolve) => { const w = new Worker(URL
   w.onmessage = (e) => resolve(e.data); w.onerror = (e) => resolve("error:" + e.message); })`;
 result.workerNotification = await run(win, WORKER_NOTIFICATION);
 result.notifyServer = notifyServer;
+result.notifySupported = Notification.isSupported();
 result.showNotification = await run(win, SHOW_NOTIFICATION("fixture-owned"));
 result.desktopOwned = await desktopGot("fixture-owned");
 result.homeFile = await download(ses, win, "/api/files/att-1/download");

@@ -97,6 +97,16 @@ describe("Grok Build without MCP-ready notifications", () => {
     expect(first.done.toolsUnavailable).toBeUndefined();
   }, 60_000);
 
+  it("a held readiness gate also holds readiness from the MCP list", async () => {
+    vi.stubEnv("MURAGE_MCP_RECONNECT_WAIT_MS", "0");
+    const gate = join(dir, "ready");
+    await create({ FAKE_ACP_MCP_READY: "1", FAKE_ACP_MCP_READY_METHOD: "_x.ai/mcp_initialized", FAKE_ACP_MCP_READY_GATE_FILE: gate });
+    const result = await turn("g-gated");
+    expect(existsSync(gate + ".waiting")).toBe(true);
+    expect(existsSync(join(dir, "prompt.json")), "the prompt stays behind the readiness gate").toBe(false);
+    expect(result.done).toMatchObject({ ok: false, toolsUnavailable: expect.arrayContaining(["messaging other bots"]) });
+  }, 60_000);
+
   it("a build that does notify keeps the full wait for a server that is still connecting", async () => {
     await create({ FAKE_ACP_MCP_READY: "1", FAKE_ACP_MCP_READY_METHOD: "_x.ai/mcp_initialized" });
     const first = await turn("g-notify");
@@ -184,8 +194,9 @@ describe("a cold turn starts on MCP readiness, of every kind", () => {
   };
 
   it("an engine that announces readiness", async () => {
+    // The fake's default MCP list can prove readiness before the notification.
     const { done, sent, prompt, moments } = await run("k-announce",
-      { FAKE_ACP_MCP_READY: "1", FAKE_ACP_MCP_READY_METHOD: "_x.ai/mcp_initialized", FAKE_ACP_MCP_READY_DELAY_MS: String(SETTLE_MS) }, mounts);
+      { FAKE_ACP_MCP_READY: "1", FAKE_ACP_MCP_READY_METHOD: "_x.ai/mcp_initialized", FAKE_ACP_MCP_READY_DELAY_MS: String(SETTLE_MS), FAKE_ACP_MCP_LIST: "" }, mounts);
     startsOnReadiness(moments.find((moment) => moment.event === "ready")!.at, prompt, sent);
     expect(done).toMatchObject({ ok: true });
     expect(done.mcpReadiness).toBeUndefined();

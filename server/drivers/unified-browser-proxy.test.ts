@@ -5,8 +5,7 @@
 // could carry text from a page.
 import { LEDGER_REFUSAL_LINE } from "../ledger-refusal.ts";
 import { spawnBoundProxy, boundProxyState, boundTerminalReason } from "../testing/bound-proxy-fixture.ts";
-import { execFileSync } from "node:child_process";
-import { closeSync, constants, existsSync, mkdtempSync, openSync, rmSync, writeFileSync, writeSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer, type Server } from "node:http";
@@ -171,18 +170,16 @@ it.each([
       role: "browser", path: fileURLToPath(PANEL_PROXY),
       env: { ...env, MURAGE_BROWSER_URL: base, MURAGE_BROWSER_TOKEN: "fixture-token" }, sequential: true,
     });
-    // SR23: the panel used to be compared with the never-spawned headless proxy; it is held to the same outcome directly,
-    // and to the unified proxy's whole reply wherever both must agree (the refusal row included).
-    if (noLimits) expect(panelReply.result).toEqual(clicked);
-    else expect(panelReply.result.content[0].text).toMatch(/^YOUR TURN:/);
-    if (lift === noLimits) expect(panelReply.result).toEqual(unifiedReply.result);
+    // The panel has no live lift callback. No limits alone never authorizes payment.
+    expect(panelReply.result.content[0].text).toMatch(/^YOUR TURN:.*final pay button/);
+    if (!lift) expect(panelReply.result).toEqual(unifiedReply.result);
   }
   if (lift) {
     expect(unifiedReply.result).toEqual(clicked);
   } else {
     expect(unifiedReply.result.content[0].text).toMatch(/^YOUR TURN:/);
   }
-  expect(forwarded).toEqual({ panel: Number(PANEL && noLimits), unified: Number(lift) });
+  expect(forwarded).toEqual({ panel: 0, unified: Number(lift) });
   expect(liftQueries).toBe(Number(noLimits));
 });
 
@@ -361,28 +358,30 @@ it("P4 F32 climb: the next turn on the same proxy process gets the built-in floo
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-// ASTRA 1b476cac7e High: the turn can rotate in the middle of a call. The credential file here is a FIFO, so the test answers each read the
-// proxy makes: turn 1 throughout turn 1, then on the click call the first read sees turn 1 and every later read turn 2 (the driver rotating).
+// Rotate the file after the first real read for the click, before a second read could observe a different turn.
 it("P5 F32 climb: a turn rotating mid-call never pairs the old turn's climb with the new turn's authority", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "ladder-fifo-")); const cred = join(dir, "cred.fifo"); execFileSync("mkfifo", [cred]);
-  let rotating = false; let clickReads = 0; let stop = false;
-  const writer = (async () => {
-    while (!stop) {
-      let fd: number;
-      try { fd = openSync(cred, constants.O_WRONLY | constants.O_NONBLOCK); } catch { await new Promise(resolve => setTimeout(resolve, 1)); continue; }
-      const token = rotating && clickReads++ > 0 ? "fixture-turn-2" : "fixture-turn-1";
-      try { writeSync(fd, JSON.stringify({ unifiedBrowser: { MURAGE_CONTROL_TOKEN: token } })); } finally { closeSync(fd); }
-      // Let that read reach EOF and close before the next open is answered.
-      await new Promise(resolve => setTimeout(resolve, 50));
-    }
-  })();
+  const dir = mkdtempSync(join(tmpdir(), "ladder-cred-")), cred = join(dir, "cred.json"), rotate = join(dir, "rotate.cjs");
+  const turn = (token: string) => JSON.stringify({ unifiedBrowser: { MURAGE_CONTROL_TOKEN: token } });
+  writeFileSync(cred, turn("fixture-turn-1"));
+  writeFileSync(rotate, `
+    const fs = require("node:fs"), read = fs.readFileSync, file = process.env.MURAGE_CRED_FILE;
+    fs.readFileSync = (path, ...args) => {
+      const result = read(path, ...args);
+      if (path === file && fs.existsSync(file + ".next")) fs.renameSync(file + ".next", file);
+      return result;
+    };
+    require("node:module").syncBuiltinESMExports();
+  `);
   try {
     const { base, bearers } = await ladderRoute({ url: "https://ladder-check.test/cdn-cgi/challenge-platform/h/b/orchestrate", title: "Just a moment..." }, true);
     const [opened] = await exchange(base, [ladderCall(1, "agent_browser_open", { url: "https://ladder-check.test/" }), ladderCall(2, "agent_browser_click", { selector: "@e9" })], false, [],
-      { role: "unifiedBrowser", path: PROXY, sequential: true, env: { MURAGE_CRED_FILE: cred, MURAGE_CRED_SERVER: "unifiedBrowser" }, beforeSend: () => { rotating = true; } });
+      { role: "unifiedBrowser", path: PROXY, sequential: true, env: { MURAGE_CRED_FILE: cred, MURAGE_CRED_SERVER: "unifiedBrowser", NODE_OPTIONS: `--require="${rotate.replaceAll("\\", "/")}"` },
+        beforeSend: () => writeFileSync(cred + ".next", turn("fixture-turn-2")) });
+    expect(readFileSync(cred, "utf8")).toBe(turn("fixture-turn-2"));
     expect(opened.result.content[0].text, "turn 1 did not climb").toMatch(/^MOVING TO THE OWNER'S BROWSER: ladder-check\.test /);
     expect(bearers.filter(line => line.startsWith("agent_browser_click ")), "a click skipped the built-in floor under the next turn's authority").not.toContain("agent_browser_click Bearer fixture-turn-2");
-  } finally { stop = true; await writer; rmSync(dir, { recursive: true, force: true }); }
+    expect(bearers.filter(line => line.startsWith("agent_browser_click "))).toEqual(["agent_browser_click Bearer fixture-turn-1"]);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
 // OPUS :12428 M1: the floor-read waits on the climb's bind in the owner's browser, which may wait on the owner. On the rung-1 deadline (60 s,

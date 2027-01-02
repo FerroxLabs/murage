@@ -332,6 +332,7 @@ export const KNOWN_FRAME_KINDS = [
   "speech.invalidate",
   "message",
   "message.patch",
+  "message.retracted",
   "sends",
   "thread",
   "runtime",
@@ -391,6 +392,7 @@ export function frameSubject(payload: Record<string, unknown>): FrameSubject {
     }
     case "message":
     case "message.patch":
+    case "message.retracted":
     // A thread's open cards became exact (the upgrade prepared it): ids only, the client asks again.
     case "open-cards.ready":
     case "thread": {
@@ -610,7 +612,9 @@ export function scopedConfig<T extends { profile?: unknown; vps?: unknown }>(con
   // Named, not subtracted: a field added to either object later stays home
   // until someone decides a phone should see it (Kimi round 3, L3).
   const out: Record<string, unknown> = { ...config };
+  if (out.restoreMessages) out.restoreMessages = null; // restoration details stay on the desktop
   delete out.noLimitsTerms; // the desktop's to read, and its alone to accept
+  delete out.newBotModel; // The payer default belongs to the owner’s desktop.
   delete out.spend; // the monthly limit and the Flux key fingerprint (UX-L2C): the desktop's alone
   // whose account a connection is, never what the owner called it
   if (Array.isArray(out.modelConnections)) out.modelConnections = out.modelConnections.map(({ id, preset, alias }: KnownConnection) => ({ id, preset, label: presetInfo(preset).label, ...(alias === true ? { alias } : {}) }));

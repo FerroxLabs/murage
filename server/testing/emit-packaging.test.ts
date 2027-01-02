@@ -16,6 +16,8 @@ const testOnlyRoots = [
   "server/cloud-home/engine-launch-fixture.js",
   "server/drivers/acp/grok-win-rollback-1025.on-1025.js",
   "server/drivers/acp/stop-fence-harness.js",
+  "server/email/restore-data-ops-j4c-child.js",
+  "server/engine-structure-check.js",
 ];
 
 test("L8 the compiled server carries no file from any testing directory", () => {

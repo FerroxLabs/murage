@@ -5,21 +5,27 @@
 import { useEffect, useMemo, useState } from "react";
 import { api, useStore, type Bot, type InstanceInfo, type ModelSelection } from "@/state/store";
 import type { PublicProviderConnection } from "../../shared/provider-connections";
+import { localPickerModel } from "../../shared/local-models";
+import { resolveModelLabel } from "../../shared/model-label";
 import { FLUX_ACCOUNT, THROUGH_ACCOUNT, accountOf, isPlainChatGpt, nameConnections, payerOf, selectionInUse, pickerKey, pickerModels, pickerTriggerTitle, unavailableSelectionLabel } from "@/lib/provider-model-picker";
 import { connectionMark, InstanceProviderMark, PresetProviderMark, ProviderMark } from "./ProviderIcons";
 import { t } from "@/lib/i18n";
 /** The model in use and who pays, as the chip and the phone header's pill say them. The payer is what the server knows; what it does
  *  not know (a connection that has not been read yet) is left out, never guessed. */
-export function modelChip(chosen:ModelSelection,instances:readonly InstanceInfo[],connections:readonly PublicProviderConnection[],named?:string){
+export function modelChip(chosen:ModelSelection,instances:readonly InstanceInfo[],connections:readonly PublicProviderConnection[],named?:string,hidePayer=false){
   const selection=selectionInUse(chosen,connections);
   const active=instances.find(i=>i.instanceId===selection.instanceId),connection=connections.find(c=>c.id===selection.connectionId);
   const flux=accountOf(selection,active,connections)===FLUX_ACCOUNT,payer=payerOf(selection,instances,connections);
   const row=active&&pickerModels(active,connections).find(candidate=>candidate.key===pickerKey(selection));
-  const full=named??row?.label??active?.models.options.find(o=>o.id===selection.model)?.label??unavailableSelectionLabel(selection.model);
+  const option=active?.models.options.find(o=>o.id===selection.model);
+  const missingLocal=!selection.connectionId&&!option?localPickerModel(selection.model):null;
+  const nativeClaude=!selection.connectionId&&selection.model.startsWith("claude@");
+  const full=named??row?.label??option?.label??missingLocal?.model
+    ??(nativeClaude?resolveModelLabel(selection.model.slice("claude@".length)):unavailableSelectionLabel(selection.model));
   const name=connection?.label??(payer==="through"?accountOf(selection,active,connections).slice(THROUGH_ACCOUNT.length):isPlainChatGpt(active,payer)?"ChatGPT":active?.displayName)??"";
-  const known=Boolean(selection.model)&&(payer!=="through"||Boolean(name))&&(!selection.connectionId||flux||Boolean(connection))&&Boolean(active||flux||payer==="flux");
+  const known=Boolean(selection.model)&&(payer!=="through"||Boolean(name))&&(!selection.connectionId||flux||Boolean(connection))&&Boolean(active||flux||payer==="flux"||payer==="cloud");
   const label=flux?full.replace(/^Flux (?=\S)/,""):!connection&&active?.driverKind==="claudeAgent"?full.replace(/^Claude (?=\S)/,""):full;
-  const pays=!known?"":payer==="flux"?"Flux":payer==="unknown"?name:t(`modelPicker.chip.${payer}`,{name});
+  const pays=!known||((hidePayer||missingLocal)&&payer!=="cloud")?"":payer==="flux"?"Flux":payer==="unknown"?name:t(`modelPicker.chip.${payer}`,{name});
   const mark=connectionMark(connection?.preset);
   return{active,full,label,pays,title:pickerTriggerTitle(active?.displayName,full,[connection?.label,pays!==connection?.label&&pays].filter(Boolean).join(" · ")||undefined),
     mark:(size:number)=>flux?<ProviderMark driverKind="fuigoAgent" size={size}/>:mark?<PresetProviderMark preset={mark} size={size}/>:active?<InstanceProviderMark instance={active} size={size}/>:null};
@@ -66,9 +72,9 @@ export function useChatInstances(instances: InstanceInfo[], threadId: string, fo
 
 /** The second line of the phone header's pill: mark, model and payer. `named` is the header's own name for the model, which never
  *  shows an id that is not on the app's list (H109). */
-export function ModelChipLine({bot,named,instances}:{bot:Bot;named?:string;instances?:InstanceInfo[]}){
+export function ModelChipLine({bot,named,instances,hidePayer}:{bot:Bot;named?:string;instances?:InstanceInfo[];hidePayer?:boolean}){
   const{state}=useStore();
   const[connections]=usePickerConnections(bot.modelSelection.connectionId);
-  const chip=modelChip(bot.modelSelection,instances??state.instances,connections,named);
+  const chip=modelChip(bot.modelSelection,instances??state.instances,connections,named,hidePayer);
   return <span data-chip-line className="flex min-w-0 items-center gap-1.5 [&>svg]:shrink-0 text-[12.5px] font-normal leading-4 text-ink-secondary">{chip.mark(13)}<span className="relative truncate"><span className="sr-only">{t("modelPicker.pill.uses")} </span>{[chip.label,chip.pays].filter(Boolean).join(" · ")}<span className="sr-only">. {t("modelPicker.pill.change")}</span></span></span>;
 }

@@ -240,7 +240,7 @@ describe("the owner hears 'is open' only when an engine or its lock was seen", (
     expect(executed).toBe(true);
     expect(deletions.pending()[0]!.owed?.items.map((item) => [item.engine, item.code])).toEqual([["claude", "engine-unchecked"]]);
     const said = deletions.notices().map((item) => item.text).join(" ");
-    expect(said).toContain("Murage could not check whether Claude Code is open. A folder in use is cleared at the next start, or press Try again now once it is closed.");
+    expect(said).toContain("Murage could not check whether Claude Code is open. Press Finish now to check again, or Murage will try at the next start.");
     expect(said).not.toMatch(/^Claude Code is open\./);
     deletions.dispose();
   });

@@ -81,7 +81,7 @@ const dataDir = fs.realpathSync(process.env.MURAGE_DATA_DIR);
 
 // --- computer: a host CUA descriptor pointing at the blocking fake driver ---
 // (macOS's legacy descriptor, or Linux's supervised one; see the helper)
-${fakeHostDescriptorSource({ driverSource: fakeHostSource, driverEnv: {
+${fakeHostDescriptorSource({ driverSource: fakeHostSource, previousWindows: true, driverEnv: {
   FIXTURE_HOST_SECRET: "'synthetic-host-only'",
   FIXTURE_HOLD_GATE: "path.join(dataDir, 'hold-gate')",
 } })}
@@ -192,6 +192,8 @@ ClaudeDriver.create = async function (input) {
 };
 fs.writeFileSync(file, JSON.stringify(cfg));
 process.env.FAKE_CLAUDE_DUMP_EACH_TURN = '1';
+// The tests drive these mounts through the real browser and computer endpoints.
+process.env.FAKE_CLAUDE_MCP_CATALOG_ONLY = '1';
 process.env.MURAGE_ENGINE_STUCK_MS = '12000'; // the app's own floor (direct-late-close.ts), so A4c-2 meets the stuck timer
 `;
 

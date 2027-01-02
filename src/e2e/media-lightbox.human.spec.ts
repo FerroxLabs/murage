@@ -341,7 +341,7 @@ for (const skin of ["light", "dark"]) for (const [width, height] of [[390, 844],
   });
 }
 
-test("reduced motion removes the dialog animation and the thumbnail zoom", async ({ page }) => {
+test("the lightbox stays still and reduced motion removes the thumbnail zoom", async ({ page }) => {
   await page.emulateMedia({ reducedMotion: "reduce" });
   await open(page);
   const thumb = page.getByRole("button", { name: "Preview attached image portrait-1.png" });
@@ -357,7 +357,9 @@ test("reduced motion removes the dialog animation and the thumbnail zoom", async
   const panel = lightbox(page).locator(":scope > div");
   expect(await panel.evaluate((node) => getComputedStyle(node).animationName)).toBe("none");
   await page.emulateMedia({ reducedMotion: "no-preference" });
-  expect(await panel.evaluate((node) => getComputedStyle(node).animationName)).not.toBe("none");
+  expect(await panel.evaluate((node) => getComputedStyle(node).animationName)).toBe("none");
+  await expect.poll(() => thumb.locator("img").evaluate((img) => parseFloat(getComputedStyle(img).transitionDuration)))
+    .toBeGreaterThan(0.00001);
 });
 
 test("a remote image waits for a click and a local path is never requested", async ({ page }) => {

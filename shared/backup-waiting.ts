@@ -10,7 +10,7 @@
  * one forgotten card stop every backup with nothing saying why (0.1.60 Linux
  * re-test 2, D6). These are the words that say why, the same on the Backups
  * page, in the Inbox and in the notification. */
-export interface BackupWaitingBot { botId: string; name: string; threadId: string; messageId?: string }
+export interface BackupWaitingBot { botId: string; name: string; threadId: string; messageId?: string; /** The waiting run's start: what "End that run" names. */ turnStartedAt?: number }
 export interface BackupWaiting { since: number; bots: BackupWaitingBot[] }
 export type BackupWaitingOccasion = "daily" | "manual" | "skipped";
 
@@ -42,8 +42,8 @@ export function backupWaitingBots(value: unknown): BackupWaitingBot[] {
   for (const entry of value.slice(0, 20)) {
     if (!entry || typeof entry !== "object") continue;
     const v = entry as Record<string, unknown>;
-    const botId = text(v.botId, 200), name = text(v.name, 120), threadId = text(v.threadId, 200), messageId = text(v.messageId, 200);
-    if (botId && name && threadId) bots.push({ botId, name, threadId, ...(messageId ? { messageId } : {}) });
+    const botId = text(v.botId, 200), name = text(v.name, 120), threadId = text(v.threadId, 200), messageId = text(v.messageId, 200), turnStartedAt = Number.isSafeInteger(v.turnStartedAt) ? v.turnStartedAt as number : null;
+    if (botId && name && threadId) bots.push({ botId, name, threadId, ...(messageId ? { messageId } : {}), ...(turnStartedAt !== null ? { turnStartedAt } : {}) });
   }
   return bots;
 }

@@ -10,7 +10,7 @@
 //          judged: a paused holder is a real timeout (W-BOUND checks that one is counted and logged).
 // W-BOUND: a holder that stays gives the timeout as before, counted and logged, and the main thread is back within 5 ms.
 import { Worker } from "node:worker_threads";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { checkpointLedger } from "./admission-shared.ts";
 import { IoBudget } from "./io-budget.ts";
 
@@ -64,6 +64,21 @@ it("W-SHORT the main thread meets the checkpointer's short section: the lock is 
     expect(judged, "the worker held the lock for a short section in most rounds").toBeGreaterThanOrEqual(ROUNDS / 2);
     expect({ missed, refusedRounds: refused }, `of ${judged} short sections met by the main thread, none is an AdmissionLockTimeout`).toEqual({ missed: 0, refusedRounds: 0 });
   } finally { await t.stop(); }
+});
+
+it("takes the released lock when the main thread resumes at its deadline", () => {
+  const budget = new IoBudget({ read: () => ({ at: Date.now(), cpuMicros: 0, fsWriteBlocks: 0, meterBytes: 0 }) as never });
+  const holder = checkpointLedger(budget.checkpointAdmissionBuffer(), 7);
+  holder.lock();
+  const clock = vi.spyOn(performance, "now").mockReturnValueOnce(0).mockImplementationOnce(() => {
+    holder.unlock();
+    return 1;
+  });
+  const before = budget.admissionHealth().lockTimeouts;
+  try {
+    budget.admissionIdle();
+    expect(budget.admissionHealth().lockTimeouts - before).toBe(0);
+  } finally { clock.mockRestore(); holder.unlock(); }
 });
 
 it("W-BOUND a holder that stays still gives the timeout, counted and logged, and the main thread does not wait for it", { timeout: 60_000 }, async () => {

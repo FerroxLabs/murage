@@ -26,6 +26,11 @@ if (isMainThread) registerHooks({ load(url, context, next) {
         fs.writeFileSync(evidence, JSON.stringify(Object.fromEntries(entries)), {mode:0o600});
         const remove = () => { try { fs.unlinkSync(evidence); } catch {} };
         void relay.stopped.then(remove, remove);
+      } else if (process.env.FIXTURE_MOUNTS_DIR) {
+        const fs = await import('node:fs'), evidence = process.env.FIXTURE_MOUNTS_DIR + '/' + relay.socketPath.split(/[\\\\/]/).at(-1) + '.fixture-mounts.json';
+        fs.writeFileSync(evidence, JSON.stringify(Object.fromEntries(entries)), {mode:0o600});
+        const remove = () => { try { fs.unlinkSync(evidence); } catch {} };
+        void relay.stopped.then(remove, remove);
       }
   `) };
 } });

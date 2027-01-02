@@ -6,6 +6,8 @@ import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { launchVerificationServer, type VerificationServer } from "../scripts/control-murage.ts";
+import { waitForExit } from "./testing/cleanup.ts";
+import { fixtureFileReceipt } from "./testing/fixture-file-receipt.ts";
 import { openSse } from "./testing/sse.ts";
 
 const FAKE_ACP=join(dirname(fileURLToPath(import.meta.url)),"testing","fake-acp-cli.ts");
@@ -27,6 +29,7 @@ beforeAll(async()=>{
     const fs=await import('node:fs');const path=await import('node:path');
     const file=path.join(process.env.MURAGE_DATA_DIR,'config.json');const cfg=JSON.parse(fs.readFileSync(file,'utf8'));
     cfg.instances.second={...cfg.instances.verification,displayName:'Second isolated account',environment:{FAKE_CLAUDE_DUMP:path.join(process.env.MURAGE_DATA_DIR,'second-dump.json')}};
+    cfg.instances.cold={...cfg.instances.verification,environment:{FAKE_CLAUDE_MODE:'slow',FAKE_CLAUDE_START_DELAY_MS:'15000',FAKE_CLAUDE_STARTING_LOG:path.join(process.env.MURAGE_DATA_DIR,'cold-starting.log')}};
     cfg.instances.hang={...cfg.instances.verification,displayName:'Holding fixture account',environment:{...(cfg.instances.verification.environment??{}),FAKE_CLAUDE_MODE:'hang'}};
     const acp=(name)=>path.join(process.env.MURAGE_DATA_DIR,'close-confirmed-'+name);
     const {installCliStopGate}=await import(${JSON.stringify(new URL("./testing/cli-stop-gate.ts",import.meta.url).href)});
@@ -95,8 +98,10 @@ it("keeps simultaneous approval requests on their owning thread and provider",as
     for(const threadId of threads){
       expect((await api("PATCH",`/api/bots/${bot.id}/tasks/${threadId}`,{autoApprove:false,fullAccess:false})).status).toBe(200);
       expect((await api("POST",`/api/bots/${bot.id}/messages`,{threadId,text:`__fixture_permission_tool__ approval-${threadId===bot.first?"first":"second"}`})).status).toBe(202);
+      // each engine has its own start; the first request stays open while the second one arrives
+      await expect.poll(async()=>Boolean(await pending(threadId)),{timeout:5000}).toBe(true);
     }
-    await expect.poll(async()=>Boolean(await pending(bot.first))&&Boolean(await pending(bot.second)),{timeout:5000}).toBe(true);
+    expect([Boolean(await pending(bot.first)),Boolean(await pending(bot.second))]).toEqual([true,true]);
     expect(dump().pid).not.toBe(dump(true).pid);
     expect(JSON.stringify(dump().prompt)).toContain("approval-first");
     expect(JSON.stringify(dump(true).prompt)).toContain("approval-second");
@@ -254,6 +259,97 @@ it("starts the owner's own message at once while webhook runs fill the install-w
     for(const id of hooks)await api("DELETE",`/api/webhooks/${id}`);
   }
 },180000);
+it.each(["calendar", "chat", "room"])("one private Stop outcome for the %s", async target => {
+  const bot = await create();
+  const text = "__fixture_hold_authority__ garden-instructions-" + target;
+  let path = `/api/bots/${bot.id}/interrupt`, body: { threadId?: string } = { threadId: bot.first };
+  if (target === "calendar") {
+    const { runId } = await routineOn(bot.id, "Garden details", text);
+    path = `/api/routine-runs/${runId}/cancel`;
+    body = {};
+  } else if (target === "room") {
+    const { group } = (await api("POST", "/api/groups", { name: "Garden details", memberIds: [bot.id],
+      setup: { bulletin: "", defaultResponder: { kind: "member", botId: bot.id } } })).body;
+    path = `/api/groups/${group.id}/interrupt`;
+    body = { threadId: group.threadId };
+    expect((await api("POST", `/api/groups/${group.id}/messages`, { ...body, text })).status).toBe(202);
+  } else await hold(bot.id, bot.first, text);
+  await expect.poll(() => dumped("garden-instructions-" + target), { timeout: 10000 }).toBe(true);
+  const log = () => readFileSync(fixture.info.logPath, "utf8");
+  const from = log().length;
+  expect((await api("POST", path, body)).status).toBe(200);
+  const lines = () => log().slice(from).split("\n").filter(line => line.includes("[stop]"));
+  await expect.poll(lines).toHaveLength(1);
+  expect(lines()[0]).toContain("result=ok");
+  expect(lines()[0]).not.toMatch(/garden/i);
+}, 30000);
+
+it("Stop All cancels a waiting chat with its stop line before the folder opens", async () => {
+  const bot = await create(), cwd = join(fixture.info.dataDir, "shared-garden");
+  mkdirSync(cwd);
+  for (const id of [bot.first, bot.second]) expect((await api("PATCH", `/api/bots/${bot.id}/tasks/${id}`, { cwd })).status).toBe(200);
+  await hold(bot.id, bot.first, "working on the garden");
+  const text = "waiting for the garden";
+  expect((await api("POST", `/api/bots/${bot.id}/messages`, { threadId: bot.second, text })).status).toBe(202);
+  await expect.poll(async () => (await taskState(bot.id, bot.second)).waitingFor?.resource).toBe("working-folder");
+  expect((await api("POST", `/api/bots/${bot.id}/interrupt`, { all: true })).status).toBe(200);
+  await expect.poll(async () => (await taskState(bot.id, bot.second)).busy).toBe(false);
+  expect((await messages(bot.second)).filter(row => row.tool?.name === "Stopped by you")).toHaveLength(1);
+  expect(dumped(text)).toBe(false);
+}, 30000);
+
+it("Stop All cancels a routine waiting for a thread slot", async () => {
+  const bot = await create();
+  const third = (await api("POST", `/api/bots/${bot.id}/tasks`, { title: "Third slot" })).body.task;
+  for (const id of [bot.first, bot.second, third.threadId]) await hold(bot.id, id, "working-" + id, id === bot.second);
+  const text = "routine waiting for the garden";
+  const { task, runId } = await routineOn(bot.id, "Garden routine", text);
+  await expect.poll(async () => (await task())?.waitingFor?.resource, { timeout: 10000 }).toBe("thread-slot");
+  expect((await api("POST", `/api/bots/${bot.id}/interrupt`, { all: true })).status).toBe(200);
+  expect((await routineRun(runId)).status).toBe("cancelled");
+  expect(dumped(text)).toBe(false);
+}, 90000);
+
+it.each(["working-folder", "thread-slot"])("a failed Stop while waiting for a %s frees the chat before the holder leaves", async resource => {
+  const bot = await create();
+  const holders = [bot.first];
+  const label = "waiting for " + resource;
+  let threadId = bot.second;
+  if (resource === "working-folder") {
+    const cwd = join(fixture.info.dataDir, "locked-wait");
+    mkdirSync(cwd);
+    for (const id of [bot.first, bot.second]) expect((await api("PATCH", `/api/bots/${bot.id}/tasks/${id}`, { cwd })).status).toBe(200);
+  } else {
+    const third = (await api("POST", `/api/bots/${bot.id}/tasks`, { title: "Third slot" })).body.task;
+    holders.push(bot.second, third.threadId);
+  }
+  try {
+    for (const id of holders) await hold(bot.id, id, "holder-" + id, id === bot.second);
+    if (resource === "working-folder") {
+      expect((await api("POST", `/api/bots/${bot.id}/messages`, { threadId, text: label })).status).toBe(202);
+    } else {
+      const { task } = await routineOn(bot.id, "Waiting routine", label);
+      await expect.poll(task, { timeout: 10000 }).toBeDefined();
+      threadId = (await task()).threadId;
+    }
+    const state = () => taskState(bot.id, threadId);
+    await expect.poll(async () => (await state()).waitingFor?.resource, { timeout: 10000 }).toBe(resource);
+    const db = new DatabaseSync(join(fixture.info.dataDir, "messages.db"));
+    try {
+      db.exec("PRAGMA busy_timeout=5000; BEGIN IMMEDIATE");
+      expect((await api("POST", `/api/bots/${bot.id}/interrupt`, { threadId })).status).toBe(503);
+    } finally { db.close(); }
+    await expect.poll(async () => (await state()).busy, { timeout: 5000 }).toBe(false);
+    expect((await state()).waitingFor).toBeUndefined();
+    expect((await taskState(bot.id, bot.first)).busy).toBe(true);
+    expect((await api("POST", `/api/bots/${bot.id}/interrupt`, { threadId: bot.first })).status).toBe(200);
+    await expect.poll(async () => (await state()).busy, { timeout: 15000 }).toBe(false);
+    expect(dumped(label)).toBe(false);
+  } finally {
+    for (const threadId of holders) await api("POST", `/api/bots/${bot.id}/interrupt`, { threadId });
+  }
+}, 90000);
+
 it("queues a routine visibly for a free slot while three threads run, then runs it with its record and notification",async()=>{
   const bot=await create();
   expect((await api("PATCH",`/api/bots/${bot.id}`,{notifications:true})).status).toBe(200);
@@ -362,23 +458,31 @@ it("keeps a stopped ACP thread's working folder until its engine process has clo
   await expect.poll(()=>{try{return readFileSync(acpFile("rpc"),"utf8").includes("session/prompt");}catch{return false;}},{timeout:10000}).toBe(true);
   let pid=Number(readFileSync(acpFile("pid"),"utf8"));
   await hold(created.id,sibling.threadId,"close-confirmed-unrelated");
+  const waitingFor=async()=> (await botState(created.id)).tasks.find((task:any)=>task.threadId===waiting.threadId).waitingFor?.resource;
+  if(process.platform!=="win32"){
+    expect((await api("POST",`/api/bots/${created.id}/messages`,{threadId:waiting.threadId,text:"__fixture_hold_authority__ close-confirmed-replacement"})).status).toBe(202);
+    await expect.poll(waitingFor,{timeout:5000}).toBe("working-folder");
+  }
+  // An earlier process of this engine, ended before the chat began, leaves the same marks: only those of this Stop count.
+  for(const name of ["term","host-engine-pid"])rmSync(acpFile(name),{force:true});
   const stopping=api("POST",`/api/bots/${created.id}/interrupt`,{threadId:acpThread});
   if(process.platform!=="win32"){
     // The engine holds TERM on Linux and macOS. Its marker confirms delivery;
     // Linux's separate host PID identifies the engine outside its namespace.
     // Windows taskkill /F cannot stage this window.
-    await expect.poll(()=>existsSync(acpFile("term")),{timeout:10000}).toBe(true);
-    if(process.platform==="linux"){
-      await expect.poll(()=>existsSync(acpFile("host-engine-pid")),{timeout:5000}).toBe(true);
-      pid=Number(readFileSync(acpFile("host-engine-pid"),"utf8"));
-    }
-    expect(Number.isInteger(pid)&&pid>1&&pid<=0x7fffffff).toBe(true);
-    // The same-folder send waits (it does not fail) until the engine closes.
-    expect((await api("POST",`/api/bots/${created.id}/messages`,{threadId:waiting.threadId,text:"__fixture_hold_authority__ close-confirmed-replacement"})).status).toBe(202);
-    await expect.poll(async()=>(await botState(created.id)).tasks.find((task:any)=>task.threadId===waiting.threadId).waitingFor?.resource,{timeout:5000}).toBe("working-folder");
-    expect(JSON.stringify(dump().prompt)).not.toContain("close-confirmed-replacement");
-    expect(processAlive(pid)).toBe(true);
-    writeFileSync(acpFile("gate"),"");
+    try {
+      if(process.platform==="linux"){
+        const [, hostPid] = await Promise.all([
+          fixtureFileReceipt(acpFile("term"), text => /^\d+$/.test(text)),
+          fixtureFileReceipt(acpFile("host-engine-pid"), text => /^\d+$/.test(text)),
+        ]);
+        pid = Number(hostPid);
+      } else await fixtureFileReceipt(acpFile("term"), text => /^\d+$/.test(text));
+      expect(Number.isInteger(pid)&&pid>1&&pid<=0x7fffffff).toBe(true);
+      expect(processAlive(pid)).toBe(true);
+      expect(await waitingFor()).toBe("working-folder");
+      expect(JSON.stringify(dump().prompt)).not.toContain("close-confirmed-replacement");
+    } finally { writeFileSync(acpFile("gate"),""); }
   }
   expect((await stopping).status).toBe(200);
   expect(processAlive(pid)).toBe(false);
@@ -497,3 +601,59 @@ it.each(["forget first","line first"] as const)("FORGET-TASK-TITLE-WAIT a task w
     for(const threadId of [bot.first,bot.second])await api("POST",`/api/bots/${bot.id}/interrupt`,{threadId});
   }
 },90000);
+
+/** Engine processes of the slow-start account that are up. The server's dispatch line is written before the process exists: a message or a Stop
+ * sent on that line can land while only the turn's tools are starting, where a message waits in line and a Stop is not confirmed at once. */
+const coldStarts = () => { const file = join(fixture.info.dataDir, "cold-starting.log"); return existsSync(file) ? readFileSync(file, "utf8").split("\n").filter(Boolean).length : 0; };
+
+it("Send again after a refused steer uses the desktop Stop chip once", async () => {
+  const bot = (await api("POST", "/api/bots", { name: "Meadow", modelSelection: { instanceId: "cold", model: modelOne } })).body.bot;
+  const { threadId } = bot, path = `/api/bots/${bot.id}`, sendId = "fixture-meadow-followup", text = "Add the meadow notes";
+  const before = coldStarts();
+  expect((await api("POST", path + "/messages", { threadId, text: "Start the summary" })).status).toBe(202);
+  await expect.poll(coldStarts, { timeout: 30000 }).toBe(before + 1);
+  const db = new DatabaseSync(join(fixture.info.dataDir, "messages.db"));
+  try {
+    // Refuse the fallback queue write after Stop, before the steer can return to the queue.
+    db.exec(`PRAGMA busy_timeout=5000; CREATE TRIGGER refuse_requeue BEFORE UPDATE OF status ON owner_sends
+      WHEN OLD.send_id='fixture-meadow-followup' AND OLD.status='dispatched' AND OLD.stopped=1 AND NEW.status='queued'
+      BEGIN SELECT RAISE(ABORT, 'queue unavailable'); END`);
+    const send = api("POST", path + "/messages", { threadId, text, sendId });
+    await expect.poll(() => db.prepare("SELECT status, notice FROM owner_sends WHERE send_id=?").get(sendId))
+      .toMatchObject({ status: "dispatched", notice: "notConfirmed" });
+    expect((await api("POST", path + "/interrupt", { threadId, queueIds: [] })).status).toBe(200);
+    expect(await send).toMatchObject({ status: 202, body: { ok: true, queued: true, held: true, queueId: expect.any(String), threadId } });
+  } finally { db.exec("DROP TRIGGER IF EXISTS refuse_requeue"); db.close(); }
+  const chip = (await api("GET", "/api/bots")).body.pendingSends[threadId].find((item: any) => item.sendId === sendId);
+  expect(chip).toMatchObject({ text, state: "refused", stopGen: expect.any(String) });
+  const press = { threadId, text, sendId, resend: true, actionId: "fixture-meadow-again", stopGen: chip.stopGen };
+  const again = () => api("POST", path + "/messages", press);
+  const result = await again();
+  expect(result.status, JSON.stringify(result.body)).toBe(202);
+  expect((await again()).status).toBe(202);
+  await expect.poll(async () => (await messages(threadId)).filter(row => row.text === text).length, { timeout: 30000 }).toBe(1);
+  expect((await api("POST", path + "/interrupt", { threadId })).status).toBe(200);
+}, 90000);
+
+it("after a crash a steer waiting for engine startup at Stop stays held", async () => {
+  const bot = (await api("POST", "/api/bots", { name: "Garden", modelSelection: { instanceId: "cold", model: modelOne } })).body.bot;
+  const { threadId } = bot, path = `/api/bots/${bot.id}`, sendId = "fixture-garden-followup";
+  const before = coldStarts();
+  expect((await api("POST", path + "/messages", { threadId, text: "Start the report" })).status).toBe(202);
+  await expect.poll(coldStarts, { timeout: 30000 }).toBe(before + 1);
+  const row = () => {
+    const db = new DatabaseSync(join(fixture.info.dataDir, "messages.db"), { readOnly: true });
+    try { return db.prepare("SELECT status, notice, stopped FROM owner_sends WHERE send_id=?").get(sendId); }
+    finally { db.close(); }
+  };
+  const send = api("POST", path + "/messages", { threadId, text: "Add the notes", sendId });
+  await expect.poll(row).toMatchObject({ status: "dispatched", notice: "notConfirmed" });
+  const stop = api("POST", path + "/interrupt", { threadId });
+  expect((await send).body.queued).toBe(true);
+  expect((await stop).status).toBe(200);
+  expect(row()).toMatchObject({ status: "refused", stopped: 1 });
+  await waitForExit(fixture.child, { signal: "SIGKILL" });
+  await fixture.restart();
+  expect(row()).toMatchObject({ status: "refused", stopped: 1 });
+  expect((await messages(threadId)).some(row => row.text === "Add the notes")).toBe(false);
+}, 90000);

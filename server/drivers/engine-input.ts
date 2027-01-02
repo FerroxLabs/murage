@@ -100,6 +100,9 @@ export interface EngineFence {
    * launch, awaits its setup and then writes through fencedSubmit with no second beforeSubmit (antigravity.ts no-relay) is asked here. A
    * throw refuses the write like any send-fence refusal (EngineInputRevoked, nothing written). */
   readonly atWrite?: () => void;
+  /** The Flux recall this prompt carries may still be sent (flux-memory-capture.ts). Dropped once the engine has taken the turn's first
+   * write: the running answer then finishes, and a Forget, a switch or a key change applies from the next turn (memory/send-fence.ts). */
+  checkRecall?: () => void;
 }
 
 /** The error a refused fence throws (the adapter writes nothing). */
@@ -380,6 +383,7 @@ function checkEngineInput(fence: EngineFence, prompt: BuiltPrompt, serializedByt
     const budgets = fence.retained ? checkedOpenTurns(fence.retained).map(member => member.budget!) : [];
     // Refuse a crossing serialization before prompt checking can drain markers.
     if (serializedBytes !== undefined) checkReleaseAvailable(budgets, { attempts: 1, bytes: serializedBytes });
+    fence.checkRecall?.();
     withReleaseBudgets(budgets, () => assertSendFence(prompt, fence.reader, fence.db));
     if (fence.retained && scope === "prompt-and-retained") assertRetainedFence(fence.retained, fence.db, 0, undefined, "check-only");
   }
@@ -413,6 +417,7 @@ function engineWriter(fence: EngineFence, prompt: BuiltPrompt, prior?: SendTurnI
     const write = (): R => {
       const taken = release();
       for (const budget of budgets) budget.accepted();
+      fence.checkRecall = undefined;
       return taken;
     };
     let activeContext: ReleaseContext | undefined;
@@ -474,7 +479,12 @@ export function fencedTurnInput(input: BuiltSendTurnInput, fence: EngineFence): 
   const callback = () => { checkEngineInput(fence, prompt, 0, "prompt"); const attempt = beforeSubmit?.(); assertEngineInput(fence, prompt); return attempt; };
   bindEngineWireFence(callback, bytes => assertEngineInput(fence, prompt, bytes),
     (wire, write, validate) => fencedWrite(write, validate, Buffer.byteLength(wire)));
-  return { ...rest, text: engineText(prompt), beforePrepare: () => { checkEngineInput(fence, prompt, 0, "prompt"); if (beforePrepare) beforePrepare(); else beforeSubmit?.(); assertEngineInput(fence, prompt); }, beforeSubmit: callback, fencedWrite };
+  return { ...rest, text: engineText(prompt), beforePrepare: phase => {
+    if (phase === "teardown") return beforePrepare?.(phase);
+    checkEngineInput(fence, prompt, 0, "prompt");
+    if (beforePrepare) beforePrepare(); else beforeSubmit?.();
+    assertEngineInput(fence, prompt);
+  }, beforeSubmit: callback, fencedWrite };
 }
 
 /** Send a turn with its captured final writer, including every later relaunch. */

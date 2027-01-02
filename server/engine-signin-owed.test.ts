@@ -8,7 +8,7 @@ import { EngineSignInOwed, SIGN_IN_OWED_TTL_MS } from "./engine-signin-owed.ts";
 import { turnRefusedSignInLine } from "./memory/dispatch.ts";
 
 const ENGINE = "Fixture engine";
-const SIGN_IN_LINE = `${ENGINE} needs you to sign in again, so Murage did not send your message again. Sign in to ${ENGINE} in Settings, Models & engines, then send it again.`;
+const SIGN_IN_LINE = `${ENGINE} needs you to sign in again, so Murage did not send your message again. Sign in to ${ENGINE} in Settings, then send it again.`;
 
 describe("1.0.22: the sign-in mark is evidence for wording only, ends on a good turn and goes stale", () => {
   it("only a refused repeat of a send gets the sign-in line", () => {

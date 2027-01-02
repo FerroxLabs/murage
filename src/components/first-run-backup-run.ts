@@ -9,7 +9,8 @@
 // backup itself: every in-app backup closes the window and reopens it, and a
 // new user saw the app vanish right after setup, with no press and no
 // warning. The desktop waits for setup to finish and the owner to be idle.
-import { useCallback, useEffect, useRef, useState } from "react";
+import { incompleteBackup } from "../../shared/backup-skipped.mjs";
+import { useCallback, useLayoutEffect, useRef, useState } from "react";
 
 import { FIRST_RUN_BACKUP_COPY, ensureFirstRunBackup, type BackupScheduleBridge, type FirstRunBackupResult } from "./backups-section-ui";
 import { t } from "@/lib/i18n";
@@ -42,6 +43,7 @@ export function useFirstRunBackupRun(settingsOpen = false): FirstRunBackupRun {
   const [why, setWhy] = useState("");
   const mounted = useRef(true);
   const generation = useRef(0);
+  const cancelWait = useRef<(() => void) | undefined>(undefined);
 
   const run = useCallback(() => {
     const host = firstRunBackupBridge();
@@ -53,11 +55,15 @@ export function useFirstRunBackupRun(settingsOpen = false): FirstRunBackupRun {
       let reason = "";
       try {
         const outcome = await ensureFirstRunBackup(host, {
-          applyStatus: () => {},
+          active: () => mounted.current && generation.current === current,
+          applyStatus: status => { reason = incompleteBackup(status.lastSkipped) ?? ""; },
           createdKey: (note) => { if (mounted.current) setKeyName(note.label); },
-        }, { reason: (text) => { reason = text; } });
+        }, { reason: (text) => { reason = text; }, sleep: ms => new Promise(resolve => {
+          const timer = setTimeout(resolve, ms);
+          cancelWait.current = () => { clearTimeout(timer); resolve(); };
+        }) });
         if (!mounted.current || generation.current !== current) return;
-        setWhy(outcome === "unverified" ? reason : "");
+        setWhy(outcome === "unverified" || outcome === "verified" ? reason : "");
         setResult(outcome);
       } catch {
         if (mounted.current && generation.current === current) { setWhy(FIRST_RUN_BACKUP_COPY.failed); setResult("unverified"); }
@@ -65,10 +71,10 @@ export function useFirstRunBackupRun(settingsOpen = false): FirstRunBackupRun {
     })();
   }, []);
 
-  useEffect(() => {
-    mounted.current = true;
+  useLayoutEffect(() => {
+    mounted.current = !settingsOpen;
     if (!settingsOpen) run();
-    return () => { mounted.current = false; };
+    return () => { mounted.current = false; generation.current++; cancelWait.current?.(); };
   }, [run, settingsOpen]);
 
   // The person's own choice, recorded by the desktop, so setup ends saying so.

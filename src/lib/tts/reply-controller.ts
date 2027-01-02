@@ -1,9 +1,10 @@
-import { ReplyFrameReader, REPLY_AUDIO_MIME } from "../../../shared/reply-speech";
+import { isFluxCheckReason, type FluxCheckReason } from "../../../shared/flux-refusal.ts";
+import { ReplyFrameReader, REPLY_AUDIO_MIME } from "../../../shared/reply-speech.ts";
 export interface ReplyContext { desktop: boolean; hydrated: boolean; threadId: string | null; visible: boolean; call: boolean; botId?: string }
 export interface ReplySession { sessionId: string; bootId: string; threadId: string; revision: number }
 export interface ReplyTarget { threadId: string; messageId: string; botId?: string }
 interface Candidate extends ReplyTarget { automatic: boolean; receivedAt: number; settlementId?: string; revision: number }
-export type ReplyNotice = "budget" | "failed" | "hosted";
+export type ReplyNotice = FluxCheckReason | "budget" | "failed" | "hosted";
 export interface ReplyView { status: "disconnected" | "idle" | "fetching" | "waiting-for-player-end"; threadId?: string; messageId?: string; enabled: boolean; notice?: ReplyNotice; noticeThreadId?: string; noticeMessageId?: string }
 export interface ReplyPlayer { play(): Promise<void>; stop(): void }
 export interface ReplyControllerDeps {
@@ -161,7 +162,7 @@ export class ReplyController {
       const reader = audio.body.getReader();
       const abort = () => { void reader.cancel().catch(() => {}); }; job.abort.signal.addEventListener("abort", abort, { once: true });
       try { for (;;) { check(); const part = await reader.read(); check(); if (part.done) break; parser.push(part.value); } parser.finish(); }
-      finally { job.abort.signal.removeEventListener("abort", abort); await reader.cancel().catch(() => {}); reader.releaseLock(); }
+      finally { job.abort.signal.removeEventListener("abort", abort); await reader.cancel().catch(() => {}); }
       check();
       // Buffered playback starts only after complete. The slot remains owned until ended.
       job.player = this.deps.player(new Blob(chunks, { type: mime }), done, failed);
@@ -186,6 +187,12 @@ export class ReplyController {
   private refusal(status: number, body: unknown, candidate: Candidate): void {
     this.publish({ noticeThreadId: candidate.threadId, noticeMessageId: candidate.messageId });
     if (status === 409 && ["session_unavailable", "speech_unavailable"].includes(String((body as { error?: string } | null)?.error))) { this.disconnect(); return; }
+    const reason = (body as { error?: unknown } | null)?.error;
+    if (status === 402 && isFluxCheckReason(reason)) {
+      this.queue = [];
+      this.publish({ notice: reason });
+      return;
+    }
     const plan = metadata(body);
     if (status === 402 && plan) { this.budget(plan); return; }
     if (status === 409 && (body as { error?: string } | null)?.error === "hosted_voice_required") {

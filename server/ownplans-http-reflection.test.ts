@@ -70,7 +70,9 @@ async function boot() {
           const { setMemoryMode } = await serverImport('memory/repository.ts');
           const { mutateReflect, readReflectState } = await serverImport('memory/pip-reflect.ts');
           const { continuityDay } = await serverImport('memory/extract.ts');
+          const { bootSettled } = await serverImport('after-listen.ts');
           const { botId, threadId, priorRuns } = request;
+          await bootSettled();
           if (!worker || !runContinuity) throw new Error('The server did not register its Continuity handler');
           // Finish unrelated startup and idle writes before seeding the settled thread.
           await worker.stop();
@@ -141,6 +143,8 @@ async function boot() {
   const memory = new DatabaseSync(join(home.info.dataDir, "messages.db"), { readOnly: true });
   try { expect(memory.prepare("SELECT mode FROM memory_meta WHERE id=1").get()).toEqual({ mode: "active" }); }
   finally { memory.close(); }
+  // Opening the picker refreshes the Cloud catalog. The background refresh has a staggered start.
+  expect((await api("GET", "/api/provider-connections")).status).toBe(200);
   await expect.poll(async () => {
     const response = await api<{ models?: { id: string }[] }>("GET", "/api/provider-connections/legacy-flux/catalog");
     return { status: response.status, models: response.body.models?.map((row: { id: string }) => row.id).sort() };

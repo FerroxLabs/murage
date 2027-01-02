@@ -17,7 +17,7 @@ it('an exact correlated direct write confirms the native replay session, while d
   let first=true;
   const generation='generation',batch={written:false,linkOwed:false};
   const written=vi.fn(),replay=vi.fn(),linkWrittenAttempts=vi.fn();
-  const context=vm.createContext({submissionBoundary:{attemptWritten:()=>{const result=first;first=false;return result;},noteEngineWrite:written},directAttemptBatches:new Map([[generation,batch]]),linkWrittenAttempts,dispatchClaimId:generation,codexEffortAtWrite:undefined,replayConfirmation:{engineWritten:replay}});
+  const context=vm.createContext({databaseGeneration:()=>1,transaction:(run:()=>void)=>run(),BACKGROUND_BUSY_MS:50,submissionBoundary:{attemptWritten:()=>{const result=first;first=false;return result;},noteEngineWrite:written},directAttemptBatches:new Map([[generation,batch]]),linkWrittenAttempts,dispatchClaimId:generation,codexEffortAtWrite:undefined,replayConfirmation:{engineWritten:replay}});
   vm.runInContext(ts.transpileModule(`${recordWrite!.getText(ast)}\nglobalThis.write=${callback!.getText(ast)};`,{compilerOptions:{target:ts.ScriptTarget.ES2023}}).outputText,context);
   context.write('write');context.write('write');
   expect(written).toHaveBeenCalledOnce();

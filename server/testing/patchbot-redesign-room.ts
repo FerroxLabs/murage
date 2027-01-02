@@ -14,7 +14,7 @@ const roomText = "fixture room pine orchard";
 export async function redesignRoomSample(count: number, warm: boolean) {
   const instrumentation = `
     const fs=await import('node:fs'),path=await import('node:path');
-    let store,active=false,complete=false,reads={indices:0,objects:0,arrays:0,threads:0,owners:0,answers:0,stringifies:0,computes:0},counters;
+    let store,roomId,active=false,complete=false,reads={indices:0,objects:0,arrays:0,threads:0,owners:0,answers:0,stringifies:0,computes:0},counters;
     const wrap=(array,kind)=>new Proxy(array,{get(t,k,r){if(active&&typeof k==='string'&&/^[0-9]+$/.test(k)&&(kind!=='answers'||/memory\\/(audience-cache|eligibility-pass)[.]ts/.test(String(new Error().stack))))reads[kind]++;return Reflect.get(t,k,r);}});
     globalThis.__patchbotProbe={owners:a=>wrap(a,'owners'),compute:()=>{if(active)reads.computes++;},freeze:a=>Object.freeze(wrap(a,'answers'))};
     const {registerHooks}=await import('node:module');
@@ -37,15 +37,15 @@ export async function redesignRoomSample(count: number, warm: boolean) {
     setMemoryMode('active');
     const finish=Store.prototype.finishSharingBoot;
     Store.prototype.finishSharingBoot=function(...a){store=this;return finish.apply(this,a);};
-    const patch=Store.prototype.patchBot;
-    Store.prototype.patchBot=function(id,p,...a){store=this;const result=patch.call(this,id,p,...a);if(p.unread===true&&Object.keys(p).length===1&&String(new Error().stack).includes('foldRuntimeEvent'))complete=true;return result;};
+    const patch=Store.prototype.patchGroup;
+    Store.prototype.patchGroup=function(id,p,...a){const result=patch.call(this,id,p,...a);if(id===roomId&&p.unread===true&&Object.keys(p).length===1&&String(new Error().stack).includes('foldRuntimeEvent'))complete=true;return result;};
     const ids=Store.prototype.threadIdsForBot;
     const wrapped=new WeakMap();Store.prototype.threadIdsForBot=function(...a){const ids0=ids.apply(this,a);let v=wrapped.get(ids0);if(!v){v=wrap(ids0,'threads');wrapped.set(ids0,v);}return v;};
     ${countControlSource(`c=>{const failed=error=>fs.writeFileSync(path.join(process.env.MURAGE_DATA_DIR,'redesign-control-error.txt'),String(error?.stack??error));try{
       const dir=process.env.MURAGE_DATA_DIR;
       if(c.neighbor)store.appendMessage(c.neighbor,{role:'user',kind:'text',text:${JSON.stringify(neighborText)}});
       if(c.prepare){for(const bot of store.bots){if(bot.name==='History'){bot.tasks=new Proxy(bot.tasks.map(task=>new Proxy(task,{ownKeys(t){if(active)reads.objects++;return Reflect.ownKeys(t);}})),{get(t,k,r){if(active&&typeof k==='string'&&/^[0-9]+$/.test(k))reads.indices++;return Reflect.get(t,k,r);},ownKeys(t){if(active)reads.arrays++;return Reflect.ownKeys(t);}});}store.taskActivityCounts(bot);store.threadIdsForBot(bot.id);store.threadHolder(bot.threadId);}store.finishSharingBoot();void bootSettled().then(()=>fs.writeFileSync(path.join(dir,'redesign-prepared.json'),'true')).catch(failed);}
-      if(c.arm){complete=false;for(const key of Object.keys(reads))reads[key]=0;globalThis.__patchbotBefore=counters?.().computes;active=true;fs.writeFileSync(path.join(dir,'redesign-armed.json'),'true');}
+      if(c.arm){roomId=c.arm;complete=false;for(const key of Object.keys(reads))reads[key]=0;globalThis.__patchbotBefore=counters?.().computes;active=true;fs.writeFileSync(path.join(dir,'redesign-armed.json'),'true');}
       if(c.finish){flushCoalesced();active=false;fs.writeFileSync(path.join(dir,'redesign-counts.json'),JSON.stringify({...reads,complete,cacheComputes:counters?counters().computes-globalThis.__patchbotBefore:reads.computes}));}
       if(c.poll){
         const reviews=c.reviewCount===undefined?0:database().prepare("SELECT count(*) n FROM memory_scope_bindings WHERE id LIKE 'procedure-trigger:%' AND json_extract(intent,'$.trigger.threadId')=? AND json_extract(intent,'$.status')='complete'").get(c.room).n;
@@ -90,7 +90,7 @@ export async function redesignRoomSample(count: number, warm: boolean) {
     const turn = async () => {
       turns++;
       writeFileSync(file("redesign-complete.json"), "false");
-      await control({ arm: true }, "redesign-armed.json");
+      await control({ arm: room.id }, "redesign-armed.json");
       expect((await api("POST", `/api/groups/${room.id}/messages`, { text: other ? roomText : "hello" })).status).toBe(202);
       await expect.poll(async () => { sendCountCommand(fixture.info.dataDir, { poll: true, room: room.threadId, reviewCount: warm ? turns : undefined }); await new Promise(r => setTimeout(r, 100)); return failed() || (existsSync(file("redesign-complete.json")) && JSON.parse(readFileSync(file("redesign-complete.json"), "utf8"))); }, { timeout: 90_000 }).toBeTruthy();
       expect(failed(), "control command threw in the server").toBe("");

@@ -6,6 +6,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
+import { once } from "node:events";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -31,7 +32,7 @@ async function start(home?: string, env: Record<string, string> = {}) {
     // stubborn: an engine that ignores a polite signal and a closed input
     config.instances = { stubborn: { driver: "claudeAgent", config: { cli: CLAUDE }, environment: { CLAUDE_CONFIG_DIR: join(dir, "account"), FAKE_CLAUDE_FINISH_GATE_DIR: join(dir, "finish"),
       FAKE_CLAUDE_DUMP: join(dir, "stubborn.json"), FAKE_CLAUDE_DUMP_EACH_TURN: "1", FAKE_CLAUDE_IGNORE_TERM: "1" } }, jam: { driver: "claudeAgent", config: { cli: CLAUDE }, environment: { CLAUDE_CONFIG_DIR: join(dir, "account"), FAKE_CLAUDE_FINISH_GATE_DIR: join(dir, "finish"),
-      FAKE_CLAUDE_DUMP: join(dir, "turn.json"), FAKE_CLAUDE_DUMP_EACH_TURN: "1", FAKE_CLAUDE_SIGTERM_DELAY_MS: "1", FAKE_CLAUDE_SIGTERM_GATE: join(dir, "may-exit") } } };
+      FAKE_CLAUDE_DUMP: join(dir, "turn.json"), FAKE_CLAUDE_DUMP_EACH_TURN: "1", FAKE_CLAUDE_DUMP_LOG: join(dir, "queue-prompts.jsonl"), FAKE_CLAUDE_SIGTERM_DELAY_MS: "1", FAKE_CLAUDE_SIGTERM_GATE: join(dir, "may-exit") } } };
   } });
   world.headers.connection = "close";
   output = ""; world.child.stdout!.on("data", chunk => { output += chunk; }); world.child.stderr!.on("data", chunk => { output += chunk; });
@@ -50,9 +51,16 @@ const answered = async (chat: Chat, text: string) => {
   const all = await lines(chat), from = all.findIndex(line => line.role === "user" && line.text === text);
   return from >= 0 && all.slice(from + 1).some(line => line.role === "bot" && line.kind === "text");
 };
+async function untilAborted(check: () => boolean | Promise<boolean>, signal: AbortSignal) {
+  for (;;) {
+    signal.throwIfAborted();
+    if (await check()) return;
+    await pause(25);
+  }
+}
 const ran = async (chat: Chat, text: string, ms = 45_000) => {
   try { await until(() => answered(chat, text), text, ms); }
-  catch { throw Error(`no answer to "${text}": ${status(chat, text)}, owed ${owed(chat)}; ${JSON.stringify((await lines(chat)).slice(-5).map(line => line.text ?? line.tool?.name))}\n${output.split("\n").filter(line => /\[(queue|sends|turn|earlier-engine|procs)\]/.test(line)).slice(-12).join("\n")}`); }
+  catch { throw Error(`no answer to "${text}": ${status(chat, text)}, owed ${owed(chat)}; ${JSON.stringify((await lines(chat)).slice(-5).map(line => line.text ?? line.tool?.name))}\n${output.split("\n").filter(line => /\[(queue|sends|turn|earlier-engine|procs)\]|claude mcp gate/.test(line)).slice(-12).join("\n")}`); }
 };
 const idle = (chat: Chat) => until(async () => ((await call(world, "GET", "/api/bots?messages=0")).body.bots as Array<{ id: string; busy?: boolean }>).find(bot => bot.id === chat.botId)?.busy !== true, "the bot is idle", 30_000);
 async function chatOf(name: string, instanceId = "jam"): Promise<Chat> {
@@ -61,8 +69,9 @@ async function chatOf(name: string, instanceId = "jam"): Promise<Chat> {
   expect((await call(world, "PATCH", `/api/bots/${made.body.bot.id}`, { settingsScope: "defaults", computer: "off", browser: false })).status).toBe(200);
   return { botId: made.body.bot.id, threadId: made.body.bot.threadId };
 }
+const typedSendId = (chat: Chat, text: string) => `jam-${chat.threadId}-${text.replaceAll(" ", "-")}`.slice(0, 80);
 async function type(chat: Chat, text: string) {
-  const sent = await call(world, "POST", `/api/bots/${chat.botId}/messages`, { threadId: chat.threadId, text, sendId: `jam-${chat.threadId}-${text.replaceAll(" ", "-")}`.slice(0, 80) });
+  const sent = await call(world, "POST", `/api/bots/${chat.botId}/messages`, { threadId: chat.threadId, text, sendId: typedSendId(chat, text) });
   expect(sent.status, `${text} ${JSON.stringify(sent.body)}`).toBeLessThan(300);
 }
 /** Puts an open widget into the chat's newest line, while Murage is closed. */
@@ -106,6 +115,7 @@ describe.skipIf(!ADDON)("one answer to: may this chat start a turn", () => {
     dir = mkdtempSync(join(tmpdir(), "queue-jam-")); mkdirSync(join(dir, "finish")); writeFileSync(join(dir, "may-exit"), "");
     chmodSync(CLAUDE, 0o755);
     await start();
+    expect((await call(world, "POST", "/api/memory/action", { action: "configure", mode: "off" })).status).toBe(200);
     model = ((await call(world, "GET", "/api/instances")).body.instances as any[]).find(found => found.instanceId === "jam").models.options[0].id;
   }, 120_000);
   afterAll(async () => {
@@ -164,24 +174,59 @@ describe.skipIf(!ADDON)("one answer to: may this chat start a turn", () => {
     expect((await lines(old)).some(line => line.text === "twenty minutes old")).toBe(false);
   }, 240_000);
 
-  it.each([
+  const programs = [
     ["the Codex desktop app", "/Applications/Codex.app/Contents/MacOS/Codex", []],
     ["the OpenCode desktop app", "/Applications/OpenCode.app/Contents/MacOS/opencode", []],
     ["Cursor on Linux", "/usr/share/cursor/cursor", []],
     ["a codex app-server of the same user", "codex", ["app-server"]],
-  ] as const)("the same store beside %s, which Murage did not start: a typed message, a widget's answer and a shared line run at once, and it runs on", async (name, argv0, args) => {
+  ] as const;
+  const beside = async ([name, argv0, args]: typeof programs[number], signal: AbortSignal, timed: boolean) => {
     const chat = await seeded(`Jam beside ${name}`);
     await stop(); leaveNote(chat); const widget = card(chat, "gamma");
     const program = spawn(process.execPath, ["-e", "setInterval(()=>{},1000)", ...args], { argv0, detached: true, stdio: "ignore" });
-    strays.push(program); await pause(500);
+    strays.push(program); await once(program, "spawn");
     await start(world.home);
+    const history = join(dir, "queue-prompts.jsonl");
+    const prompts = () => readFileSync(history, "utf8").trim().split("\n");
+    const from = prompts().length;
     waiting(chat, "shared after the start", 0, share);
-    await type(chat, "typed beside it"); await ran(chat, "typed beside it", 15_000);
-    const words = await press(chat, widget); await ran(chat, words, 15_000); await ran(chat, "shared after the start", 15_000);
+    const text = "typed beside it";
+    const [, words] = await Promise.all([type(chat, text), press(chat, widget)]);
+    const reply = (line: string) => timed ? ran(chat, line, 15_000) : untilAborted(() => answered(chat, line), signal);
+    await reply(text);
+    await reply(words);
+    const delivery = (sendId: string) => store(db => db.prepare(`SELECT a.delivery, a.terminal_outcome AS outcome, b.provider_turn_id AS turnId
+      FROM send_attempts a JOIN send_attempt_bindings b ON b.attempt_id=a.attempt_id AND b.binding_epoch=a.binding_epoch
+      WHERE a.thread_id=? AND a.send_id=?`).get(chat.threadId, sendId));
+    const sendIds = [typedSendId(chat, text), `widget-${widget}`];
+    const completed = { delivery: "submitted", outcome: "completed", turnId: expect.stringMatching(/.+/) };
+    const receipts = () => sendIds.map(delivery);
+    if (timed) await expect.poll(receipts, { timeout: 15_000 }).toEqual([completed, completed]);
+    else {
+      await untilAborted(() => receipts().every(row => row?.outcome != null), signal);
+      expect(receipts()).toEqual([completed, completed]);
+    }
+    const written = prompts().slice(from).map(line => {
+      const { prompt, steer } = JSON.parse(line) as { prompt?: string; steer?: string };
+      return prompt ?? steer;
+    });
+    for (const word of [text, words]) expect(written.some(prompt => prompt?.includes(word))).toBe(true);
+    await reply("shared after the start");
     await until(() => owed(chat) === 0, "nothing is owed any more", 20_000);
     expect([program.exitCode, program.signalCode]).toEqual([null, null]);
     program.kill("SIGKILL");
-  }, 120_000);
+  };
+  it.for(programs)("the same store beside %s, which Murage did not start: a typed message, a widget's answer and a shared line run at once, and it runs on",
+    { timeout: 120_000 }, (program, { signal }) => beside(program, signal, false));
+  it.for(programs)("the store beside %s delivers its queued messages within the quiet-host budget",
+    { timeout: 120_000, tags: ["perf-budget"] }, async (program, { signal }) => {
+      const start = performance.now(), cpu = process.threadCpuUsage();
+      try { await beside(program, signal, true); }
+      finally {
+        const { user, system } = process.threadCpuUsage(cpu);
+        console.log(`[queue-jam] ${program[0]} wall=${(performance.now() - start).toFixed(2)}ms cpu=${((user + system) / 1000).toFixed(2)}ms`);
+      }
+    });
 
   it.each([["quit", "SIGTERM"], ["killed", "SIGKILL"]] as const)("Murage %s in the middle of a turn: after the start a widget's answer runs", async (name, signal) => {
     const chat = await seeded(`Jam ${name}`);

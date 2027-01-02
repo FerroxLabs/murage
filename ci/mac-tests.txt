@@ -162,6 +162,7 @@ electron/cua-windows-main-wiring.test.mjs
 electron/cua-windows-runtime.test.mjs
 electron/data-dir-lease-extra-keys.node-test.mjs
 electron/data-dir-lease-stuck.node-test.mjs
+electron/data-dir-lease-unreadable.test.mjs
 electron/data-dir-lease.node-test.mjs
 electron/data-dir-migration.node-test.mjs
 electron/data-owner-integration.node-test.mjs
@@ -384,6 +385,7 @@ server/conversation-deletion.test.ts
 server/copy-charge-1025.test.ts
 server/drivers/acp/fuigo-1048-pscope.test.ts
 server/drivers/acp/setup-boundary.test.ts
+server/drivers/chat-mcp-own-mounts-1026.test.ts
 server/drivers/headless-browser-proxy.test.ts
 server/drivers/process-tree.test.ts
 server/drivers/warm-pool-mac-memory-1027.test.ts
@@ -398,6 +400,7 @@ server/fuigo-paths.test.ts
 server/host-power.test.ts
 server/host/hosted-s1a.test.ts
 server/index-2.test.ts
+server/installation-archive.test.ts
 server/io-page-charge-1025.test.ts
 server/mac-folder-prompt.test.ts
 server/memory-proof-reclaim-restart.e2e.test.ts
@@ -408,6 +411,7 @@ server/no-limits-s5-classifier.test.ts
 server/protected-folders.test.ts
 server/proxy-sigterm-receipt-1025.test.ts
 server/routine-named-method-1025-api.test.ts
+server/screen-lock-api.test.ts
 server/sentinel-coverage-regression.test.ts
 server/session-script-capitals-1027-api.test.ts
 server/use-my-chrome.test.ts

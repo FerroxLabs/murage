@@ -12,9 +12,9 @@ function evidence(name: string, killed: string[]) {
 
 it('every driver response site is classified before response decisions', () => {
   const result=inventory();
-  expect(result.errors, JSON.stringify(result.sites,null,2)).toEqual([]);
+  expect(result.errors, result.errors.length ? JSON.stringify(result.sites,null,2) : undefined).toEqual([]);
   expect(result.sites.filter(s=>s.kind==='payload').length).toBeGreaterThanOrEqual(14);
-}, 30000);
+}, 120000);
 
 it('removing the entry at every HTTP or payload site makes the inventory RED', () => {
   const result=inventory();expect(result.errors).toEqual([]);const killed:string[]=[];

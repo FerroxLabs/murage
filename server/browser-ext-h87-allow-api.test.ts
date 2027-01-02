@@ -10,6 +10,8 @@ import { join } from "node:path";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { launchVerificationServer, type VerificationServer } from "../scripts/control-murage.ts";
 import { turnSecret } from "./turn-credential.ts";
+import { openSse } from "./testing/sse.ts";
+import { fixtureFileReceipt } from "./testing/fixture-file-receipt.ts";
 
 // The continuation's own words (index.ts continueBrowserApproval); the fake engine holds that turn open so it can be seen.
 const CONTINUED = "The owner allowed the step you were waiting on";
@@ -22,15 +24,21 @@ const api = async (method: string, path: string, body?: unknown) => {
 };
 const messages = async (thread: string) => fixtureMessageEvidence(join(fixture.info.dataDir, "messages.db"), (await api("GET", `/api/threads/${thread}/messages?limit=100`)).body.messages) as any[];
 const dump = () => { try { return existsSync(fixture.fixtureDumpPath) ? withTurnSecrets(JSON.parse(readFileSync(fixture.fixtureDumpPath, "utf8"))) : null; } catch { return null; } };
-/** Continuation turns the engine has started (one line each, FAKE_CLAUDE_HOLD_SEEN): the rows run one after another, so a row counts its own. */
-const continuations = () => { const file = join(fixture.info.dataDir, "continuations.log"); return existsSync(file) ? readFileSync(file, "utf8").split("\n").filter(Boolean).length : 0; };
+type HeldContinuation = { pid: number; threadId: string | null };
+const continuationFile = () => join(fixture.info.dataDir, "continuations.log");
+const holdsFor = (text: string, threadId: string) => text.split("\n").filter(Boolean)
+  .map(line => JSON.parse(line) as HeldContinuation).filter(hold => hold.threadId === threadId);
+const continuations = (threadId: string) => {
+  const file = continuationFile();
+  return existsSync(file) ? holdsFor(readFileSync(file, "utf8"), threadId).length : 0;
+};
 const busy = async (botId: string) => (await api("GET", "/api/bots")).body.bots.find((b: any) => b.id === botId)?.busy === true;
 beforeAll(async () => {
   fixture = await launchVerificationServer(process.env, undefined, { instrumentationSource: `const CONTINUED = ${JSON.stringify(CONTINUED)};
     const fs = await import('node:fs'); const path = await import('node:path');
     process.env.MURAGE_AGENT_BROWSER_PATH = process.execPath;
     process.env.FAKE_CLAUDE_DUMP_EACH_TURN = '1'; process.env.FAKE_CLAUDE_DUMP_HISTORY = path.join(process.env.MURAGE_DATA_DIR, 'turns.jsonl');
-    process.env.FAKE_CLAUDE_HOLD_MARKER = CONTINUED; process.env.FAKE_CLAUDE_HOLD_GATE = path.join(process.env.MURAGE_DATA_DIR, 'hold-gate-never'); process.env.FAKE_CLAUDE_HOLD_SEEN = path.join(process.env.MURAGE_DATA_DIR, 'continuations.log');
+    process.env.FAKE_CLAUDE_HOLD_MARKER = CONTINUED; process.env.FAKE_CLAUDE_HOLD_GATE = path.join(process.env.MURAGE_DATA_DIR, 'hold-gate-never'); process.env.FAKE_CLAUDE_HOLD_THREAD_SEEN = path.join(process.env.MURAGE_DATA_DIR, 'continuations.log');
     const file = path.join(process.env.MURAGE_DATA_DIR, 'config.json');
     const cfg = JSON.parse(fs.readFileSync(file, 'utf8')); cfg.features = { browser: true };
     fs.writeFileSync(file, JSON.stringify(cfg));
@@ -162,7 +170,7 @@ async function park(label: string, marker = "", projectCard?: "approval" | "setu
     const legacy = await fetch(fixture.info.url + "/api/internal/request-browser-connection", { method: "POST", headers, body: JSON.stringify({ fixture: "legacy-browser-setup", ownerMessageId, remembered: projectCard === "setup-continue" }) });
     expect(legacy.status).toBe(201);
     const { messageId } = await legacy.json() as { messageId: string };
-    return { bot, room, card: { messageId }, t0, mounted, seen: continuations() };
+    return { bot, room, card: { messageId }, t0, mounted, seen: continuations(threadId) };
   }
   expect((await rpc(mounted, "agent_browser_open", { url: "https://fixture.test/" })).status).toBe(200);
   expect((await rpc(mounted, "agent_browser_snapshot")).status).toBe(200);
@@ -174,13 +182,13 @@ async function park(label: string, marker = "", projectCard?: "approval" | "setu
   expect(parked.body).toContain("WAITING FOR THE OWNER");
   const card = (await messages(threadId)).find(m => m.card?.tool === "browser_extension_action" && !m.card.answered)?.card;
   expect(card?.requestId).toBeTruthy();
-  return { bot, room, card, t0, mounted, seen: continuations() };
+  return { bot, room, card, t0, mounted, seen: continuations(threadId) };
 }
 /** T0 ends as a turn ends (the engine finishes its reply), not by Stop. Settled = the bot went idle, or (an Allow already taken)
  *  the continuation took the bot at T0's idle release; the fixture holds that turn open, so idle is never seen then. */
-async function finish(botId: string, t0: any, seen: number) {
+async function finish(botId: string, threadId: string, t0: any, seen: number) {
   writeFileSync(join(fixture.fixtureFinishGateDir, String(t0.pid)), "finish");
-  await expect.poll(async () => continuations() > seen || !(await busy(botId)), { timeout: 20_000 }).toBe(true);
+  await expect.poll(async () => continuations(threadId) > seen || !(await busy(botId)), { timeout: 20_000 }).toBe(true);
 }
 const allow = (bot: any, card: any) => api("POST", `/api/bots/${bot.id}/respond`, { threadId: bot.threadId, requestId: card.requestId, behavior: "allow" });
 
@@ -192,11 +200,11 @@ function sawBrowserContinuation(marker: string, start: number) {
 it.skipIf(process.platform !== "linux").each(["approval", "setup-decline", "setup-continue"] as const)("Project Stop cancels a waiting browser %s continuation", async kind => {
   const { bot, room, card, t0, seen } = await park(`project-${kind}`, "", kind);
   const threadId = room!.threadId;
-  await finish(bot.id, t0, seen);
+  await finish(bot.id, threadId, t0, seen);
   const competing = `__fixture_hold_authority__ project browser competitor ${kind}`;
   expect((await api("POST", `/api/bots/${bot.id}/messages`, { text: competing })).status).toBe(202);
   await expect.poll(() => JSON.stringify(dump()?.prompt ?? ""), { timeout: 20_000 }).toContain(competing);
-  const competingTurn = dump();
+  const competingTurn = dump(), competingSeen = continuations(bot.threadId);
   expect(await busy(bot.id)).toBe(true);
   const answer = kind === "approval"
     ? await api("POST", `/api/threads/${threadId}/respond`, { requestId: card.requestId, behavior: "allow" })
@@ -206,12 +214,12 @@ it.skipIf(process.platform !== "linux").each(["approval", "setup-decline", "setu
   else expect(answer.body.setup).toMatchObject({ continueRequested: true, decision: kind === "setup-decline" ? "declined" : "accepted" });
   expect((await api("POST", `/api/groups/${room!.id}/project/control/stop`, {})).status).toBe(200);
   const start = readFileSync(join(fixture.info.dataDir, "turns.jsonl"), "utf8").trim().split("\n").length;
-  await finish(bot.id, competingTurn, seen);
+  await finish(bot.id, bot.threadId, competingTurn, competingSeen);
   const tick = (await api("POST", "/api/bots", { name: "Idle release fixture", modelSelection: { instanceId: "verification", model } })).body.bot;
   const tickText = `__fixture_hold_authority__ idle release ${kind}`;
   expect((await api("POST", `/api/bots/${tick.id}/messages`, { text: tickText })).status).toBe(202);
   await expect.poll(() => JSON.stringify(dump()?.prompt ?? ""), { timeout: 20_000 }).toContain(tickText);
-  await finish(tick.id, dump(), continuations());
+  await finish(tick.id, tick.threadId, dump(), continuations(tick.threadId));
 
   const marker = { approval: CONTINUED, "setup-decline": "The owner declined optional browser connection", "setup-continue": "The owner explicitly connected a browser profile and chose Continue" }[kind];
   const resumed = () => sawBrowserContinuation(marker, start);
@@ -222,7 +230,7 @@ it.skipIf(process.platform !== "linux").each(["approval", "setup-decline", "setu
 
 it.skipIf(process.platform !== "linux")("Project Stop cancels a browser continuation preparing its room", async () => {
   const { bot, room, card, t0, seen } = await park("project-preparing", "", "approval");
-  await finish(bot.id, t0, seen);
+  await finish(bot.id, room!.threadId, t0, seen);
   const start = readFileSync(join(fixture.info.dataDir, "turns.jsonl"), "utf8").trim().split("\n").length;
   const gate = join(fixture.info.dataDir, "browser-continuation-preparing");
   writeFileSync(gate, "hold");
@@ -250,7 +258,7 @@ const holdSetupOptIn = `
 
 it.skipIf(process.platform !== "linux")("Project Stop cancels a browser setup Continue waiting for profile setup", async () => {
   const { bot, room, card, t0, seen } = await park("project-opt-in", "", "setup-continue");
-  await finish(bot.id, t0, seen);
+  await finish(bot.id, room!.threadId, t0, seen);
   const start = readFileSync(join(fixture.info.dataDir, "turns.jsonl"), "utf8").trim().split("\n").length;
   const gate = join(fixture.info.dataDir, "browser-setup-continue-pending");
   const path = `/api/threads/${room!.threadId}/browser-setup/${card.messageId}`;
@@ -291,7 +299,7 @@ it.skipIf(process.platform !== "linux").each(["settlement", "replacement"])("Pro
   const { bot, room, card, t0, seen, mounted } = await park(phase, "", replacing ? "setup-continue" : "setup-decline");
   const threadId = room!.threadId;
   if (replacing) expect((await rpc(mounted, "agent_browser_open", { url: "https://fixture.test/" })).status).toBe(200);
-  await finish(bot.id, t0, seen);
+  await finish(bot.id, threadId, t0, seen);
   if (replacing) {
     const endpoint = `/api/bots/${bot.id}/browser-extension`;
     const binding = (await api("GET", endpoint)).body.bindings.findLast((entry: any) => entry.threadId === threadId);
@@ -322,9 +330,9 @@ it.skipIf(process.platform !== "linux").each(["settlement", "replacement"])("Pro
 
 /** The pass bar: the task continued (once), or the card the owner sees is already closed with words. Either way never a 500. */
 async function honoured(bot: any, card: any, answer: { status: number; body: any }, seen: number) {
-  try { await expect.poll(continuations, { timeout: 15_000 }).toBeGreaterThan(seen); } catch { /* checked below */ }
+  try { await expect.poll(() => continuations(bot.threadId), { timeout: 15_000 }).toBeGreaterThan(seen); } catch { /* checked below */ }
   await new Promise(resolve => setTimeout(resolve, 2000));
-  const started = continuations() - seen, ok = started === 1;
+  const started = continuations(bot.threadId) - seen, ok = started === 1;
   const shown = (await messages(bot.threadId)).find(m => m.card?.requestId === card.requestId)?.card;
   console.log(`H87 ${JSON.stringify({ answer, started, shown: shown && { answered: shown.answered, dismissed: shown.dismissed, held: shown.held } })}`);
   return { answer: answer.status, outcome: ok ? "continued" : started > 1 ? "continued-twice" : shown?.dismissed === true && answer.status !== 200 ? "closed-with-words" : "nothing-happened" };
@@ -332,7 +340,7 @@ async function honoured(bot: any, card: any, answer: { status: number; body: any
 
 it.skipIf(process.platform !== "linux")("H87 order A: an Allow after the raising turn ended continues the task", async () => {
   const { bot, card, t0, seen } = await park("A");
-  await finish(bot.id, t0, seen);
+  await finish(bot.id, bot.threadId, t0, seen);
   const result = await honoured(bot, card, await allow(bot, card), seen);
   expect(result).toEqual({ answer: 200, outcome: "continued" });
 }, 120_000);
@@ -342,7 +350,7 @@ it.skipIf(process.platform !== "linux")("H87 order B: an Allow inside the raisin
   const answer = await allow(bot, card);
   // setup: the Allow was taken while T0 still runs (the bot is busy, so the continuation must wait for the turn to end)
   expect(answer).toMatchObject({ status: 200, body: { outcome: "allowed-once" } });
-  await finish(bot.id, t0, seen);
+  await finish(bot.id, bot.threadId, t0, seen);
   const result = await honoured(bot, card, answer, seen);
   expect(result).toEqual({ answer: 200, outcome: "continued" });
 }, 120_000);
@@ -388,10 +396,11 @@ it.skipIf(process.platform !== "linux")("H87 order E (FABLE :21594): an Allow in
   expect(answer).toMatchObject({ status: 200, body: { outcome: "allowed-once" } });
   // the owner presses Stop (POST /api/bots/:id/interrupt -> interruptDirectThread)
   const stop = await api("POST", `/api/bots/${bot.id}/interrupt`, { threadId: bot.threadId });
-  try { await expect.poll(continuations, { timeout: 8_000 }).toBeGreaterThan(seen); } catch { /* checked below */ }
+  try { await expect.poll(() => continuations(bot.threadId), { timeout: 8_000 }).toBeGreaterThan(seen); } catch { /* checked below */ }
   const shown = (await messages(bot.threadId)).find(m => m.card?.requestId === card.requestId)?.card;
-  console.log(`H87 E ${JSON.stringify({ stop: stop.status, started: continuations() - seen, shown: shown && { answered: shown.answered, dismissed: shown.dismissed } })}`);
-  expect({ stop: stop.status, started: continuations() - seen }).toEqual({ stop: 200, started: 0 });
+  const started = continuations(bot.threadId) - seen;
+  console.log(`H87 E ${JSON.stringify({ stop: stop.status, started, shown: shown && { answered: shown.answered, dismissed: shown.dismissed } })}`);
+  expect({ stop: stop.status, started }).toEqual({ stop: 200, started: 0 });
 }, 120_000);
 
 // Row G is FABLE :21594's witness: the same Allow-then-Stop as row E, on an engine whose turn settles before the Stop's interrupt returns
@@ -417,10 +426,12 @@ it.skipIf(process.platform !== "linux")("H87 order G (FABLE :21594): an Allow in
 /** Continuation turns started, held or not: distinct engine processes whose turn-start dump (FAKE_CLAUDE_DUMP_HISTORY, written before
  *  the hold) carries the continuation's words. A held turn dumps again when the hold opens (same pid), so pids are counted, not lines. */
 const continuationStarts = () => { const file = join(fixture.info.dataDir, "turns.jsonl"); return existsSync(file) ? new Set(readFileSync(file, "utf8").split("\n").filter(line => line.includes(CONTINUED)).map(line => JSON.parse(line).pid)).size : 0; };
-// Row F is the last held-continuation case: it opens the hold gate, which any later continuation would skip.
-it.skipIf(process.platform !== "linux")("H87 order F (ASTRA :21593): two Allows inside one turn both continue, the second after the first ends", async () => {
+// Row F is the last held-continuation case. Each prompt releases its own hold after its receipt.
+it.skipIf(process.platform !== "linux")("H87 order F (ASTRA :21593): two Allows inside one turn both continue, the second after the first ends", async ({ onTestFinished }) => {
   const { bot, card, t0, mounted, seen } = await park("F");
-  const starts = continuationStarts();
+  const stream = await openSse(fixture.info.url + "/api/events", headers);
+  const gate = join(fixture.info.dataDir, "hold-gate-never");
+  onTestFinished(() => { writeFileSync(gate, ""); stream.close(); });
   // setup: a second click in the same turn parks on a second step card
   const shortWait = join(fixture.info.dataDir, "short-approval-wait");
   writeFileSync(shortWait, "");
@@ -429,23 +440,43 @@ it.skipIf(process.platform !== "linux")("H87 order F (ASTRA :21593): two Allows 
   expect(second?.requestId).toBeTruthy();
   // setup: both Allows are taken while T0 still runs, so both continuations wait for T0's idle release, where one drain fires both
   for (const c of [card, second]) expect(await allow(bot, c)).toMatchObject({ status: 200, body: { outcome: "allowed-once" } });
-  await finish(bot.id, t0, seen);
-  try { await expect.poll(continuations, { timeout: 15_000 }).toBeGreaterThan(seen); } catch { /* checked below */ }
-  // the first continuation ends as a turn ends; the second must start at its idle release
-  const first = continuations() > seen ? readFileSync(join(fixture.info.dataDir, "continuations.log"), "utf8").split("\n").filter(Boolean).at(-1) : undefined;
-  writeFileSync(join(fixture.info.dataDir, "hold-gate-never"), "");
-  if (first) writeFileSync(join(fixture.fixtureFinishGateDir, first), "finish");
-  try { await expect.poll(() => continuationStarts() - starts, { timeout: 15_000 }).toBeGreaterThan(1); } catch { /* checked below */ }
-  await new Promise(resolve => setTimeout(resolve, 2000));
-  console.log(`H87 F ${JSON.stringify({ seen, first, started: continuationStarts() - starts })}`);
-  expect({ started: continuationStarts() - starts }).toEqual({ started: 2 });
+  const starts = (frame: any) => frame.kind === "runtime" && frame.event.threadId === bot.threadId &&
+    frame.event.type === "turn.started" && frame.event.generation > 0;
+  const completed = (generation: number) => (frame: any) => frame.kind === "runtime" && frame.event.threadId === bot.threadId &&
+    frame.event.type === "turn.completed" && frame.event.generation === generation && frame.event.ok === true;
+  const heldPid = async (count: number) => {
+    const text = await fixtureFileReceipt(continuationFile(), body => holdsFor(body, bot.threadId).length >= count);
+    const held = holdsFor(text, bot.threadId);
+    expect(held).toHaveLength(count);
+    const { pid } = held.at(-1)!;
+    expect(pid).toBeGreaterThan(0);
+    return pid;
+  };
+  const finishHeld = (pid: number) => {
+    writeFileSync(join(fixture.fixtureFinishGateDir, String(pid)), "finish");
+    writeFileSync(`${gate}.${pid}.${bot.threadId}`, "");
+  };
+  await finish(bot.id, bot.threadId, t0, seen);
+  // The fake CLI writes the hold receipt only when this prompt carries the continuation.
+  const firstPid = await heldPid(seen + 1);
+  const first = await stream.until(starts, 120_000);
+  finishHeld(firstPid);
+
+  const firstEnd = await stream.until(completed(first.event.generation), 120_000);
+  const secondStart = await stream.until(frame => starts(frame) && frame.event.generation !== first.event.generation, 120_000);
+  expect(stream.frames.indexOf(secondStart)).toBeGreaterThan(stream.frames.indexOf(firstEnd));
+  finishHeld(await heldPid(seen + 2));
+  await stream.until(completed(secondStart.event.generation), 120_000);
+  expect(continuations(bot.threadId)).toBe(seen + 2);
+  expect([...new Set(stream.frames.filter(starts).map(frame => frame.event.generation))])
+    .toEqual([first.event.generation, secondStart.event.generation]);
 }, 120_000);
 
 // Area E D3 refusal. MAIN :26063 requires a real answered card, zero provider writes and one visible retry line.
 it.skipIf(process.platform !== "linux")("a held card without a stored task refuses its last rebuild with one retry line and zero writes", async () => {
   expect((await api("POST", "/api/memory/action", { action: "configure", mode: "active" })).status).toBe(200);
   const { bot, card, t0, seen } = await park("last-rebuild");
-  await finish(bot.id, t0, seen);
+  await finish(bot.id, bot.threadId, t0, seen);
   const promptWrites = () => readFileSync(join(fixture.info.dataDir, "turns.jsonl"), "utf8").split("\n").filter(Boolean).length;
   const before = promptWrites();
   expect(before).toBeGreaterThan(0);

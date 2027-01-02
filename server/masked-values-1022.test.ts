@@ -450,6 +450,12 @@ describe("1.0.22 cause B, unit rows (design 2.1-2.3)", () => {
     const view = recorder.view();
     expect(view.complete).toBe(true);
     expect(view.values.map(v => v.norm).filter(norm => [V.toLowerCase(), "admin", "correcthorsebatterystaple"].includes(norm))).toEqual([V.toLowerCase(), "admin", "correcthorsebatterystaple"]);
+    // a rebuilt attempt keeps which values were recorded as a line of words
+    const spacedOf = (of: typeof view) => of.values.filter(v => v.spaced === true).map(v => v.norm);
+    const rebuilt = m.createMaskedValueRecorder();
+    rebuilt.carryFrom(view);
+    expect(spacedOf(view)).toContain("correcthorsebatterystaple");
+    expect(spacedOf(rebuilt.view())).toEqual(spacedOf(view));
     expect(repeatsMaskedValue(view, `it is ${V}`)).toBe(true);
     expect(repeatsMaskedValue(view, `ends ${V.slice(-8)}`)).toBe(true);                 // PART, mixed
     expect(repeatsMaskedValue(view, "the horse battery is flat")).toBe(true);            // PART, single class (12 chars)

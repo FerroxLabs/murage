@@ -246,14 +246,31 @@ describe("Astra 1015 review fixes", () => {
     expect(store.bot(other.id)!.engineAutoPicked).toBeUndefined();
   });
 
+  it("tracks only live backup chats through a reload, a busy chat and a return to the bot", () => {
+    const store = new Store(() => EMPTY);
+    const bot = store.createBot({ name: "Scout", modelSelection: CLAUDE }, { seedMessages: false });
+    const sibling = store.createTask(bot.id, undefined, false)!;
+    const active = () => [...store.tasksOnBackup(bot)].map(task => task.threadId);
+    store.patchTask(bot.id, sibling.threadId, { modelSelection: FUIGO, limitFailover: "reserve" });
+    expect(active()).toEqual([sibling.threadId]);
+    const reopened = new Store(() => EMPTY);
+    expect([...reopened.tasksOnBackup(reopened.bot(bot.id)!)].map(task => task.threadId)).toEqual([sibling.threadId]);
+    store.followBotModel(bot.id, thread => thread === sibling.threadId);
+    expect(active()).toEqual([sibling.threadId]);
+    store.followBotModel(bot.id, () => false);
+    expect(active()).toEqual([]);
+  });
+
   it("a chat back to following its bot loses its pick and failover marker live, on the held task too", () => {
     const store = new Store(() => EMPTY);
     const bot = store.createBot({ name: "B", modelSelection: CLAUDE }, { seedMessages: false });
     store.patchTask(bot.id, bot.threadId, { modelSelection: FUIGO, limitFailover: "row-1" });
     const held = store.taskByThread(bot.id, bot.threadId)!;
+    expect([...store.tasksOnBackup(bot)]).toEqual([held]);
     store.patchTask(bot.id, bot.threadId, { modelSelection: undefined, limitFailover: undefined });
     expect(held.modelSelection).toBeUndefined();
     expect(held.limitFailover).toBeUndefined();
+    expect([...store.tasksOnBackup(bot)]).toEqual([]);
     expect(onDisk(bot.id).tasks!.find(task => task.threadId === bot.threadId)!.modelSelection).toBeUndefined();
   });
 });

@@ -1,5 +1,7 @@
 import { fluxRouteFor, registerBusyloopPayloadSite } from "../../shared/flux-route.ts";
-import { classifyFluxRefusal } from "../../shared/flux-refusal.ts";
+import { fluxCheckLine } from "../../shared/flux-refusal-copy.ts";
+import { voice402 } from "./refusal-body.ts";
+import { isFluxCheckReason, type FluxCheckReason } from "../../shared/flux-refusal.ts";
 // The voice host: the fast half of a call.
 //
 // A call used to wait for the bot's engine (Claude Code, Codex, Fuigo) to
@@ -30,8 +32,8 @@ import { classifyFluxRefusal } from "../../shared/flux-refusal.ts";
 // its OpenAI-compatible endpoint. Runs on the HARNESS, never the renderer:
 // keys must not leave the server.
 import { readCallPresentation, type ProtectedPresentation, type PresentationFields } from "../tts/call-presentation.ts";
-import { fluxCallHeadersVia } from "../flux-memory-headers.ts";
-import { isBudgetReached, markBudgetReached, isVoiceBudgetFrame, isUnavailable, markUnavailable, notPermitted, VoiceUnavailable, type VoiceEndpoint } from "./voice-routes.ts";
+import { checkFluxPageReply, fluxCallHeadersVia, fluxPageFor } from "../flux-memory-headers.ts";
+import { isBudgetReached, markBudgetReached, voiceFrameRefusal, isUnavailable, markUnavailable, notPermitted, VoiceUnavailable, type VoiceEndpoint } from "./voice-routes.ts";
 import { firstClauseBreak, firstClauseEnd, splitFirstClause, splitLong, splitSentences } from "../tts/speech-text.ts";
 import { compileSpeechSource, MAX_SOURCE_BYTES, REST_ON_SCREEN } from "../tts/speech-source.ts";
 import { optionBCut } from "../tts/speech-source-option-b.ts";
@@ -148,7 +150,7 @@ export type VoiceHostEvent =
   | { type: "done" }
   | { type: "error"; reason: VoiceHostFailure; message: string };
 
-export type VoiceHostFailure = "budget" | "key" | "auth" | "premium" | "unavailable" | "rate_limit" | "timeout" | "upstream";
+export type VoiceHostFailure = FluxCheckReason | "budget" | "key" | "auth" | "premium" | "unavailable" | "rate_limit" | "timeout" | "upstream";
 
 /** Each thread message in the host's snapshot (voice-host-route.ts keeps
  *  the newest RECENT_MESSAGES of them). */
@@ -422,10 +424,16 @@ interface LookupOutcome { done: boolean; citations?: string[]; searches?: number
 
 const isBudgetReachedNow = (endpoint: VoiceEndpoint) => isBudgetReached(endpoint);
 const BUDGET_EVENT = { type: "error", reason: "budget", message: "This key has reached its budget." } as const;
-class VoiceBudgetReached extends Error {}
+class VoiceRefused extends Error {
+  readonly event: VoiceHostEvent;
+  constructor(reason?: FluxCheckReason) {
+    super();
+    this.event = reason ? { type: "error", reason, message: fluxCheckLine(reason) } : BUDGET_EVENT;
+  }
+}
 function rememberBudget(endpoint: VoiceEndpoint): never {
   markBudgetReached(endpoint);
-  throw new VoiceBudgetReached();
+  throw new VoiceRefused();
 }
 
 /** Read an OpenAI-shaped streaming completion into text and tool pieces.
@@ -454,7 +462,11 @@ async function* readCompletion(body: ReadableStream<Uint8Array>, lookup?: Lookup
         } catch {
           continue;
         }
-        if (endpoint?.via === "flux" && isVoiceBudgetFrame(frame)) rememberBudget(endpoint);
+        if (endpoint?.via === "flux") {
+          const refusal = voiceFrameRefusal(frame);
+          if (refusal === "budget") rememberBudget(endpoint);
+          if (refusal) throw new VoiceRefused(refusal);
+        }
         if (frame?.object === "flux.voice.lookup.error") throw new Error(`lookup failed: ${frame?.error?.code ?? "unknown"}`);
         if (frame?.object === "flux.voice.lookup.done") {
           if (lookup) {
@@ -654,7 +666,10 @@ function failure(status: number, provider = "Flux", said = ""): { reason: VoiceH
   // the key is fine; this feature is not switched on for it
   if (status === 403 && notPermitted(said)) return { reason: "unavailable", message: `Fast replies on calls are not switched on for this ${provider} key yet.` };
   if (status === 401 || status === 403) return { reason: "auth", message: `${provider} rejected the saved key.` };
-  if (provider === "Flux" && status === 402 && classifyFluxRefusal(status, said) === "budget") return BUDGET_EVENT;
+  if (provider === "Flux" && status === 402) {
+    if (isFluxCheckReason(said)) return { reason: said, message: fluxCheckLine(said) };
+    if (said !== "premium_locked") return BUDGET_EVENT;
+  }
   if (status === 402) return { reason: "premium", message: `Fast replies on calls need ${plan}.` };
   if (status === 404) return { reason: "unavailable", message: `Fast replies on calls are not available for this ${provider} account.` };
   if (status === 429) return { reason: "rate_limit", message: `${provider} is rate-limiting this account.` };
@@ -677,6 +692,11 @@ async function logRefusal(res: Response, provider: string): Promise<string> {
   const providers: Record<string, string> = { Flux: "flux", xAI: "xai", OpenAI: "openai", Anthropic: "anthropic", Groq: "groq", OpenRouter: "openrouter" };
   console.warn(`[voice-host] refusal provider=${providers[provider] ?? "unknown"} status=${res.status}`);
   // Only a fixed classification leaves this volatile bounded reader. No body or exception is logged.
+  if (provider === "Flux" && res.status === 402) {
+    const reason = await voice402(res);
+    if (isFluxCheckReason(reason)) return reason;
+    return reason === "premium" ? "premium_locked" : "key_budget_reached";
+  }
   const reader = res.body?.getReader();
   if (!reader) return "";
   let text = "";
@@ -689,11 +709,6 @@ async function logRefusal(res: Response, provider: string): Promise<string> {
       bytes += part.value.byteLength;
       if (bytes > 16_384) break;
       text += decoder.decode(part.value, { stream: true });
-    }
-    if (provider === "Flux") {
-      const classification = classifyFluxRefusal(res.status, text);
-      if (classification === "premium") return "premium_locked";
-      if (classification === "budget") return "key_budget_reached";
     }
     return notPermitted(text) ? "not permitted to use" : "";
   } catch { return ""; }
@@ -718,7 +733,7 @@ export async function warmVoiceHost(host: VoiceEndpoint | null, fetchImpl: typeo
   if (host.via === "flux") await authorizeFluxDispatch(host.key); // spend gate
   await fetchImpl(fluxRouteFor(`${host.baseUrl}/chat/completions`).requestUrl, {
     method: "POST",
-    headers: { authorization: `Bearer ${host.key}`, "content-type": "application/json", ...fluxCallHeadersVia("voice-host", host.via) },
+    headers: { authorization: `Bearer ${host.key}`, "content-type": "application/json", ...fluxCallHeadersVia("voice-host", host.via, undefined, host.model) },
     body: JSON.stringify({
       model: host.model,
       messages: [{ role: "user", content: "Say ok." }],
@@ -728,7 +743,7 @@ export async function warmVoiceHost(host: VoiceEndpoint | null, fetchImpl: typeo
   })
     .then(async (res) => {
       if (host.via === "flux" && res.status === 402) {
-        if (classifyFluxRefusal(res.status, await res.text()) === "budget") markBudgetReached(host);
+        if (await logRefusal(res, "Flux") === "key_budget_reached") markBudgetReached(host);
       } else await res.body?.cancel();
     })
     .catch(() => undefined);
@@ -868,7 +883,7 @@ async function* lookupText(query: string, endpoint: VoiceEndpoint, call: typeof 
     }
   } catch (error) {
     // A budget refusal ends the turn whatever arrived before it: it is never an incomplete answer to be kept.
-    if (error instanceof VoiceBudgetReached || error instanceof LookupRefused) throw error;
+    if (error instanceof VoiceRefused || error instanceof LookupRefused) throw error;
     if (bytes) throw new IncompleteLookup("lookup output discarded");
     throw error;
   }
@@ -879,7 +894,7 @@ async function* lookupText(query: string, endpoint: VoiceEndpoint, call: typeof 
 }
 
 async function* rawLookupText(query: string, endpoint: VoiceEndpoint, call: typeof fetch, signal: AbortSignal): AsyncGenerator<string> {
-  if (isBudgetReached(endpoint)) throw new VoiceBudgetReached();
+  if (isBudgetReached(endpoint)) throw new VoiceRefused();
   const post = (path: string, body: unknown, headers: Record<string, string> = {}) =>
     call(`${endpoint.baseUrl}${path}`, {
       method: "POST",
@@ -896,7 +911,8 @@ async function* rawLookupText(query: string, endpoint: VoiceEndpoint, call: type
       const said = await logRefusal(res, providerName(endpoint));
       // a valid key this account may not use lookups with: the next source
       if (res.status === 403 && notPermitted(said)) throw new VoiceUnavailable("Flux lookups aren't switched on for this key yet.");
-      if (endpoint.via === "flux" && res.status === 402 && classifyFluxRefusal(res.status, said) === "budget") rememberBudget(endpoint);
+      if (isFluxCheckReason(said)) throw new VoiceRefused(said);
+      if (res.status === 402 && said !== "premium_locked") rememberBudget(endpoint);
       throw new Error(`lookup ${res.status}`);
     }
     // HTTP 200 and [DONE] alone are not success. Only the lookup completion
@@ -1069,7 +1085,7 @@ async function* hostTurn(options: VoiceHostOptions & PresentationFields, timing:
         if (host.via === "flux") await authorizeFluxDispatch(host.key); // spend gate
         res = await call(`${host.baseUrl}/chat/completions`, {
           method: "POST",
-          headers: { authorization: `Bearer ${host.key}`, "content-type": "application/json", ...fluxCallHeadersVia("voice-host", host.via) },
+          headers: { authorization: `Bearer ${host.key}`, "content-type": "application/json", ...fluxCallHeadersVia("voice-host", host.via, undefined, host.model) },
           body,
           signal: mine.signal,
         });
@@ -1081,6 +1097,7 @@ async function* hostTurn(options: VoiceHostOptions & PresentationFields, timing:
         return;
       }
       timing.headersMs = Date.now() - clock.start;
+      if (host.via === "flux") checkFluxPageReply(res, fluxPageFor(host.model));
       if (!res.ok || !res.body) {
         clearTimeout(firstToken);
         const said = await logRefusal(res, providerName(host));
@@ -1099,7 +1116,7 @@ async function* hostTurn(options: VoiceHostOptions & PresentationFields, timing:
       try {
         first = await parts.next();
       } catch (error) {
-        if (error instanceof VoiceBudgetReached) { yield BUDGET_EVENT; return; }
+        if (error instanceof VoiceRefused) { yield error.event; return; }
         clearTimeout(firstToken);
         if (options.signal?.aborted) return;
         if (isBudgetReached(host)) { yield BUDGET_EVENT; return; }
@@ -1142,7 +1159,7 @@ async function* hostTurn(options: VoiceHostOptions & PresentationFields, timing:
         }
       }
     } catch (error) {
-      if (error instanceof VoiceBudgetReached) { yield BUDGET_EVENT; return; }
+      if (error instanceof VoiceRefused) { yield error.event; return; }
       if (options.signal?.aborted) return;
       if (idled) {
         // hung mid-reply: what was said stands, ended on a whole sentence. A
@@ -1253,7 +1270,7 @@ async function* hostTurn(options: VoiceHostOptions & PresentationFields, timing:
             yield releaseSentence(sentence);
           }
         } catch (error) {
-          if (error instanceof VoiceBudgetReached) { yield BUDGET_EVENT; return; }
+          if (error instanceof VoiceRefused) { yield error.event; return; }
           if (error instanceof IncompleteLookup) answered = true;
           // judged below: an answer already begun is kept, none is handed down.
           // Whole sentences that arrived before the failure are still said;
@@ -1395,7 +1412,7 @@ export async function* runVoiceBrief(input: VoiceBriefOptions): AsyncGenerator<V
       if (host.via === "flux") await authorizeFluxDispatch(host.key); // spend gate
       res = await call(`${host.baseUrl}/chat/completions`, {
         method: "POST",
-        headers: { authorization: `Bearer ${host.key}`, "content-type": "application/json", ...fluxCallHeadersVia("voice-host", host.via) },
+        headers: { authorization: `Bearer ${host.key}`, "content-type": "application/json", ...fluxCallHeadersVia("voice-host", host.via, undefined, host.model) },
         body: JSON.stringify({
           model: host.model,
           messages: [
@@ -1414,6 +1431,7 @@ export async function* runVoiceBrief(input: VoiceBriefOptions): AsyncGenerator<V
       if (!options.signal?.aborted) yield { type: "error", reason: "upstream", message: "Couldn't reach the fast model." };
       return;
     }
+    if (host.via === "flux") checkFluxPageReply(res, fluxPageFor(host.model));
     if (!res.ok || !res.body) {
       const said = await logRefusal(res, providerName(host));
       const refused = failure(res.status, providerName(host), said);
@@ -1430,7 +1448,7 @@ export async function* runVoiceBrief(input: VoiceBriefOptions): AsyncGenerator<V
         else if (part.kind === "finish") capped = part.reason === "length";
       }
     } catch (error) {
-      if (error instanceof VoiceBudgetReached) { yield BUDGET_EVENT; return; }
+      if (error instanceof VoiceRefused) { yield error.event; return; }
       if (!options.signal?.aborted) yield { type: "error", reason: "upstream", message: "The brief was cut off." };
       return;
     }

@@ -11,7 +11,8 @@
 //
 // Production never loads this file: it is not in the packaged server, and only a test that passes it to `--import`
 // with the variable set turns it on. It reads no input from a turn, a bot or a request.
-import { register } from "node:module";
+import { registerHooks } from "node:module";
 import { isMainThread } from "node:worker_threads";
+import { load } from "./recall-skip-loader.mjs";
 
-if (isMainThread && process.env.MURAGE_TEST_RECALL_SKIP === "1") register("./recall-skip-loader.mjs", import.meta.url);
+if (isMainThread && process.env.MURAGE_TEST_RECALL_SKIP === "1") registerHooks({ load });

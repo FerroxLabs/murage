@@ -2,7 +2,11 @@
 // The boot-session identifier per OS: the macOS sysctl branch, and that nothing but a well-formed identifier ever counts as a boot proof.
 import { beforeEach, expect, it, vi } from "vitest";
 
-const sysctl = vi.hoisted(() => ({ calls: [] as Array<{ file: string; args: readonly string[] }>, answer: (): string => "" }));
+const sysctl = vi.hoisted(() => {
+  // The shared setup reaches bootId through the memory store before this file installs its mock.
+  vi.resetModules();
+  return { calls: [] as Array<{ file: string; args: readonly string[] }>, answer: (): string => "" };
+});
 vi.mock("node:child_process", async importOriginal => {
   const real = await importOriginal<typeof import("node:child_process")>();
   return { ...real, execFileSync: (file: string, args: readonly string[]) => { sysctl.calls.push({ file, args }); return sysctl.answer(); } };

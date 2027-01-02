@@ -57,6 +57,12 @@ async function emptyCatalog(page: import("@playwright/test").Page) {
   await page.route("**/api/team-library/catalog", route => route.fulfill({ json: { teams: [], repositoryUrl: "" } }));
   await page.route("**/api/library/browse", route => route.fulfill({ json: { facets: [], totalSkills: 0 } }));
 }
+async function researcher(page: import("@playwright/test").Page) {
+  const bot = page.getByRole("checkbox", { name: "Researcher", exact: true });
+  await expect(bot).toHaveAccessibleDescription("Required skills: research");
+  return bot;
+}
+
 test("desktop ZIP picker selects exact content and updates the existing workspace after reviewed import", async ({ page }, info) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.addInitScript(() => { (window as any).muragebox = { getPathForFile: () => "/fixture/selected.zip" }; });
@@ -70,12 +76,12 @@ test("desktop ZIP picker selects exact content and updates the existing workspac
     return route.fulfill({ json: { bots: [{ id: "fresh-bot", name: "Researcher", composio: false, computer: "off", browser: false }], groups: [], routines: [] } });
   });
   await page.goto(origin + "/__bundle");
-  await page.getByRole("tab", { name: "Import" }).click();
+  await page.getByRole("radio", { name: "Import", exact: true }).click();
   await page.locator('input[type="file"]').setInputFiles({ name: "selected.zip", mimeType: "application/zip", buffer: Buffer.from("fixture-path-only") });
   const dialog = page.getByRole("dialog", { name: "Import selected package contents" });
   await expect(dialog).toBeVisible();
   await expect(dialog.getByRole("button", { name: "Preview selection" })).toBeDisabled();
-  await dialog.getByRole("checkbox", { name: /^Researcher Required skills/ }).check();
+  await (await researcher(page)).check();
   await dialog.getByRole("checkbox", { name: /^Research skill/ }).check();
   await dialog.getByRole("checkbox", { name: "Researcher instructions", exact: true }).check();
   await dialog.getByRole("button", { name: "Preview selection" }).click();
@@ -103,7 +109,7 @@ test("warning acknowledgement resets after stale import and dependencies require
     return route.fulfill({ json: reply });
   });
   await page.goto(origin + "/__bundle?direct=1");
-  await page.getByRole("checkbox", { name: /^Researcher Required skills/ }).check();
+  await (await researcher(page)).check();
   await page.getByRole("button", { name: "Preview selection" }).click();
   await expect(page.getByRole("alert")).toContainText("Select the missing dependencies");
   await expect(page.getByRole("button", { name: "Import package" })).toBeDisabled();
@@ -114,7 +120,7 @@ test("warning acknowledgement resets after stale import and dependencies require
   await page.getByRole("button", { name: "Import package" }).click();
   await expect(page.getByRole("alert")).toContainText("Check the workspace");
   await expect(page.getByRole("button", { name: "Import package" })).toHaveCount(0);
-  await expect(page.getByRole("checkbox", { name: /^Researcher Required skills/ })).not.toBeChecked();
+  await expect((await researcher(page))).not.toBeChecked();
 });
 
 test("blocked options cannot expose candidate content or proceed; browser-only file picker explains the missing native path", async ({ page }) => {
@@ -125,7 +131,7 @@ test("blocked options cannot expose candidate content or proceed; browser-only f
   await expect(page.getByText("FAKE_SECRET_MUST_NOT_RENDER")).toHaveCount(0);
   await emptyCatalog(page);
   await page.goto(origin + "/__bundle");
-  await page.getByRole("tab", { name: "Import" }).click();
+  await page.getByRole("radio", { name: "Import", exact: true }).click();
   await page.locator('input[type="file"]').setInputFiles({ name: "selected.zip", mimeType: "application/zip", buffer: Buffer.from("fixture") });
   await expect(page.getByRole("alert")).toContainText("Murage desktop app");
   await expect(page.getByRole("dialog", { name: "Import selected package contents" })).toHaveCount(0);
@@ -141,7 +147,7 @@ test("version comparison describes the prior selection and omitted content witho
     ] },
   } }));
   await page.goto(origin + "/__bundle?direct=1");
-  await page.getByRole("checkbox", { name: /^Researcher Required skills/ }).check();
+  await (await researcher(page)).check();
   await page.getByRole("button", { name: "Preview selection" }).click();
   const comparison = page.getByRole("region", { name: "Package version comparison" });
   await expect(comparison).toContainText("Last imported selection: 1.0.0");
@@ -166,7 +172,7 @@ test("unavailable comparison stays explicit and blocked previews suppress all ve
       : { status: "unavailable", incomingRelease: "1.1.0", changes: [] },
   } }));
   await page.goto(origin + "/__bundle?direct=1");
-  await page.getByRole("checkbox", { name: /^Researcher Required skills/ }).check();
+  await (await researcher(page)).check();
   await page.getByRole("button", { name: "Preview selection" }).click();
   const comparison = page.getByRole("region", { name: "Package version comparison" });
   await expect(comparison).toContainText("prior version lacks saved comparison data");

@@ -8,6 +8,7 @@ import { readFileSync } from "node:fs";
 import { EventEmitter } from "node:events";
 import vm from "node:vm";
 import path from "node:path";
+import { guardSettingsWindowClose } from "./window-chrome.mjs";
 import {
   SPLASH_FADE_AT_MS, SPLASH_FADE_MS, SPLASH_GRACE_MS, SPLASH_MIN_DWELL_MS, createStartupSplash, splashMode,
 } from "./startup-splash.mjs";
@@ -197,6 +198,7 @@ function windowFixture({ quiet = false, onUserClose } = {}) {
     screen: { getPrimaryDisplay: () => ({ id: 1, workArea: {} }), getAllDisplays: () => [] },
     resolveWindowState: () => ({ bounds: {} }), readWindowState: noop, readPersistedSkin: noop,
     nativeTheme: {}, skinChrome: () => ({}), windowChromeOptions: () => ({}), APP_ICON: "",
+    guardSettingsWindowClose,
     path, __dirname: "/fixture", process: { platform: "linux", env: {} },
     rendererOriginArguments: () => [], trustedRendererOrigin: noop, cloudHome: null, cloudLive: {},
     slog: noop, desktopMark: (name) => marks.push([name, f.clock.now]), startupSplash: f.splash,
@@ -343,11 +345,14 @@ function launch(t, { mode = "tip", language = "en", skin = "dark", loadFails = f
   const ctx = vm.createContext({
     createStartupSplash: opts => createStartupSplash({ ...opts, timers: clock.timers }),
     BrowserWindow: Window, nativeTheme: { shouldUseDarkColors: false }, readPersistedSkin: () => skin,
-    app: Object.assign(new EventEmitter(), { isPackaged: true, getLocale: () => language, quit: () => events.push("quit") }),
+    app: Object.assign(new EventEmitter(), {
+      isPackaged: true, getLocale: () => language, quit: () => events.push("quit"),
+      getPath(name) { assert.equal(name, "userData"); return "/fixture/profile"; },
+    }),
     process: { platform: "darwin", uptime: () => 0 }, mode, picture: null, APP_ICON: "", splashVersion: () => "1.0.28", reducedMotion: true,
     desktopMark: noop, startupSplash: null, startupIpc: { requestWhatsNew: () => events.push("new") },
     setTimeout: fn => fn(), desktopShutdownStarted: false,
-    serverStartFailureCode: null, serverReady: false, desktopDataDir: null, updateRecoveryDescriptor: null,
+    serverStartFailureCode: null, serverReady: false, desktopDataDir: null, desktopRequestedDataDir: null, updateRecoveryDescriptor: null,
     backgroundLifecycle: null, startupSplashClosing: false, startupDecisionPending: false, desktopStartupFulfilled: true, mainWindow: null,
     deferredStartup: { size: 0, presented: noop }, updateRecoveryWords: () => ({}), backupScheduleHost: null,
     returnAuthority: {}, explicitBackupReturn, returnToWorkspaceAfterBackup: { retry: retry ?? (() => events.push("retry")) },

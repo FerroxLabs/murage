@@ -35,7 +35,7 @@ const job = (name, conclusion = "success") => ({ name, conclusion });
 /** A complete run, as the jobs API listed 41242047729: the non-blocking and scoped jobs are there too. */
 const fullJobs = () => [
   ...neededJobs.map(name => job(name)),
-  ...[1, 2, 3, 4, 5].map(shard => job(`extended (non-blocking) ${shard}/5 (Ubuntu)`)),
+  ...ci.jobs.extended.strategy.matrix.extended_shard.map(id => job(ci.jobs.extended.name.replace("${{ matrix.extended_shard }}", id))),
   job("Scoped Ubuntu human confirmation", "skipped"),
   job(ci.jobs.required.name),
 ];
@@ -53,7 +53,7 @@ const scopedJobs = () => [
   job("control-plane check + workerd tests + dry run"),
   job("phone app shell contracts (Ubuntu)"),
   job("package + smoke (Ubuntu 24.04 x64)"),
-  job("extended (non-blocking) ${{ matrix.extended_shard }}/5 (Ubuntu)", "skipped"),
+  job(ci.jobs.extended.name, "skipped"),
   job("Scoped Ubuntu human confirmation", "skipped"),
   job(ci.jobs.required.name, "skipped"),
 ];

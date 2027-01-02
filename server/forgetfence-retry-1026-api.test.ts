@@ -71,6 +71,31 @@ posixOnly("a room Retry never runs words a Forget took", () => {
     expect(await afterRetry(room, id, retried.status, word, "on the noticeboard")).toEqual({ status: 409, made: 0, words: false, rewritten: false });
   }, 180_000);
 
+  it.each([["a pasted folder", String.raw`{"folder":"C:\temp\randy"}`], ["plain words", "Ask Randy first"]])("REACH-REPLY a clean reply waiting behind a room turn never takes the quoted line to the bot: %s", async (_name, line) => {
+    const bot = await lf.newBot("Quoted line"), room = await newRoom(bot);
+    const post = (body: object) => lf.api("POST", `/api/groups/${room.id}/messages`, { threadId: room.threadId, ...body });
+    expect((await post({ text: line })).status).toBeLessThan(300);
+    await expect.poll(async () => (await lf.messages(room.threadId)).some(message => message.role === "bot" && message.kind === "text"), { timeout: 30_000 }).toBe(true);
+    await expect.poll(() => lf.busy(bot.id), { timeout: 30_000 }).toBe(false);
+    const quoted = (await lf.messages(room.threadId)).find(message => message.role === "user" && message.text === line);
+    for (const file of ["live", "release"]) rmSync(join(lf.askDir(), file), { force: true });
+    writeFileSync(join(lf.askDir(), "hold"), "");
+    expect((await post({ text: "Fixture: open the board" })).status).toBeLessThan(300);
+    await expect.poll(lf.liveTurnId, { timeout: 15_000 }).not.toBeNull();
+    expect((await post({ text: "Is this still right?", replyToId: quoted.id })).status).toBeLessThan(300);
+    const waiting = () => requestRows(room).find(row => row.verb === "owner_send" && row.payload_text === "Is this still right?")?.state;
+    await expect.poll(waiting, { timeout: 15_000 }).toBe("queued");
+    const from = lf.dump(room.threadId).length;
+    const forgot = await forgetEverywhere(["Randy"]);
+    expect(forgot.status, forgot.message).toBe(200);
+    writeFileSync(join(lf.askDir(), "release"), "");
+    await expect.poll(() => lf.busy(bot.id), { timeout: 30_000 }).toBe(false);
+    expect((await post({ text: "Please count the boxes" })).status).toBeLessThan(300);
+    await expect.poll(() => engineSaw(room, "Please count the boxes"), { timeout: 30_000 }).toBe(true);
+    const got = lf.dump(room.threadId).slice(from).map(row => `${row.text}\n${row.system ?? ""}`).join("\n");
+    expect({ word: /randy/i.test(got), waiting: waiting(), shown: (await lf.messages(room.threadId)).find(message => message.id === quoted.id)?.text }).toEqual({ word: false, waiting: "cancelled", shown: line });
+  }, 180_000);
+
   it("RETRY-RACE a Retry whose body arrives while the Forget runs is judged after the body: refused, the old words never run", async () => {
     const word = "Tamberlode";
     const bot = await lf.newBot("Retry race"), room = await newRoom(bot);

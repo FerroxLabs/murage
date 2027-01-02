@@ -41,6 +41,11 @@ describe("DG8 plan usage report", () => {
     expect(report.accounts[0].freshUntil).toBe(60_010);
   });
 
+  it("tells two bots with one name apart by id, and the owner's own has none", () => {
+    const report = planUsageReport(fake(["codex:codex:owner", "codex:codex:b1", "codex:codex:b2"]), { ...labels, bot: () => "Ada" }, 1);
+    expect(report.accounts.map((a) => [a.bot, a.botId])).toEqual([[null, null], ["Ada", "b1"], ["Ada", "b2"]]);
+  });
+
   it("G25 scope: one bot sees only its own account", () => {
     const report = planUsageReport(fake(["codex:codex:owner", "codex:codex:b1", "codex:codex:b2"]), labels, 1, { onlyBotId: "b2" });
     expect(report.accounts.map((a) => a.bot)).toEqual(["Bo"]);
@@ -69,7 +74,7 @@ describe("DG8 plan usage report", () => {
     const next = planUsageReport(pagingService, labels, 1, { cursor: 32 });
     expect(next.accounts).toHaveLength(2);
     const expectedRow = {
-      engine: "Codex", instanceId: "codex", bot: "Ada", status: "current", reason: null, source: "native-rpc",
+      engine: "Codex", instanceId: "codex", bot: "Ada", botId: "b1", status: "current", reason: null, source: "native-rpc",
       checkedAt: 10, freshUntil: 60_010, refreshing: false,
       windows: [{ label: "5-hour window", usedPercent: 72, resetsAt: 1_700_000_000_000, windowSeconds: 18000, limitReached: false }],
     };

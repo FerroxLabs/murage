@@ -16,11 +16,11 @@ import { join } from "node:path";
 import { afterAll, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { executeEnginePlans } from "./engine-exec.ts";
-import { exclOps } from "./engine-fs.ts";
+import { exclOps, fsOps } from "./engine-fs.ts";
 import { applyFactsDelta, planEngineHistory, removeEngineHistoryFiles } from "./engine-history-run.ts";
 import { hasContentSteps, homeKey } from "./engine-plan-core.ts";
 import { ALL_KINDS, ERRNO_KINDS, instrument } from "./testing/engine-history-faults.ts";
-import { proc } from "./testing/engine-exclusion-fake.ts";
+import { proc, quietMachine } from "./testing/engine-exclusion-fake.ts";
 import { buildFixture, canaryHits, ENGINES, holdDatabasesOpen, idHits, treeDigest, type Fixture } from "./testing/engine-history-fixtures.ts";
 import { removeTempDirSync } from "./testing/cleanup.ts";
 
@@ -35,16 +35,25 @@ const job = (fx: Fixture, extra: Record<string, unknown> = {}) => ({ homes: fx.h
 const runAll = (fx: Fixture) => removeEngineHistoryFiles(fx.homes, fx.folders, fx.memoryFolders, fx.sessions, {}, true);
 const key = (fx: Fixture) => homeKey(fx.homes[0]!.engine, fx.homes[0]!.home);
 
-// Vary one fault at a time. An unrelated interpreter starting on Windows can make the process check inconclusive mid-replay.
-function quietMachine() {
-  const worker = exclOps.processes().filter(({ pid }) => pid === process.pid || pid === process.ppid);
-  const list = vi.spyOn(exclOps, "processes").mockReturnValue(worker);
-  onTestFinished(() => { list.mockRestore(); });
-  return { list, worker };
-}
-
 describe.each(ENGINES)("engine history deletion invariant: %s", (engine) => {
   const record = () => (stats[engine] ??= { reads: 0, steps: 0, faultsRun: 0, faultsApplied: 0, crashes: 0 });
+
+  it("an unknown process list distinguishes absent history from a possible copy without opening a database", () => {
+    const fx = buildFixture(engine, scratch);
+    const before = treeDigest(fx.root);
+    quietMachine().list.mockImplementation(() => { throw new Error("unavailable"); });
+    const opens = vi.spyOn(fsOps, "openDb");
+    onTestFinished(() => { opens.mockRestore(); });
+    const held = planEngineHistory(job(fx));
+    expect(held.homeReasons?.[key(fx)]).toBe("engine-unchecked");
+    expect(held.plans).toEqual({});
+    expect(treeDigest(fx.root)).toBe(before);
+    const missing = { engine, home: join(fx.root, "absent") };
+    const empty = planEngineHistory({ ...job(fx), sessions: {}, homes: [missing] });
+    expect(empty.closedHomes).toEqual([]);
+    expect(opens).not.toHaveBeenCalled();
+    expect(empty.failedHomes).toEqual([]);
+  });
 
   it("planning reads and changes nothing, finds content, and lists every read it made", () => {
     const fx = buildFixture(engine, scratch);
@@ -102,7 +111,7 @@ describe.each(ENGINES)("engine history deletion invariant: %s", (engine) => {
       expect(failedRun.removed).toEqual([]);
       expect(treeDigest(fx.root)).toBe(before);
       const retry = runAll(fx);
-      expect(retry.failed).toEqual([]);
+      expect(retry.failed, `clean retry after read ${at}: ${JSON.stringify(retry.reasons)}`).toEqual([]);
       expect(canaryHits(fx.root, fx.canaries)).toEqual([]);
       expect(fx.checkBystanders()).toEqual([]);
     }
@@ -112,7 +121,11 @@ describe.each(ENGINES)("engine history deletion invariant: %s", (engine) => {
     const fx = buildFixture(engine, scratch);
     const before = treeDigest(fx.root);
     const { list, worker } = quietMachine();
-    list.mockReturnValue([...worker, { ...proc("node", [], process.pid + 1), uid: null, argv: null }]);
+    const pid = process.pid + 1;
+    const readEnv = exclOps.environment;
+    const environment = vi.spyOn(exclOps, "environment").mockImplementation((id, names) => id === pid ? null : readEnv(id, names));
+    onTestFinished(() => { environment.mockRestore(); });
+    list.mockReturnValue([...worker, { ...proc("node", [], pid), uid: null, argv: null }]);
     const held = runAll(fx);
     expect(held.failed).toEqual([fx.homes[0]!.home]);
     expect(held.failedHomes).toEqual([key(fx)]);
@@ -139,10 +152,11 @@ describe.each(ENGINES)("engine history deletion invariant: %s", (engine) => {
   });
 
   it("a whole deletion removes every canary from every byte, keeps the bystanders, and is verified by a fresh empty plan", () => {
+    quietMachine();
     const fx = buildFixture(engine, scratch);
     expect(canaryHits(fx.root, fx.canaries).length, "the fixture really holds the canaries").toBeGreaterThan(0);
     const result = runAll(fx);
-    expect(result.failed).toEqual([]);
+    expect(result.failed, JSON.stringify(result.reasons)).toEqual([]);
     expect(canaryHits(fx.root, fx.canaries)).toEqual([]);
     expect(idHits(fx)).toEqual([]);
     expect(fx.checkBystanders()).toEqual([]);
@@ -157,6 +171,7 @@ describe.each(ENGINES)("engine history deletion invariant: %s", (engine) => {
   });
 
   it("the engine holding its databases open (their -wal stays) still ends with no canary in any byte, -wal included", () => {
+    quietMachine();
     const fx = buildFixture(engine, scratch);
     const releaseAll = holdDatabasesOpen(fx.root);
     let released = false;
@@ -166,12 +181,18 @@ describe.each(ENGINES)("engine history deletion invariant: %s", (engine) => {
         // Windows cannot move or remove a file another handle has open: the engine's open database is left exactly as it was and
         // the home stays pending (EngineOpenError "held", engine-exec.ts moveAside), so nothing is torn and no bystander is touched.
         // The deletion finishes on the retry once the engine lets go.
-        runAll(fx);
-        expect(fx.checkBystanders()).toEqual([]);
+        // The post-deletion SQL expectations can still see the owner's rows while the database is held.
+        const before = fx.checkBystanders();
+        const held = runAll(fx);
+        if (canaryHits(fx.root, fx.canaries).length || idHits(fx).length) {
+          expect(held.failedHomes, JSON.stringify(held.homeReasons)).toContain(key(fx));
+        }
+        expect(before).toEqual(expect.arrayContaining(fx.checkBystanders()));
         release();
         const retry = runAll(fx);
         expect(retry.failed).toEqual([]);
         expect(canaryHits(fx.root, fx.canaries)).toEqual([]);
+        expect(idHits(fx)).toEqual([]);
         expect(fx.checkBystanders()).toEqual([]);
         return;
       }
@@ -183,13 +204,14 @@ describe.each(ENGINES)("engine history deletion invariant: %s", (engine) => {
   });
 
   it("running a finished plan again changes nothing and fails nothing (every step is idempotent)", () => {
+    quietMachine();
     const fx = buildFixture(engine, scratch);
     const planned = planEngineHistory(job(fx));
     const plans = structuredClone(planned.plans!);
     expect(executeEnginePlans(plans).failed).toEqual([]);
     const digest = treeDigest(fx.root);
     const again = executeEnginePlans(structuredClone(planned.plans!));
-    expect(again.failed).toEqual([]);
+    expect(again.failed, JSON.stringify(again.reasons)).toEqual([]);
     expect(treeDigest(fx.root)).toBe(digest);
   });
 

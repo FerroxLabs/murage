@@ -73,8 +73,8 @@ const PATH_CONTROLS = [
   // Learn about me renders on the workspace Memory page with no card of its own (MemorySettings.tsx `workspacePage &&`).
   { id: "memory/learn-about-me", root: "settings", page: "memory", card: null, advanced: false, labelKey: "learnAboutMe.title",
     proof: [["src/components/MemorySettings.tsx", "{workspacePage && <LearnAboutMe"], ["src/components/LearnAboutMe.tsx", "learnAboutMe.title"]] },
-  // The plan sign-in block on Models & engines, above the Model connections card (ModelsSettings.tsx).
-  { id: "models/plan-sign-in", root: "settings", page: "models", card: null, advanced: false, labelKey: "modelSignIn.heading",
+  // The sign-in address stays the same on AI subscriptions.
+  { id: "models/plan-sign-in", root: "settings", page: "subscriptions", card: null, advanced: false, labelKey: "modelSignIn.heading",
     proof: [["src/components/ModelsSettings.tsx", "<SubscriptionSignIn"], ["src/components/SubscriptionSignIn.tsx", "modelSignIn.heading"]] },
   // The Level for new chats block (the level new conversations start at) in a bot's Permissions section.
   { id: "permissions/approvals", root: "bot", section: "permissions", labelKey: "ux.lcopyb.level.newChats",
@@ -156,7 +156,7 @@ export function buildNavigation() {
   if (!namesBlock) throw new Error("settings-card-registry.ts: cannot read CARD_NAMES");
   const names = new Map();
   for (const [, id, expression] of namesBlock.matchAll(/^ {2}"([^"]+)": \(\) => (.*),$/gm)) {
-    const localized = /^t\("([^"]+)"\)$/.exec(expression);
+    const localized = /^t\("([^"]+)"(?: as LocaleKey)?\)$/.exec(expression);
     const shared = /^([A-Z_]+)\.([A-Za-z]+)$/.exec(expression);
     let label;
     if (localized) label = en[localized[1]];

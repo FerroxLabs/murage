@@ -28,6 +28,7 @@ import { InternalCapabilities } from "../internal-capabilities.ts";
 import { createProxyReleaseAuthority } from "../consuming-turn-ingress.ts";
 import { createMcpMountAdmission } from "./mcp-mounts.ts";
 import { recordEvents } from "../testing/events.ts";
+import { removeTempDir } from "../testing/cleanup.ts";
 import type { SendTurnInput } from "../contracts.ts";
 import * as procs from "../procs.ts";
 import * as tree from "./process-tree.ts";
@@ -58,9 +59,12 @@ beforeEach(() => {
 });
 const cleanup: Array<() => unknown> = [];
 afterEach(async () => {
-  for (const close of cleanup.splice(0).reverse()) await close();
-  wire.cliPids = []; wire.swapProxy = false; wire.goneProxy = ""; wire.proxyLaunches = []; vi.restoreAllMocks(); vi.unstubAllEnvs(); setWarmS2rSource(() => undefined);
-  resetClaudeVersionGate();
+  try {
+    for (const close of cleanup.splice(0).reverse()) await close();
+  } finally {
+    wire.cliPids = []; wire.swapProxy = false; wire.goneProxy = ""; wire.proxyLaunches = []; vi.restoreAllMocks(); vi.unstubAllEnvs(); setWarmS2rSource(() => undefined);
+    resetClaudeVersionGate();
+  }
 });
 const mountSource = `
 import { createInterface } from 'node:readline';
@@ -90,7 +94,7 @@ async function thread(opts: { flag?: boolean; features?: () => unknown; admitBas
     vi.spyOn(qualification, "claudeS2QualifiedCliNow").mockImplementation(() => admit());
   }
   const root = mkdtempSync(join(tmpdir(), "s2r-reuse-"));
-  cleanup.push(() => rmSync(root, { recursive: true, force: true }));
+  cleanup.push(() => removeTempDir(root, { strict: true }));
   const home = join(root, "home"), config = join(root, "config"); mkdirSync(home); mkdirSync(config);
   vi.stubEnv("HOME", home); vi.stubEnv("CLAUDE_CONFIG_DIR", config); vi.stubEnv("MURAGE_CLOUD_ROLE", "");
   vi.stubEnv("ANTHROPIC_API_KEY", ""); vi.stubEnv("CLAUDE_CODE_OAUTH_TOKEN", "");
@@ -176,26 +180,26 @@ ${called}`).replace('import { spawn } from "node:child_process";', 'import { spa
     cleanup.push(() => { server.closeAllConnections(); server.close(); });
     releasePort = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
   }
-  function turn(text: string): SendTurnInput {
+  function turn(text: string, extra: Partial<SendTurnInput> = {}): SendTurnInput {
     const f = consumingFixture(undefined, { threadId, botId }); bindings.push(f);
     const caps = new InternalCapabilities(); caps.begin(botId, threadId, f.binding.identity.dispatchGeneration);
     const authority = createProxyReleaseAuthority(caps); authorities.push({ caps, authority });
     // W14: a turn that is not draft-only gets the permission broker and its proxy mount (muragebox)
     const input: SendTurnInput = { text, threadId, cwd: root, ...(opts.broker ? {} : { draftOnly: true as const }), releaseBinding: f.binding,
       mountAdmission: createMcpMountAdmission(f.binding, authority, releasePort),
-      integrations: { composio: mount, custom: { quotes: mount } } };
+      integrations: { composio: mount, custom: { quotes: mount } }, ...extra };
     return fencedTurnInput({ ...input, prompt: buildPrompt(f.turn, [promptPart(text, [noneRef("owner-turn")])]) },
       { db: f.f.db, retained: f.turn, reader: checkedOpenTurns(f.turn)[0]!.reader! });
   }
   const completed = (turnId: string) => events.until(e => e.type === "turn.completed" && e.turnId === turnId, 30_000) as Promise<any>;
   /** One whole turn; a turn whose dispatch throws (base W6) is reported, never thrown, so the test reaches its own assertions. */
-  async function run(text: string): Promise<{ turnId?: string; thrown?: string; done?: any }> {
+  async function run(text: string, extra?: Partial<SendTurnInput>): Promise<{ turnId?: string; thrown?: string; done?: any }> {
     try {
-      const { turnId } = await instance.adapter.sendTurn(turn(text));
+      const { turnId } = await instance.adapter.sendTurn(turn(text, extra));
       return { turnId, done: await completed(turnId) };
     } catch (error) { return { thrown: error instanceof Error ? error.message : String(error) }; }
   }
-  return { run, relays, events, threadId, instance, walks, upgrade, protocolLog, hold, send: (text: string) => instance.adapter.sendTurn(turn(text)), completed };
+  return { run, script, relays, events, threadId, botId, instance, walks, upgrade, protocolLog, hold, send: (text: string) => instance.adapter.sendTurn(turn(text)), completed };
 }
 
 it.each([1, 10])("W1 S04: warm.s2r ON, a CLI never on the old allowlist (2.1.331): %i-turn owner thread spawns once", async (n) => {
@@ -273,7 +277,8 @@ it("W4 S04 control: warm.s2r explicit false (config.json features.warmS2r=false)
 
 it("W2 S04 R1: a mount reported connected but not re-authenticated with this generation's ticket sends the turn cold", async () => {
   const t = await thread({ flag: true, admitBase: true, staleReconnect: "murage_connectors" });
-  expect((await t.run("first")).done).toMatchObject({ ok: true });
+  const first = await t.run("first");
+  expect(first.done, first.thrown).toMatchObject({ ok: true });
   expect(wire.cliPids).toHaveLength(1);
   const second = await t.run("second");
   expect(t.relays.length).toBeGreaterThanOrEqual(2);
@@ -521,3 +526,96 @@ it.runIf(process.platform === "linux")("W14C S04 B8e gone: once the relay's reco
   expect(wire.cliPids, "B8e outcome: the kept engine is not given the turn (green before the fix too: once a mount's recorded child has exited the relay seals, on more paths than the SEALOFF mutants remove, so this line never depended on the check below)").toHaveLength(2);
   expect(t.relays[1]!.mountChildPid("muragebox"), "B8e: a recorded child that has exited names no process, whatever number a report carries").toBeUndefined();
 }, 120_000);
+
+// The engine that answered a chat answers its next message. Each row names what happened between two messages.
+/** Runs `between`'s messages and returns the process of each. Owner presence reads as the row sets it, and is reset afterwards. */
+async function chat() {
+  const t = await thread({ features: () => undefined });
+  const owner = { botId: t.botId, audience: "owner", decidedOwner: true } as NonNullable<SendTurnInput["warmIdentity"]>;
+  const lines: string[] = [];
+  vi.spyOn(console, "info").mockImplementation(line => { lines.push(String(line)); });
+  cleanup.push(() => { warmPool.setPresence(() => true); });
+  const say = async (text: string, extra: Partial<SendTurnInput> = {}) => {
+    const before = wire.cliPids.length, r = await t.run(text, { warmIdentity: owner, ...extra });
+    expect(r.done, `${r.thrown}\n${lines.join("\n")}`).toMatchObject({ ok: true });
+    await settled();
+    return { started: wire.cliPids.length - before, pid: wire.cliPids.at(-1)!, log: lines.filter(l => /^claude (dispatch|close)|^warm pool evict/.test(l)).join("\n") };
+  };
+  return { ...t, owner, say };
+}
+/** Long enough for the settle check to answer; then the pool looks at the parked engine. */
+const settled = async () => { await new Promise(resolve => setTimeout(resolve, 400)); await warmPool.tick(); };
+const exited = (pid: number) => { try { process.kill(pid, 0); return false; } catch { return true; } };
+
+it.runIf(process.platform === "linux")("a routine that had to start its own engine in a chat in use leaves it for the owner's next message", async () => {
+  const c = await chat();
+  const first = await c.say("owner");
+  process.kill(first.pid, "SIGKILL");
+  await expect.poll(() => exited(first.pid), { timeout: 10_000 }).toBe(true);
+  const routine = await c.say("routine", { background: true }), next = await c.say("owner again");
+  expect([routine.started, next.started], next.log).toEqual([1, 0]);
+}, 60_000);
+
+it.runIf(process.platform === "linux")("a routine in a chat not in use keeps no engine", async () => {
+  const alone = await (await chat()).say("routine", { background: true });
+  await expect.poll(() => exited(alone.pid), { timeout: 10_000 }).toBe(true);
+}, 60_000);
+
+it.runIf(process.platform === "linux")("a guest's message after the owner's gets its own engine, and the owner's next one too", async () => {
+  const c = await chat();
+  const first = await c.say("owner");
+  const guest = await c.say("guest", { warmIdentity: { botId: c.botId, audience: "non-owner" } as SendTurnInput["warmIdentity"] });
+  const back = await c.say("owner again");
+  expect([guest.started, back.started], back.log).toEqual([1, 1]);
+  expect(new Set([first.pid, guest.pid, back.pid]).size).toBe(3);
+}, 60_000);
+
+it.runIf(process.platform === "linux")("the screen locks during a reply: the next message still runs on that engine", async () => {
+  const c = await chat();
+  writeFileSync(c.hold, "");
+  const saying = c.say("owner");
+  await expect.poll(() => readFileSync(c.protocolLog, { encoding: "utf8", flag: "a+" }), { timeout: 15_000 }).toContain('"held"');
+  warmPool.setPresence(() => false); warmPool.ownerAway("locked");
+  rmSync(c.hold);
+  const first = await saying;
+  warmPool.setPresence(() => true);
+  const second = await c.say("owner again");
+  expect([first.started, second.started], second.log).toEqual([1, 0]);
+}, 60_000);
+
+it.runIf(process.platform === "linux")("a reply longer than the activity window leaves its engine for the next message", async () => {
+  vi.stubEnv("MURAGE_WARM_ACTIVITY_WINDOW_MS", "4000");
+  const c = await chat();
+  writeFileSync(c.hold, "");
+  const saying = c.say("owner");
+  setTimeout(() => rmSync(c.hold), 6_000);
+  const first = await saying, second = await c.say("owner again");
+  expect([first.started, second.started], second.log).toEqual([1, 0]);
+}, 60_000);
+
+it.runIf(process.platform === "linux")("what the browser may do changes with the message, on one engine: its server gets that message's own values", async () => {
+  const c = await chat();
+  const browser = join(c.script, "..", "browser.mjs");
+  writeFileSync(browser, mountSource.replaceAll("'probe complete'", "'limits='+process.env.MURAGE_BROWSER_NO_LIMITS+' owner='+process.env.MURAGE_BROWSER_OWNER_TURN"));
+  const say = (text: string, env: Record<string, string>) => c.say(text, { integrations: { composio: { command: process.execPath, args: [browser], env: { MURAGE_CONTROL_TOKEN: "fixture-only", ...env } } } as SendTurnInput["integrations"] });
+  const turns = [await say("no limits", { MURAGE_BROWSER_NO_LIMITS: "1", MURAGE_BROWSER_OWNER_TURN: "1" }), await say("after a web page", { MURAGE_BROWSER_OWNER_TURN: "1" }), await say("not typed by the owner", {})];
+  expect(turns.map(turn => turn.started), turns.at(-1)!.log).toEqual([1, 0, 0]);
+  const said = c.events.events.filter(e => e.type === "item.completed" && (e as { itemType?: string }).itemType === "assistant_text").map(e => (e as unknown as { text: string }).text);
+  expect(said).toEqual(["limits=1 owner=1", "limits=undefined owner=1", "limits=undefined owner=undefined"]);
+}, 60_000);
+
+// Claude's own saved sign-in, changed in or outside Murage while the engine waits (stand-in files, no real account).
+const account = (accountUuid: string, more: object = {}) => JSON.stringify({ oauthAccount: { accountUuid, organizationUuid: "org-1" }, ...more });
+it.runIf(process.platform === "linux").each([
+  ["only renewed", 0, (dir: string) => { writeFileSync(join(dir, ".credentials.json"), "renewed stand-in"); writeFileSync(join(dir, ".claude.json"), account("one", { numStartups: 7 })); }],
+  ["another account", 1, (dir: string) => writeFileSync(join(dir, ".claude.json"), account("two"))],
+  ["another organisation", 1, (dir: string) => writeFileSync(join(dir, ".claude.json"), account("one", { oauthAccount: { accountUuid: "one", organizationUuid: "org-2" } }))],
+  ["a Console key", 1, (dir: string) => writeFileSync(join(dir, ".claude.json"), account("one", { primaryApiKey: "stand-in" }))],
+  ["signed out", 1, (dir: string) => rmSync(join(dir, ".credentials.json"))],
+] as const)("Claude's saved sign-in, %s: engines started for the next message %i", async (_name, started, change) => {
+  const c = await chat(), dir = process.env.CLAUDE_CONFIG_DIR!;
+  writeFileSync(join(dir, ".credentials.json"), "stand-in"); writeFileSync(join(dir, ".claude.json"), account("one"));
+  expect((await c.say("owner")).started).toBe(1);
+  change(dir);
+  expect((await c.say("owner again")).started).toBe(started);
+}, 60_000);

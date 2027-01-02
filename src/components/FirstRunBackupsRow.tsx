@@ -55,7 +55,7 @@ export function FirstRunBackupsRow({ backup }: { backup: FirstRunBackupRun }) {
     <div className="mt-3">
       {result === "working" && <FirstRunLine quiet>{FIRST_RUN_BACKUP_COPY.working}</FirstRunLine>}
       {(result === "scheduled" || result === "attention") && <ScheduledBackup scheduled={result === "scheduled"} />}
-      {result === "verified" && <FirstRunLine quiet>{FIRST_RUN_BACKUP_COPY.verified}</FirstRunLine>}
+      {result === "verified" && <FirstRunLine quiet>{why || FIRST_RUN_BACKUP_COPY.verified}</FirstRunLine>}
       {result === "unverified" && <><FirstRunFailure message={why || FIRST_RUN_BACKUP_COPY.unverified} />{tryAgain}</>}
       {result === "cancelled" && <><FirstRunLine quiet>{FIRST_RUN_BACKUP_COPY.cancelled}</FirstRunLine>{tryAgain}</>}
       {result === "off" && <FirstRunLine quiet>{t("settings.l5.firstRun.off")}</FirstRunLine>}

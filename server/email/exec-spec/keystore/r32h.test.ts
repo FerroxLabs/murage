@@ -162,7 +162,7 @@ describe("r3.2h spec: I6d progression and I7 intent.at", () => {
 });
 
 describe("r3.2h RC gate self-test", () => {
-  const selftest = (gate?: string) => { try { return { rc: 0, out: execFileSync("bash", [new URL("./gate-selftest.sh", import.meta.url).pathname, ...(gate ? [gate] : [])], { encoding: "utf8" }) }; } catch (e) { return { rc: 1, out: String((e as { stdout?: string }).stdout) }; } };
+  const selftest = (gate?: string) => { try { return { rc: 0, out: execFileSync("bash", ["./gate-selftest.sh", ...(gate ? [gate] : [])], { cwd: new URL(".", import.meta.url), encoding: "utf8" }) }; } catch (e) { return { rc: 1, out: String((e as { stdout?: string }).stdout) }; } };
   it("the gate passes only the good case; every stub failure case fails it", () => { const r = selftest(); console.log(r.out.split("\n").filter((l) => l.startsWith("SELFTEST SUMMARY")).join("")); expect(r.rc).toBe(0); expect(r.out).toMatch(/SELFTEST SUMMARY: cases=1\d passed=1\d failed=0/); });
-  it("mutant gate-r32g (the old script) is KILLED by the self-test", () => { const r = selftest(new URL("./gate-rc-d6.r32g.sh", import.meta.url).pathname); expect(r.rc).not.toBe(0); expect(r.out).toMatch(/failed=[1-9]/); });
+  it("mutant gate-r32g (the old script) is KILLED by the self-test", () => { const r = selftest("./gate-rc-d6.r32g.sh"); expect(r.rc).not.toBe(0); expect(r.out).toMatch(/failed=[1-9]/); });
 });

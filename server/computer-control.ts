@@ -117,11 +117,15 @@ export class ComputerControl {
     return this.changed(botId);
   }
 
+  ownsLease(botId: string, lease: string): boolean {
+    return this.entries.get(botId)?.controlLeaseId === lease;
+  }
+
   /** Release only the hold created by this workspace lease. A newer or legacy
    * holder is observed but never disturbed. */
   releaseLease(botId: string, controlLeaseId: string): ControlLeaseReleaseResult {
     const entry = this.entries.get(botId);
-    if (!entry || entry.heldSinceMs === null || entry.controlLeaseId !== controlLeaseId) {
+    if (!entry || entry.heldSinceMs === null || !this.ownsLease(botId, controlLeaseId)) {
       return { snapshot: this.snapshot(botId), released: false };
     }
     this.entries.delete(botId);

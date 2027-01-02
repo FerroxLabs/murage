@@ -8,7 +8,7 @@ import { describe, expect, it, vi } from "vitest";
 import { ROUTE_POLICY, cloudRouteDecision, routePolicy } from "../server/route-policy.ts";
 import { COPY, createNativeStepUpConfirm } from "./cloud-home-client.mjs";
 import { FALLBACK_LABEL, PROGRAM_SHOW_MAX, SETTINGS_MAX, STEP_UP_LABELS, describeStepUp, findStepUpLabel, programLine } from "./cloud-step-up-label.mjs";
-import { STEP_UP_EN } from "./step-up-locale.mjs";
+import { STEP_UP_EN, stepUpText } from "./step-up-locale.mjs";
 
 const PROJECT_FULL_CONFIRMATIONS = [
   ["POST", "/api/groups/g1/project/duplicate", "Duplicate a project as a template"],
@@ -21,7 +21,7 @@ const SAMPLES = [
   ["POST", "/api/claude-code-import"], ["POST", "/api/move-in/grok"],
   ["POST", "/api/cloud/model-signins/chatgpt/start"], ["POST", "/api/cloud/model-signins/supergrok/attempts/abc123/cancel"], ["DELETE", "/api/cloud/model-signins/chatgpt"],
   ["POST", "/api/cloud/own-server"], ["POST", "/api/data-dir/confirm-root"], ["POST", "/api/cloud/pairing"], ["POST", "/api/cloud/devices/d1"],
-  ["POST", "/api/bots/b1/computer/join"], ["GET", "/api/mcp-grants"], ["POST", "/api/mcp-grants"], ["DELETE", "/api/mcp-grants/g1"], ["POST", "/api/routines/r1/run"],
+  ["POST", "/api/bots/b1/computer/join"], ["GET", "/api/mcp-grants"], ["POST", "/api/mcp-grants"], ["DELETE", "/api/mcp-grants/g1"], ["POST", "/api/routines/r1/run"], ["POST", "/api/routines/r1/desk"],
   ["GET", "/api/bots/b1/browser-extension/activity"], ["POST", "/api/bots/b1/browser-extension/mode"], ["POST", "/api/bots/b1/browser-extension/sites"],
   ["POST", "/api/bots/b1/browser-extension/check"], ["POST", "/api/bots/b1/browser-extension/start-task"], ["GET", "/api/browser-extension/clients"], ["POST", "/api/browser/linux-sandbox/enable"],
   ["PATCH", "/api/groups/g1/project/budget"], ["POST", "/api/groups/g1/project/budget"], ["PUT", "/api/groups/g1/project/work-roots"],
@@ -70,6 +70,8 @@ const SAMPLES = [
   ["GET", "/api/connector-incidents/0f8fad5b-d9cb-469f-a165-70867728950e"],
   ["POST", "/api/connector-incidents/0f8fad5b-d9cb-469f-a165-70867728950e"],
   ["GET", "/api/signal/status"], ["POST", "/api/signal/link/start"],
+  ["POST", "/api/browser-extension/setup"],
+  ["GET", "/api/settings/payer/choices"], ["POST", "/api/settings/payer/choices"],
 ];
 
 describe("every step-up route has a human label", () => {
@@ -118,6 +120,39 @@ describe("every step-up route has a human label", () => {
     const described = describeStepUp({ method: "POST", path: "/api/email/bots/ember-1/pause", body: {}, botName: "Ember" });
     expect(JSON.stringify(described)).toContain("Change a bot's email address or who can email it");
     expect(JSON.stringify(described)).toContain("Ember (ember-1)");
+  });
+
+  it("native confirmation names the browser connection setup", async () => {
+    const showMessageBox = vi.fn(async () => ({ response: 1 }));
+    const promptTouchID = vi.fn(async () => {});
+    const confirm = createNativeStepUpConfirm({ dialog: { showMessageBox }, platform: "darwin",
+      systemPreferences: { canPromptTouchID: () => true, promptTouchID }, language: "en" });
+    await confirm({ homeId: "home-1", method: "POST", path: "/api/browser-extension/setup", body: { action: "connect" } });
+    expect(promptTouchID).not.toHaveBeenCalled();
+    expect(showMessageBox).toHaveBeenCalledOnce();
+    expect(showMessageBox.mock.lastCall[0]).toMatchObject({ message: "Connect my browser", detail: expect.stringContaining("POST /api/browser-extension/setup") });
+  });
+
+  it.each(["GET", "POST"])("payer lookup over %s opens a full localized confirmation", async (method) => {
+    const showMessageBox = vi.fn(async () => ({ response: 1 }));
+    const promptTouchID = vi.fn(async () => {});
+    const confirm = createNativeStepUpConfirm({ dialog: { showMessageBox }, platform: "darwin",
+      systemPreferences: { canPromptTouchID: () => true, promptTouchID }, language: "fr" });
+    const path = "/api/settings/payer/choices";
+    await expect(confirm({ homeId: "home-1", method, path })).resolves.toBe(false);
+    expect(promptTouchID).not.toHaveBeenCalled();
+    expect(showMessageBox).toHaveBeenCalledWith(expect.objectContaining({
+      message: stepUpText("fr")("label.settingsPayerChoices"),
+      detail: expect.stringContaining(`${method} ${path}`),
+    }));
+  });
+
+  it("names a routine change without showing private choices", () => {
+    const body = { action: "save", choices: [{ id: "item", choice: "draft", note: "private choice" }] };
+    const shown = describeStepUp({ method: "POST", path: "/api/routines/r1/desk", body });
+    expect(shown.label).toBe("Change a routine");
+    expect(shown.message).not.toContain("private choice");
+    expect(shown.reason).not.toContain("private choice");
   });
 
   it("Signal and app reconnection confirmations name the action without showing body values", () => {

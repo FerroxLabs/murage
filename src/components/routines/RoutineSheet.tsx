@@ -7,6 +7,7 @@ import { useCalendarLayer, type CalendarLayerProps } from "@/components/Calendar
 import { LayerSurface } from "@/components/LayerSurface";
 import { useRef, useState, type RefObject } from "react";
 import { CalendarDays, Check, ChevronRight, CircleAlert, FileText, Pause, Play, Trash2 } from "lucide-react";
+import { RoutineModel } from "./NewRoutineSheet";
 import { BotAvatar } from "../Avatar";
 import { BOX_FRAME, BoxBody, BoxFoot, BoxHead } from "../ui/BoxShell";
 import { Button } from "../ui/Button";
@@ -23,7 +24,7 @@ import type { Routine, RoutineRun } from "@/lib/routines";
 import {
   occurrenceWords,
   routineNeedsLook,
-  routineOffLabel,
+  routineOffKey,
   routineSheetModel,
   runStatusWords,
   scheduleWords,
@@ -146,6 +147,7 @@ export function RoutineSheet({ lifecycle, page,
       <dl className="mb-4">
         <FormRow readOnly label={t("ux.l5b.who.label")}>
           {who && <span className="flex items-center gap-2"><BotAvatar bot={who} state="idle" size={20} animated={false} />{who.name}</span>}
+          {routine.target === "bot" && !routine.watch && <RoutineModel botId={routine.botId} runOn={routine.runOn} />}
         </FormRow>
         <FormRow readOnly label={t("ux.l5b.when.label")}>
           <span className="flex flex-wrap items-center gap-2">{model.whenText}
@@ -210,35 +212,32 @@ export function RoutineList({ routines, filter, botFilter, canEdit, onOpen, onOp
       setError(cause instanceof Error ? cause.message : String(cause));
     } finally { setWorking(""); }
   };
-  const sections = [
-    { label: t("ux.face-g1b.on"), rows: [] as Routine[] },
-    { label: t("ux.l5b.when.paused"), rows: [] as Routine[] },
-    { label: t("ux.face-g1b.problem"), rows: [] as Routine[] },
-  ];
+  const sections = (["ux.face-g1b.on", "ux.l5b.when.paused", "ux.face-g1b.problem", "ux.l5b.when.ranOnce", "ux.l5b.run.cancelled"] as const)
+    .map(key => ({ key, label: t(key), rows: [] as Routine[] }));
   const needle = filter.trim().toLocaleLowerCase();
   for (const routine of routines) {
     if (botFilter !== "all" && routine.botId !== botFilter) continue;
     const bot = state.bots.find(candidate => candidate.id === routine.botId);
     if (needle && ![routine.name, bot?.name].some(name => name?.toLocaleLowerCase().includes(needle))) continue;
-    const issue = routineNeedsLook(routine, state.routineRuns);
-    sections[issue ? 2 : routine.enabled ? 0 : 1]!.rows.push(routine);
+    const key = routineNeedsLook(routine, state.routineRuns) ? "ux.face-g1b.problem" : routineOffKey(routine, state.routineRuns) ?? "ux.face-g1b.on";
+    sections.find(section => section.key === key)!.rows.push(routine);
   }
   return <div data-routine-list>
     {error && <p role="alert" className="text-danger">{error}</p>}
     {!state.routines.length && state.routinesLoaded && <p>{t("ux.l5b.list.empty")}</p>}
     {state.routines.length > 0 && sections.every(section => !section.rows.length) && <p>{t("ux.l5b.list.noMatch")}</p>}
     {sections.some(section => section.rows.length) && <Card>
-      {sections.map(({ label, rows }, index) => rows.length > 0 && <section key={label} aria-label={label}>
+      {sections.map(({ key, label, rows }) => rows.length > 0 && <section key={key} aria-label={label}>
         <h2 className="px-5 pt-4 text-[12px] font-semibold text-ink-secondary">{label}</h2>
         <Rows>{rows.map(routine => {
           const bot = state.bots.find(candidate => candidate.id === routine.botId);
           const room = routine.target === "room-goal" ? state.groups.find(group => group.id === routine.groupId) : undefined;
           const missing = missingAssignment(routine, !!bot, !!room);
-          const last = routineSheetModel(routine, state.routineRuns, state.bots, state.groups, now).lastRuns[0];
-          const issue = index === 2;
+          const { lastRuns, offLabel: off } = routineSheetModel(routine, state.routineRuns, state.bots, state.groups, now);
+          const last = lastRuns[0];
+          const issue = key === "ux.face-g1b.problem";
           const done = last?.status === "completed" && startOfDay(last.finishedAt ?? last.scheduledFor) === startOfDay(now);
           const reason = issue && (last?.attention ?? routineErrorText(last?.error) ?? t("ux.l5b.needsLook"));
-          const off = routineOffLabel(routine, state.routineRuns);
           const canEnable = canEdit && !missing && off === t("ux.l5b.when.paused");
           const when = routine.nextRunAt && new Date(routine.nextRunAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
           const status = issue && (last?.attention || !routine.enabled) ? <Badge tone="bad">{last?.attention ? t("ux.l5b.run.waiting") : t("ux.l5b.run.cancelled")}</Badge>

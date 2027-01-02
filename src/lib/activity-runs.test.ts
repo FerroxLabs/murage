@@ -26,6 +26,65 @@ describe("one steps item per turn", () => {
   it("puts a one-line note between two steps into the item and keeps its place there", () => {
     expect(shape([owner("u", 0), step("a", 1), say("n", 2, "Comparing dark and light."), step("b", 3), answer("z", 9)])).toEqual(["u", "[a n b]", "z"]);
   });
+  it.each([false, true])("keeps the first chat reply through each new row (hasMore=%s)", (hasMore) => {
+    const prompt = owner("u", 1_000);
+    const rows = [
+      say("first", 2_000, "I will look it up."),
+      step("a", 3_000),
+      say("n", 4_000, "Checking another source."),
+      step("b", 5_000),
+      answer("z", 9_000),
+    ];
+    const expected = [["first"], ["first", "[a]"], ["first", "[a]", "n"], ["first", "[a n b]"], ["first", "[a n b]", "z"]];
+    for (const [i, visible] of expected.entries()) {
+      const current = rows.slice(0, i + 1);
+      const loaded = hasMore ? current : [prompt, ...current];
+      expect(shape(loaded, { hasMore }), `after ${rows[i]!.id}`).toEqual(hasMore ? visible : ["u", ...visible]);
+      expect(itemKeyHolding(groupTranscript(loaded, { hasMore }), "first")).toBe("first");
+    }
+
+    // On reopen the mounted window can still exclude the prompt after it has loaded.
+    const reloaded = [prompt, ...rows.map(row => ({ ...row }))];
+    expect(shape(reloaded)).toEqual(["u", ...expected.at(-1)!]);
+    expect(shape(rows, { transcript: reloaded, hasMore })).toEqual(expected.at(-1));
+    const mounted = groupTranscript(rows, { transcript: reloaded, hasMore });
+    expect(itemKeyHolding(mounted, "first")).toBe("first");
+    expect(itemKeyHolding(mounted, "n")).toBe("steps:T:");
+    expect(mounted[1]).toMatchObject({ at: 5_000, complete: true, elapsedMs: 8_000 });
+    expect(stepsOf(rows, { hasMore: true })[0]?.elapsedMs).toBeUndefined();
+    expect(stepsOf(rows)[0]?.elapsedMs).toBe(7_000);
+  });
+  it("keeps both opening replies as two members' turns grow in a room", () => {
+    const left = { from: { botId: "left", name: "Left" } as Message["from"] };
+    const right = { from: { botId: "right", name: "Right" } as Message["from"] };
+    const rows = [
+      say("l0", 1, "I will check one source.", left),
+      step("l1", 2, left),
+      say("r0", 3, "I will check another.", right),
+      say("ln", 4, "Checking the date.", left),
+      step("r1", 5, right),
+      say("rn", 6, "Checking the title.", right),
+      step("l2", 7, left),
+      step("r2", 8, right),
+      answer("lz", 9, left),
+      answer("rz", 10, right),
+    ];
+    const expected = [
+      ["l0"],
+      ["l0", "[l1]"],
+      ["l0", "[l1]", "r0"],
+      ["l0", "[l1]", "r0", "ln"],
+      ["l0", "[l1]", "r0", "ln", "[r1]"],
+      ["l0", "[l1]", "r0", "ln", "[r1]", "rn"],
+      ["l0", "r0", "[r1]", "rn", "[l1 ln l2]"],
+      ["l0", "r0", "[l1 ln l2]", "[r1 rn r2]"],
+      ["l0", "r0", "[l1 ln l2]", "[r1 rn r2]", "lz"],
+      ["l0", "r0", "[l1 ln l2]", "[r1 rn r2]", "lz", "rz"],
+    ];
+    for (const [i, visible] of expected.entries()) {
+      expect(shape(rows.slice(0, i + 1)), `after ${rows[i]!.id}`).toEqual(visible);
+    }
+  });
   it("keeps a longer text, a list or a hand-over as its own bubble above the one item", () => {
     for (const said of [say("n", 2, LONG), say("n", 2, "One\nTwo"), say("n", 2, "Here", { attachments: [{ kind: "image", path: "x" }] } as Partial<Message>), say("n", 2, "Here", { widget: {} } as unknown as Partial<Message>)]) {
       expect(shape([owner("u", 0), step("a", 1), said, step("b", 3), answer("z", 9)])).toEqual(["u", "n", "[a b]", "z"]);

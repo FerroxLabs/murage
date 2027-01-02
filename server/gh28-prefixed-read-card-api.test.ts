@@ -1,3 +1,4 @@
+import { setTimeout as sleep } from "node:timers/promises";
 import { fixturePlatformEnv, stopFixtureServer } from "./testing/platform-fixtures.ts";
 // GH#28 (Read shows a Delete card) on the card path itself: a booted server, the fake ACP agent asking mid-turn for a
 // connector tool the engine STAMPED (`_meta["fuigo/tool"]`, namespace mcp) on the owner's own custom server `acme`, so
@@ -63,18 +64,8 @@ const threadMessages = async (threadId: string) => fixtureMessageEvidence(join(h
   (await desktopApi("GET", `/api/threads/${threadId}/messages?limit=200`)).body.messages ?? []);
 const dump = (instance: string) => join(home, `${instance}.json`);
 
-async function poll<T>(read: () => Promise<T | null>, ms: number): Promise<T | null> {
-  const deadline = Date.now() + ms;
-  for (;;) {
-    const value = await read();
-    if (value) return value;
-    if (Date.now() > deadline) return null;
-    await new Promise((r) => setTimeout(r, 250));
-  }
-}
-
 /** One owner turn from the desktop at Full access on a fresh bot, where the engine asks to run the instance's call. */
-async function ownerTurn(instance: string) {
+async function ownerTurn(instance: string, signal: AbortSignal, held = false) {
   rmSync(dump(instance), { force: true });
   const created = await desktopApi("POST", "/api/bots", { name: "Assistant", modelSelection: { instanceId: instance, model: "fake-model" } });
   expect(created.status).toBe(201);
@@ -82,15 +73,22 @@ async function ownerTurn(instance: string) {
   expect((await desktopApi("PATCH", `/api/bots/${bot.id}`, { computer: "off", browser: false, composio: false })).status).toBe(200);
   expect((await desktopApi("PATCH", `/api/bots/${bot.id}/tasks/${bot.threadId}`, { fullAccess: true, acknowledgeFullAccess: true })).status).toBe(200);
   expect((await desktopApi("POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: "Run the next step." })).status).toBe(202);
-  const optionId = await poll(async () => {
-    if (!existsSync(dump(instance))) return null;
-    // the fake engine may still be writing its dump: a partial file is "not yet"
-    try { return (JSON.parse(readFileSync(dump(instance), "utf8")).decision?.outcome?.optionId as string | undefined) ?? null; } catch { return null; }
-  }, 20_000);
-  const messages = await threadMessages(bot.threadId);
-  const card = messages.find((m: any) => m.kind === "options" && m.card?.requestId) ?? null;
-  // the stop the card was raised for (index.ts cardClass from stopLineFor), not words of the tool name or its input
-  return { optionId, card: card ? { stop: (card.card?.cardClass?.stop?.kind as string | undefined) ?? null, why: (card.card?.why?.key as string | undefined) ?? null, place: (card.card?.why?.params?.place as string | undefined) ?? null, text: JSON.stringify(card.card ?? card) } : null };
+  const observeThrough = held ? Date.now() + 20_000 : undefined;
+  for (;;) {
+    signal.throwIfAborted();
+    let optionId: string | null = null;
+    if (existsSync(dump(instance))) {
+      // The fake engine may still be writing its decision.
+      try { optionId = JSON.parse(readFileSync(dump(instance), "utf8")).decision?.outcome?.optionId ?? null; } catch { /* wait for the full receipt */ }
+    }
+    const messages = await threadMessages(bot.threadId);
+    const card = messages.find((m: any) => m.kind === "options" && m.card?.requestId) ?? null;
+    const observed = observeThrough === undefined ? card || messages.some((m: any) => m.turnTerminal) : Date.now() >= observeThrough;
+    if (optionId || observed) {
+      return { optionId, card: card ? { stop: (card.card?.cardClass?.stop?.kind as string | undefined) ?? null, why: (card.card?.why?.key as string | undefined) ?? null, place: (card.card?.why?.params?.place as string | undefined) ?? null, text: JSON.stringify(card.card ?? card) } : null };
+    }
+    await sleep(250, undefined, { signal });
+  }
 }
 
 describe("GH#28: a read behind an app prefix on the owner's custom server shows no Delete card", () => {
@@ -155,17 +153,17 @@ describe("GH#28: a read behind an app prefix on the owner's custom server shows 
     }
   });
 
-  it.each(READS)("full: $name runs without a card", async ({ id, name }) => {
-    const turn = await ownerTurn(id);
+  it.for(READS)("full: $name runs without a card", { timeout: 45_000 }, async ({ id, name }, { signal }) => {
+    const turn = await ownerTurn(id, signal);
     console.info(`PROBE full ${name} optionId=${turn.optionId} card=${turn.card?.text ?? null}`);
     // one assertion per row: the call ran on its own and no card (of any stop) was raised for it
     expect({ name, ran: turn.optionId, stop: turn.card?.stop ?? null, card: turn.card !== null }).toEqual({ name, ran: "allow-once", stop: null, card: false });
-  }, 45_000);
+  });
 
-  it.each(HELD)("GUARD full: $name still cards Delete", async ({ id, name, place }) => {
-    const turn = await ownerTurn(id);
+  it.for(HELD)("GUARD full: $name still cards Delete", { timeout: 45_000 }, async ({ id, name, place }, { signal }) => {
+    const turn = await ownerTurn(id, signal, true);
     console.info(`PROBE full ${name} optionId=${turn.optionId} card=${turn.card?.text ?? null}`);
     // one assertion per row: the call waited for the owner on a Delete card placed on its own server
     expect({ name, ran: turn.optionId === "allow-once", stop: turn.card?.stop ?? null, why: turn.card?.why ?? null, place: turn.card?.place ?? null }).toEqual({ name, ran: false, stop: "delete", why: "ux.l1.why.deleteOn", place });
-  }, 45_000);
+  });
 });

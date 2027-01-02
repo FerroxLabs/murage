@@ -68,7 +68,7 @@ function registeredAnswerRoute(store: ReturnType<typeof fixture>['store']) {
     questionReply: () => ({ kind: 'none' }), freshAuthRefusal: async () => null,
     publishAnswerAllowed: () => true, onOwnerBrowser: () => false, skipsFreshAuth: () => true, automaticSettlement, freshAuthNeeded: () => false, // route now gates browser-origin owners (row 45 port); this fixture is the desktop caller
   };
-  const code = ['requestBehavior', 'answerRegisteredApproval', 'respondToCard'].map(cut).join('\n');
+  const code = ['requestBehavior', 'staleRoutineScript', 'answerRegisteredApproval', 'respondToCard'].map(cut).join('\n');
   return new Function(...Object.keys(bindings), stripTypeScriptTypes(code) + ';return respondToCard;')(...Object.values(bindings));
 }
 

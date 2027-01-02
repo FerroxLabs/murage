@@ -118,6 +118,9 @@ export function rowsFromNative(list: readonly NativeProcess[], memory: ReadonlyM
  * to 16 ms on Windows): a process this close to the first read is treated as created during the reads. */
 export const WINDOWS_CLOCK_SLACK_MS = 50;
 
+/** The path of Murage's command wrapper (murage-exec.ts). */
+const MURAGE_EXEC = /[\\/]murage-exec-[0-9a-f]{16}$/;
+
 /** r3.5 R2 on Windows (S04; owner q1024-warmmcp-fable): pid -> parent pid of every running process in `rows`, where a link counts
  * only when it is PROVEN: the parent is in the same listing, both creation times are known, the parent was created strictly before
  * the child, and BOTH ends are the same process (same pid, same creation time) in `earlier`, a listing that was finished before
@@ -133,12 +136,12 @@ export const WINDOWS_CLOCK_SLACK_MS = 50;
  * at the very same time). `createdBeforeMs` closes that: an end counts only when it was created before that instant, which the
  * caller sets to the clock at the start of the first read, less any backward step it measured across the two reads, less
  * WINDOWS_CLOCK_SLACK_MS. A process created during the reads cannot carry a creation time that old.
- * An unknown time, an equal one, a parent that is not listed or an end the earlier listing does not confirm proves nothing: the
+ * An unknown time, an unlisted parent or an end the earlier listing does not confirm proves nothing: the
  * process is in the map (it is alive) with parent 0, so a chain through it never reaches the kept CLI and the turn goes cold.
  * `createdAfterMs` (ASTRA r11): an end counts only when it was created after that instant, the floor of the caller's watch on the
  * system clock (process-tree.ts windowsClockWatch): creation times from before the clock was last not vouched for say nothing
  * about which process is older.
- * `olderByMs` (ASTRA r11 pass 3): the parent must read older than the child by MORE than this, the largest fall of the system
+ * `olderByMs` (ASTRA r11 pass 3): outside a verified job the parent must read older than the child by MORE than this, the largest fall of the system
  * clock the caller's watch can miss (process-tree.ts WINDOWS_PARENT_MARGIN_MS). A process that took a dead parent's pid after
  * the child was created reads older than the child only by less than such a fall. Creation times are compared in ticks (100 ns).
  * D55/D64 (OPUS n4:10335, owner q1026-d55win): no rule over creation times survives a forward step and a back step of the clock
@@ -146,9 +149,14 @@ export const WINDOWS_CLOCK_SLACK_MS = 50;
  * holder of a pid reads the old holder's creation time). So both ends must also carry the kernel's creation order (`seq`) and the
  * same one in both listings: a pid's next holder never has its last holder's. Which end is older is the listing's own rule
  * (rowsFromNative drops a parent whose order is higher than the child's): a process that took a dead parent's pid after the child
- * was created always has a higher one. No order (an older Windows or addon): not proven. The clock rules above stay: each only
- * ever refuses. */
-export function provenParents(rows: readonly WindowsProcessRow[], earlier: readonly WindowsProcessRow[], createdBeforeMs: number, createdAfterMs: number, olderByMs: number): Map<number, number> {
+ * was created always has a higher one. No order (an older Windows or addon): not proven. For members of one live job, both reads must name the same
+ * parent and the kernel must put it strictly first. The clock may tie, never reverse. Both age cutoffs still apply.
+ * `programs` (r2209 B): what the processes run, read only when a proven member of the job has lost its parent. Murage's command wrapper
+ * (murage-exec) replaces itself with the command's shell, and Git Bash does that by starting the shell and letting the starting process
+ * end: the wrapper lives on, and the shell's parent is gone. Such a shell hangs below the wrapper that was given exactly its command.
+ * The wrapper must be proven itself, run the same Bash and have started first. Two wrappers or two shells with that command, or a
+ * member of the job whose program cannot be read: not proven. */
+export function provenParents(rows: readonly WindowsProcessRow[], earlier: readonly WindowsProcessRow[], createdBeforeMs: number, createdAfterMs: number, olderByMs: number, job?: ReadonlySet<number>, programs?: () => readonly NativeProcess[] | null): Map<number, number> {
   const before = new Map(earlier.map((row) => [row.pid, row]));
   const now = new Map(rows.map((row) => [row.pid, row]));
   /** `pid`'s row when both listings read the same process (same creation time AND same kernel creation order) and it is older than
@@ -160,8 +168,28 @@ export function provenParents(rows: readonly WindowsProcessRow[], earlier: reado
   const out = new Map<number, number>();
   for (const row of rows) {
     const own = sameLife(row.pid), parent = sameLife(row.ppid);
-    out.set(row.pid, row.ppid > 0 && row.ppid !== row.pid && own !== null && parent !== null && Number(parent.start) + olderByMs * 10_000 < Number(own.start) ? row.ppid : 0);
+    // A shell can start its shim in the same tick. Inside one proven live job, require the same edge across
+    // the job query and strictly increasing kernel creation order, even when the clock cannot separate them.
+    const linked = own && parent && (job
+      ? job.has(row.pid) && job.has(row.ppid) && before.get(row.pid)?.ppid === row.ppid
+        && parent.seq! < own.seq! && Number(parent.start) <= Number(own.start)
+      : Number(parent.start) + olderByMs * 10_000 < Number(own.start));
+    out.set(row.pid, row.ppid > 0 && row.ppid !== row.pid && linked ? row.ppid : 0);
   }
+  if (!job || !programs) return out;
+  const orphans = rows.filter((row) => job.has(row.pid) && row.ppid > 0 && !now.has(row.ppid) && sameLife(row.pid));
+  if (!orphans.length) return out;
+  const runs = (programs() ?? []).filter((entry) => job.has(entry.pid) && entry.exe !== "");
+  if (runs.some((entry) => !entry.exe || !entry.argv)) return out; // it may be a second such wrapper
+  const joins = orphans.flatMap((row) => {
+    const shell = runs.find((entry) => entry.pid === row.pid && entry.seq === row.seq);
+    if (shell?.argv!.at(-2) !== "-c" || !/[\\/]bash\.exe$/i.test(shell.exe!)) return [];
+    const wrappers = runs.filter((entry) => MURAGE_EXEC.test(entry.argv!.at(-2) ?? "") && entry.argv!.at(-1) === shell.argv!.at(-1));
+    const own = wrappers[0];
+    return own && wrappers.length === 1 && out.get(own.pid) && own.seq === now.get(own.pid)?.seq && own.seq! < row.seq!
+      && own.exe!.toLowerCase() === shell.exe!.toLowerCase() ? [{ pid: row.pid, wrapper: own.pid }] : [];
+  });
+  for (const { pid, wrapper } of joins) if (joins.filter((join) => join.wrapper === wrapper).length === 1) out.set(pid, wrapper);
   return out;
 }
 

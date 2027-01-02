@@ -346,12 +346,24 @@ async function triggered(shape: Shape, trigger: Trigger, permissionMode?: "ask")
   return observe(bot.id, run.threadId, shape, mark);
 }
 
-for (const [id, trigger] of [["W5a", "manual"], ["W5b", "schedule"], ["W5c", "webhook"]] as const) {
+for (const [id, trigger] of [["W5a", "manual"], ["W5b", "schedule"]] as const) {
   it.each(["read", "bare"] as const)(`${id} ${trigger}: unstamped %s uses its bot's No limits level`, async shape => {
     const row = await triggered(shape, trigger);
     expect(outcome(row), row.asked).toEqual(allowed());
   }, 140_000);
 }
+
+// Sean :13699 keeps the unreadable-action stop for a webhook even at No limits.
+it.each(["read", "bare"] as const)("W5c webhook: an unstamped %s waits at No limits", async shape => {
+  const row = await triggered(shape, "webhook");
+  expect(outcome(row)).toEqual({ cards: 1, automaticAllows: 0, engineAnswer: null });
+}, 140_000);
+
+it("W5c webhook: a stamped own tool uses its bot's No limits level", async () => {
+  const row = await triggered("own", "webhook");
+  expect(mountedNames("own")).toContain("agents");
+  expect(outcome(row), row.asked).toEqual(allowed());
+}, 140_000);
 
 it("W5d a manual routine with an explicit Ask level still asks", async () => {
   const row = await triggered("read", "manual", "ask");

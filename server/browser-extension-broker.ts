@@ -2,7 +2,7 @@ import { writeFile as countedWriteFile } from "./counted-fs-promises.ts";
 import fs from "node:fs/promises";
 import path from 'node:path';
 import { constants } from 'node:fs';
-import { acquireDataDirLease, dataDirLeasePaths } from '../electron/data-dir-lease.mjs';
+import { acquireBrowserStateLease } from '../electron/data-dir-lease.mjs';
 import net from 'node:net';
 import type { Duplex } from 'node:stream';
 import { createPrivateWindowsDirectory, writePrivateWindowsJson, readPrivateWindowsJson, createWindowsBrowserServer } from '../electron/browser-extension-windows.mjs';
@@ -73,10 +73,9 @@ export async function startBrowserExtensionBroker({ stateDir, onMessage, configA
   else await fs.mkdir(stateDir, { recursive: true, mode: 0o700 });
   const stat = await fs.lstat(stateDir);
   if (!stat.isDirectory() || stat.isSymbolicLink() || (!windows && (stat.uid !== process.getuid?.() || (stat.mode & 0o077)))) throw Error('unsafe_state_directory');
-  const priorLease = configAlias ? await fs.lstat(dataDirLeasePaths(stateDir).leasePath).then(() => true, (error: NodeJS.ErrnoException) => { if (error.code === 'ENOENT') return false; throw error; }) : false;
-  const lease = configAlias ? acquireDataDirLease(stateDir) : undefined;
+  const lease = configAlias ? acquireBrowserStateLease(stateDir) : undefined;
   try {
-  if (configAlias) await recoverAlias(stateDir, path.join(stateDir, configAlias), priorLease, windows);
+  if (configAlias) await recoverAlias(stateDir, path.join(stateDir, configAlias), lease !== undefined && lease.earlierOwnerBoot !== null, windows);
   const token = randomBytes(32).toString('hex');
   // Unique paths avoid deleting another instance's socket or rotating its credentials.
   const instance = randomBytes(8).toString('hex');

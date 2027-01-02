@@ -72,7 +72,7 @@ describe("U36 send notices", () => {
 });
 
 describe("the composer's send", () => {
-  const start = composerSource.indexOf("const send = () => {");
+  const start = composerSource.indexOf("const send = (");
   const send = composerSource.slice(start, composerSource.indexOf("// native dictation", start));
 
   it("checks the size before it dispatches anything or clears the draft", () => {

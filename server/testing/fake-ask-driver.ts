@@ -16,7 +16,7 @@
 //                                      one closing the turn (once; it is removed).
 //                    limit             written by the test: the next turn to START refuses at its usage limit before doing anything (once; it is removed).
 //                    sign-in-stop      written by the test: the next turn to START says it needs signing in and ends there (once; it is removed). From
-//                                      then on the engine's snapshot says it is signed in, so a sign-in confirmation is accepted.
+//                                      then on the engine's snapshot says it is signed in on a subscription, so a sign-in confirmation is accepted.
 //                    refuse-steer      written by the test: the next steer is rejected and the held turn stays live (once; it is removed).
 //                    refuse-steer-idle written by the test: the next steer ends the held turn (as `release` does), waits for it to settle, then is rejected,
 //                                      so the server meets an idle bot on the way back from the refused steer (once; it is removed).
@@ -26,6 +26,7 @@
 //   FAKE_ASK_NATIVE  "1": the engine writes the native trace a real engine writes: the turn's prompt as an `out` frame, and (a held turn on a
 //                    tools instance, before any phone call can mark the thread) a claude-shaped `in` frame calling a phone tool with args.
 //   tool-starts.json ordered engine tool starts to emit before the held turn signals live, so a route can run inside the call.
+//   tool-ends.json   success flags for those starts, in order, emitted on release.
 //   tool-event.txt   written by the test (tools instances): the held turn, once released, first emits a started and a completed phoneJobs tool item
 //                    whose input and result are this text (it is removed), so the event log's phone-tool withholding can be read from disk.
 //   tool-event.json  written by the test (tools instances): {title, summary, input?, result?, error?}; the held turn, once released, first emits a started and a completed
@@ -35,11 +36,12 @@
 //                                      requestType question) and waits, as a live engine question does; the answer is appended to answers.jsonl
 //                                      and the turn stays held until `release` (once; it is removed).
 //   FAKE_ASK_STEER   "1": the engine takes a message mid-turn (queueing + steer), as Claude and Fuigo do. Otherwise, as Codex, it cannot.
+//   FAKE_ASK_CLOSE   "1": a stop answers that the turn closed, as the shipped engines do. Otherwise it only accepts the stop.
 // The files are one-shot and read by the engine, never the prompt (the prompt carries the conversation, so a marker in it would
 // be seen again by later turns). Every other turn replies "Ask reply" and completes.
 import { appendFileSync, existsSync, rmSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { AnyProviderDriver, DriverCreateInput, ProviderInstance, RuntimeEvent, RuntimeEventListener, SourceContext } from "../contracts.ts";
+import type { AnyProviderDriver, DriverCreateInput, ProviderInstance, RuntimeEvent, RuntimeEventListener, SendTurnInput, SourceContext } from "../contracts.ts";
 import { newEventId } from "../contracts.ts";
 import { appendNative } from "../drivers/native.ts";
 import { withRequestDelivery } from "../drivers/request-delivery.ts";
@@ -58,7 +60,7 @@ const waitForFile = (ready: () => boolean, stop: () => boolean): Promise<void> =
   poll.unref?.();
 });
 
-export function makeAskDriver(kind: string = ASK_DRIVER_KIND): AnyProviderDriver {
+export function makeAskDriver(kind: string = ASK_DRIVER_KIND, sessionReports?: (turn: SendTurnInput) => Pick<Extract<RuntimeEvent, { type: "session.started" }>, "model" | "nativeProvider">[]): AnyProviderDriver {
   let counter = 0;
   return {
     driverKind: kind,
@@ -71,6 +73,7 @@ export function makeAskDriver(kind: string = ASK_DRIVER_KIND): AnyProviderDriver
       const switchable = input.environment.FAKE_ASK_TOOLS === "switch";
       const tools = input.environment.FAKE_ASK_TOOLS === "1" || switchable;
       const steers = input.environment.FAKE_ASK_STEER === "1";
+      const closes = input.environment.FAKE_ASK_CLOSE === "1";
       const nativeTrace = input.environment.FAKE_ASK_NATIVE === "1";
       const note = (row: Record<string, unknown>) => { if (dir) appendFileSync(join(dir, "dump.jsonl"), `${JSON.stringify(row)}\n`); };
       const listeners = new Set<RuntimeEventListener>();
@@ -83,7 +86,7 @@ export function makeAskDriver(kind: string = ASK_DRIVER_KIND): AnyProviderDriver
         if (full.type === "turn.completed" && full.turnId) sources.delete(full.turnId);
       };
       const active = new Map<string, { turnId: string; interrupted: boolean }>();
-      let signedIn = false;
+      const signedIn = dir && join(dir, `signed-in-${input.instanceId}`);
       const asked = new Map<string, string>();
       // the engine's own receipt for an answer to its question (a real engine confirms at its native write)
       const answerTransport = new RequestTransport();
@@ -93,23 +96,34 @@ export function makeAskDriver(kind: string = ASK_DRIVER_KIND): AnyProviderDriver
           ? Object.defineProperty({ sessionModelSwitch: "unsupported", fencedWrites: true, ...(steers ? { queueing: true } : {}) }, "agentsMcp", { enumerable: true, get: () => !existsSync(join(dir, "no-tools")) })
           : { sessionModelSwitch: "unsupported", fencedWrites: true, ...(tools ? { agentsMcp: true } : {}), ...(steers ? { queueing: true } : {}) },
         sendTurn: async (turn) => {
-          const turnId = `ask-turn-${++counter}`;
+          const turnId = sessionReports ? `ask-${kind}-${++counter}` : `ask-turn-${++counter}`;
           sources.set(turnId, turn.sourceContext);
           if (dir && turn.integrations?.agents) writeFileSync(join(dir, "agents-env.json"), JSON.stringify(turn.integrations.agents.env));
           if (dir && turn.integrations?.phoneJobs) writeFileSync(join(dir, "phone-jobs-env.json"), JSON.stringify(turn.integrations.phoneJobs.env));
           const entry = { turnId, interrupted: false };
           active.set(turn.threadId, entry);
-          if (steers && nativeTrace) {
+          for (const report of sessionReports?.(turn) ?? (steers && nativeTrace ? [{}] : [])) {
             const resumeCursor = turn.sessionReset ? undefined : turn.resumeCursor;
-            emit({ type: "session.started", threadId: turn.threadId, turnId, sessionId: typeof resumeCursor === "string" ? resumeCursor : `session-${turnId}` });
+            emit({ ...report, type: "session.started", threadId: turn.threadId, turnId, sessionId: typeof resumeCursor === "string" ? resumeCursor : `session-${turnId}` });
           }
           emit({ type: "turn.started", threadId: turn.threadId, turnId });
           if (dir && existsSync(join(dir, "sign-in-stop"))) {
             rmSync(join(dir, "sign-in-stop"), { force: true });
-            signedIn = true;
+            writeFileSync(signedIn, "");
             active.delete(turn.threadId);
             emit({ type: "runtime.error", message: "The fixture engine needs you to sign in. Open engine setup to continue.", setup: true, authRequired: true, threadId: turn.threadId, turnId });
             emit({ type: "turn.completed", ok: false, stopReason: "auth_required", threadId: turn.threadId, turnId });
+            return { turnId };
+          }
+          if (dir && existsSync(join(dir, "hold-unsent"))) {
+            rmSync(join(dir, "hold-unsent"));
+            writeFileSync(join(dir, "live"), turnId);
+            void waitForFile(() => existsSync(join(dir, "release")), () => entry.interrupted).then(() => {
+              if (entry.interrupted) return;
+              active.delete(turn.threadId);
+              emit({ type: "runtime.error", message: "Could not start the model", nothingSent: true, threadId: turn.threadId, turnId });
+              emit({ type: "turn.completed", ok: false, stopReason: "failed", threadId: turn.threadId, turnId });
+            });
             return { turnId };
           }
           if (dir && existsSync(join(dir, "limit"))) {
@@ -171,6 +185,12 @@ export function makeAskDriver(kind: string = ASK_DRIVER_KIND): AnyProviderDriver
               await waitForFile(released, gone);
               if (released()) rmSync(releasePath, { force: true });
               if (existsSync(livePath) && readFileSync(livePath, "utf8") === turnId) rmSync(livePath, { force: true });
+              const ends = join(dir, "tool-ends.json");
+              if (tools && !gone() && existsSync(ends)) {
+                const results: boolean[] = JSON.parse(readFileSync(ends, "utf8"));
+                rmSync(ends, { force: true });
+                results.forEach((ok, index) => emit({ type: "item.completed", itemType: "tool", ok, threadId: turn.threadId, turnId, itemId: `ask-tool-${turnId}-${index}` }));
+              }
               const toolEventPath = join(dir, "tool-event.txt");
               if (tools && !gone() && existsSync(toolEventPath)) {
                 const words = readFileSync(toolEventPath, "utf8");
@@ -215,6 +235,7 @@ export function makeAskDriver(kind: string = ASK_DRIVER_KIND): AnyProviderDriver
           const livePath = join(dir, "live");
           if (dir && existsSync(livePath) && readFileSync(livePath, "utf8") === entry.turnId) rmSync(livePath, { force: true });
           emit({ type: "turn.completed", ok: false, stopReason: "cancelled", threadId, turnId: entry.turnId });
+          if (closes) return { closeConfirmed: true as const };
         },
         // no native session is kept between turns: an authorized replay has nothing to end
         resetSession: async () => {},
@@ -254,7 +275,7 @@ export function makeAskDriver(kind: string = ASK_DRIVER_KIND): AnyProviderDriver
         displayName: input.displayName,
         enabled: input.enabled,
         models: { default: "ask-1", options: [{ id: "ask-1", label: "Ask one" }] },
-        snapshot: async () => ({ state: "available", version: "0.0.0-ask", ...(signedIn ? { authenticated: true, billing: "subscription" as const } : {}) }),
+        snapshot: async () => ({ state: "available", version: "0.0.0-ask", ...(signedIn && existsSync(signedIn) ? { authenticated: true, billing: "subscription" as const } : {}) }),
         adapter,
         dispose: async () => { listeners.clear(); active.clear(); sources.clear(); },
       }, answerTransport);

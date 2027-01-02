@@ -47,13 +47,14 @@ export const useStore = () => useContext(Context)!;
 export const useStoreIfAny = () => useContext(Context);
 export async function api(path: string) {
   if (path === "/api/plan-usage") return { accounts: [plan("claude", used ? 100 : 58, used), plan("codex", 12, false)], serverNow: now, omitted: 0, nextCursor: null, cloud: false };
+  if (path === "/api/flux-credit") return { fingerprint: "fp", credit: { usd: 12.4, checkedAt: now - 60_000 } };
   if (path === "/api/provider-connections") return { connections };
   return {};
 }
 export function FixtureProvider({ children }: { children: ReactNode }) {
   const [bot, setBot] = useState<Fixture["bot"]>({ id: "bot", threadId: "task", name: "Sable", busy: query.has("busy"), messages: [], tasks: [], modelSelection: SELECTIONS[query.get("bot") ?? "claude"]! });
   const value = useMemo<Fixture>(() => ({
-    bot, state: { bots: [bot], instances: engines, config: {}, engineNote: "", localOnlyEngines: [] }, refreshInstances: async () => {},
+    bot, state: { bots: [bot], instances: engines, config: { spend: { keyFingerprint: query.has("credit") ? "fp" : null } }, engineNote: "", localOnlyEngines: [] }, refreshInstances: async () => {},
     dispatch: (action) => { actions.push(action); if (action.type === "setModel") { setBot((current) => ({ ...current, modelSelection: action.selection! })); action.saved?.(); }
       if (action.type === "setEffort") setBot((current) => ({ ...current, modelSelection: { ...current.modelSelection, effort: action.effort } })); },
   }), [bot]);

@@ -146,7 +146,7 @@ describe("a permission ask leaving the server", () => {
     const checkedExpressions = [
       "windowRuntimeEvent(emission.event as unknown as RuntimeEvent) }, undefined, undefined, false, undefined, senderSubject);",
       '{ ...publicAssistantEvent, text: "" } }, undefined, undefined, false,',
-      "safe as unknown as RuntimeEvent }, undefined, undefined, false, undefined, sender);",
+      'safe as unknown as RuntimeEvent }, undefined, undefined, false, ownerEvent && { kind: "runtime", event: ownerEvent }, sender);',
     ];
     expect(calls).toEqual(checkedExpressions);
     // F1 R5 sends live words on the owner frame only. Replay takes the public frame.

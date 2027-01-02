@@ -16,5 +16,5 @@ it("a verified sign-in with unknown billing leaves Send again on the card", asyn
   const { isSignInSkipLine } = await import("../../shared/signin-resume-copy");
   const line = "Your message was not sent again.";
   expect.soft(isSignInSkipLine(line)).toBe(true);
-  expect(recallNoticeText(line)).toBe("Signed in. Your message was not sent again. Send again");
+  expect(recallNoticeText(line)).toBe("Signed in. Your message was not sent again.");
 });

@@ -45,14 +45,19 @@ const bot={id:'nlsym',autoApprove:true,fullAccess:true,noLimits:true};
 const owner={fullAccessOrigin:'owner' as const,ownerStarted:true,outsideRead:null};
 const describeOwner=(actions as any).describeOwnerNoLimits??actions.describe;
 it.each(symlinkCorpus)('$id compatibility and S1 retain structured owner decisions',row=>{
- const cwd=fixture(row.setup,false),text=row.command.replaceAll('$FX',cwd);
+ const command = (text:string, cwd:string) => {
+   if (process.platform === 'win32' && row.id === 'C33c') return text.replace('> hosts', '> '+systemFile);
+   if (process.platform === 'win32' && row.id === 'AR11f') return text.replace('cd /etc;', 'cd "'+physical(systemChild)+'";');
+   return text.replaceAll('$FX',cwd);
+ };
+ const cwd=fixture(row.setup,false),text=command(row.command,cwd);
  const tool=row.tool==='pwsh'?'powershell':row.tool==='cmd'?'shell':'Bash';
  const action=describeOwner({tool,input:{command:text,cwd}});
  expect(action.ownerAuthority?.decisions.some((d:any)=>d.protectedDecision),JSON.stringify(action)).toBe(true);
  // MAIN RULING NARROW-WIPE 2026-11-14: conditional eval and individual protected-file writes run; keep every structured diagnostic and safe twin.
  const approval=autoVerdict(bot,tool,text,{...owner,commandCwd:cwd,commandText:text}).approve;
  expect(approval).toBeTruthy();
- const ordinary=fixture(row.setup,true),twin=row.twin.replaceAll('$FX',ordinary);
+ const ordinary=fixture(row.setup,true),twin=command(row.twin,ordinary);
  expect(autoVerdict(bot,tool,twin,{...owner,commandCwd:ordinary,commandText:twin}).approve).toBeTruthy();
  expect(describeOwner({tool,input:{command:twin,cwd:ordinary}}).ownerAuthority?.decisions).toEqual([]);
 });
@@ -74,7 +79,7 @@ it('H12 native compatibility and S1 retain exact named inode evidence, ordinary 
  try{
   const alias=join(cwd,'ordinary-alias');linkSync(named,alias);
   const action=describeOwner({tool:'write_file',input:{path:alias,cwd}});
-  expect(action.ownerAuthority?.decisions.some((d:any)=>d.protectedDecision?.reason==='protected-inode'&&d.protectedDecision.namedProtectedPath===named)).toBe(true);
+  expect(action.ownerAuthority?.decisions.some((d:any)=>d.protectedDecision?.reason==='protected-inode'&&d.protectedDecision.namedProtectedPath===named.replaceAll('\\','/'))).toBe(true);
   const context={...owner,commandCwd:cwd,call:{toolCall:{name:'write_file',input:{path:alias}}},realPaths:[alias]};
   expect(autoVerdict(bot,'write_file','fixture native write',context).approve).toBeTruthy();
   expect(describeOwner({tool:'delete_file',input:{path:alias,cwd}}).ownerAuthority?.decisions).toEqual([]);

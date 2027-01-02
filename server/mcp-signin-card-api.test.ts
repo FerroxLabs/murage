@@ -206,7 +206,7 @@ describe("a sign-in that ended mid-turn", () => {
 it('GNL-A4 expired MCP sign-in at No limits gives one plain off line with no sign-in card or resume', async () => {
   await withEndedSignIn('gnlsignin', async ({ botId, token }) => {
     const result = await relay(token, 'gnlsignin', rpc('tools/list', 51));
-    expect(result.body.error).toBe('gnlsignin is signed out. Press Sign in on its row in Settings → Connected apps → Your connected tools.');
+    expect(result.body.error).toBe('gnlsignin is signed out. Press Sign in on its row in Settings → MCP servers.');
     expect(await cardsOf(botId)).toHaveLength(0);
   }, true);
 });

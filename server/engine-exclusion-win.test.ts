@@ -7,7 +7,7 @@
 // twin of each is in engine-exclusion.test.ts.
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 
@@ -17,7 +17,7 @@ import { executeEnginePlans } from "./engine-exec.ts";
 import { loadExclusionAddon } from "./engine-exclusion.ts";
 import { planEngineHistory, removeEngineHistoryFiles } from "./engine-history-run.ts";
 import { homeKey } from "./engine-plan-core.ts";
-import { builtAddonPath, useRealExclusion } from "./testing/engine-exclusion-fake.ts";
+import { builtAddonPath, quietMachine, useRealExclusion } from "./testing/engine-exclusion-fake.ts";
 import { buildFixture, canaryHits } from "./testing/engine-history-fixtures.ts";
 import { removeTempDirSync } from "./testing/cleanup.ts";
 
@@ -201,12 +201,23 @@ describe.skipIf(!built || !windows)("the real addon on Windows", () => {
     if (item) expect({ exe: item.exe, argv: item.argv }).toEqual({ exe: "", argv: [] });
   });
 
+  it("can check Fuigo in both an ordinary and a redirected Windows profile", () => {
+    const ordinary = userInfo().homedir;
+    const redirected = homedir();
+    expect(ordinary).not.toBe(redirected);
+    for (const [profile, home] of [["ordinary", ordinary], ["redirected", redirected]]) {
+      const verdict = engineState("fuigo", join(home!, ".fuigo"));
+      expect(verdict, profile).not.toMatchObject({ state: "unknown" });
+    }
+  });
+
   for (const engine of ["fuigo", "codex", "claude", "kimi"] as const) {
     it(`${engine}: a whole deletion through the real handles clears the content and keeps the bystanders`, () => {
+      quietMachine();
       const fx = buildFixture(engine, scratch);
       expect(engineState(engine, fx.homes[0]!.home).state).toBe("closed");
       const result = removeEngineHistoryFiles(fx.homes, fx.folders, fx.memoryFolders, fx.sessions, {}, true);
-      expect(result.failedHomes, engine).toEqual([]);
+      expect(result.failedHomes, JSON.stringify(result.reasons)).toEqual([]);
       expect(canaryHits(fx.root, fx.canaries), engine).toEqual([]);
       expect(fx.checkBystanders(), engine).toEqual([]);
     }, 60_000);

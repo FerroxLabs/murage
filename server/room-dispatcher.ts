@@ -33,6 +33,7 @@ import { isProjectCloseRequest } from "./project-close.ts";
 import { pauseProjectGoal } from "./project-goals.ts";
 import type { DatabaseSync } from "node:sqlite";
 import {
+  briefingAwaitsHelper,
   completeRequest,
   isProjectHandoff,
   dueRetainedRoomRequests,
@@ -221,6 +222,7 @@ export function createRoomDispatcher(deps: RoomDispatcherDeps): RoomDispatcher {
         deps.changed(request.groupId, threadId);
         continue;
       }
+      if (request.verb === "wake" && briefingAwaitsHelper(db, request.id)) continue;
       if (busyRooms.has(roomKey) || deps.roomBusy(request.groupId, threadId)) {
         busyRooms.add(roomKey);
         continue;

@@ -1,8 +1,8 @@
 import {driverOwnerDecisionFixture} from '../../testing/driver-decision-fixture.ts';
-import { chmodSync, existsSync, mkdtempSync, readFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it } from "vitest";
 import type { ProviderInstance, SendTurnInput } from "../../contracts.ts";
 import { ensureDirs } from "../../config.ts";
 import { removeTempDir } from "../../testing/cleanup.ts";
@@ -58,7 +58,7 @@ it("E1 lowering No limits stops an active full-access OpenClaw turn", async () =
   };
   const driver = createAcpDriver({ ...openclawSupport, prePrompt: createOpenclawPrePromptGuard({ call: gateway, probeVersion: async () => "2026.10.5" }), fluxReach: () => "elsewhere" as const });
   instance = await driver.create({ instanceId: "e1-lower", displayName: "OpenClaw", enabled: true, config: { cli, fullAuto: false },
-    environment: { FAKE_ACP_MODE: "hang", FAKE_ACP_PROMPT_DUMP: dump } });
+    environment: { FAKE_ACP_MODE: "stall-after-tool", FAKE_ACP_TOOL_NEVER_FINISHES: "1", FAKE_ACP_PROMPT_DUMP: dump } });
   const events = recordEvents(instance.adapter);
   let unlimited = true;
   const turn: SendTurnInput = { threadId: "e1-lower", text: "fixture", cwd: root, noLimits: true, stopLine: true,
@@ -66,7 +66,8 @@ it("E1 lowering No limits stops an active full-access OpenClaw turn", async () =
     permissionNow: () => unlimited ? { stopLine: true, noLimits: true } : { routeAsks: true } };
   try {
     const sent = await instance.adapter.sendTurn(turn);
-    await vi.waitFor(() => expect(existsSync(dump)).toBe(true));
+    await events.until(e => e.turnId === sent.turnId && e.type === "item.started" && e.itemId === "tc-slow");
+    expect(readFileSync(dump, "utf8")).toContain("/exec security=full ask=always");
     expect(modes).toEqual(["full"]);
     unlimited = false;
     await instance.adapter.onPostureChange?.(turn.threadId);

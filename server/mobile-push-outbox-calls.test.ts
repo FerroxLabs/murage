@@ -61,6 +61,15 @@ describe("a phone paired with the demo code (DEMOPHONEBUZZ-1028)", () => {
     expect(t.outbox.enqueue({ kind: "done", botId: "scout", threadId: "t1" })).toBe(2);
     expect(t.rows(`binding_id='${B2}'`).map((row: any) => row.kind)).toEqual(["done"]);
   });
+  it("uses a demo question only for its own notice, never as the latest message for another event", () => {
+    const t = setup({ world: { strangersTurn: (_, id, question) => id === "m-last" && question === "ask" } });
+    t.store.setDemoPhone(B2, true);
+    const target = { botId: "scout", threadId: "t1", requestId: "ask" };
+    expect(t.outbox.enqueue({ kind: "question", ...target })).toBe(1);
+    expect(t.outbox.enqueue({ kind: "approval", ...target, messageId: "m-last" })).toBe(1);
+    expect(t.outbox.enqueue({ kind: "question", ...target, messageId: "m-last" })).toBe(2);
+    expect(t.rows(`binding_id='${B2}'`).map(row => row.kind)).toEqual(["question"]);
+  });
   it("counts as the owner's again once the owner pairs it, and a phone set up again starts without the mark", () => {
     const t = setup();
     t.store.setDemoPhone(B2, true);

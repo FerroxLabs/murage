@@ -54,5 +54,6 @@ it("W4 a read-only start after a folder move opens, shows the new path and write
   expect(next.listRoutines().find(routine => routine.id === created.id)?.attachments?.[0]?.path).toBe(newPath);
   next.stop();
   const stored = readFileSync(file, "utf8");
-  expect(stored.includes(newPath) && !stored.includes(oldPath), "the next normal start stores the new path, old path gone").toBe(true);
+  expect(stored, "the next normal start stores the new path").toContain(JSON.stringify(newPath));
+  expect(stored, "the previous path is gone").not.toContain(JSON.stringify(oldPath));
 });

@@ -14,9 +14,11 @@
 // catalog call (server/provider-connections.ts, wired in server/index.ts).
 // Fuigo's exit code is no signal: Fuigo 1.0.20 falls back to its bundled
 // models and exits 0 on a 401.
+import type { FluxLimitReading } from "../shared/flux-connection.ts";
 import { createHash } from "node:crypto";
 import { blockedFluxKey } from "./drivers/flux-busyloop-readers.ts";
 import { fluxUsageHeaders } from "./flux-usage-tags.ts";
+import { SPEND_CACHE_MS, type FluxLimitsReading } from "./flux-limits.ts";
 import { noteInstanceAuthFailure, noteKeyAccepted, noteKeyRejected } from "./key-rejections.ts";
 
 /** First wait after a failed catalog fetch; doubles on every failure after. */
@@ -293,7 +295,7 @@ export async function checkFluxKey(key: string, options: { fetchImpl?: typeof fe
         redirect: "error",
         signal: AbortSignal.any([AbortSignal.timeout(10_000), dropped.signal]),
       });
-      const blocked = await blockedFluxKey(response);
+      const blocked = await blockedFluxKey(response, FLUX_KEY_INFO_URL);
       if (response.status === 401 && !blocked) {
         void response.body?.cancel().catch(() => {});
         const check: FluxKeyCheck = { state: "invalid" };
@@ -321,6 +323,27 @@ export async function checkFluxKey(key: string, options: { fetchImpl?: typeof fe
   const probe: KeyInfoProbe = { generation, promise: run, askers: 0, dropped };
   keyInfoInFlight.set(id, probe);
   return waitFor(probe, options.signal);
+}
+
+/** Key info proves health. Only the billed monthly response supplies figures. */
+export async function fluxLimitReading(key: string, readLimits: () => Promise<FluxLimitsReading>): Promise<FluxLimitReading> {
+  const id = fingerprint(key);
+  const check = await checkFluxKey(key);
+  const cached = keyInfo.get(id);
+  if (fluxKeyRefused(key)) return { state: "refused" };
+  if (cached?.check !== check || check.state !== "valid") return { state: "unknown" };
+  const { blocked, expires } = check.info;
+  if (blocked) return { state: "blocked" };
+  const validUntil = Math.min(cached.at + KEY_INFO_TTL_MS, expires === null ? Infinity : Date.parse(expires));
+  if (!Number.isFinite(validUntil)) return { state: "unknown" };
+  if (validUntil <= Date.now()) return { state: "old" };
+  const reading = await readLimits();
+  if (fluxKeyRefused(key)) return { state: "refused" };
+  if (keyInfo.get(id) !== cached || reading.state !== "ok") return { state: "unknown" };
+  if (reading.keyBudgetUsd === null) return { state: "ok", maxBudget: null, spend: null, validUntil };
+  const monthlyValidUntil = Math.min(validUntil, Date.parse(reading.asOf) + SPEND_CACHE_MS, Date.parse(reading.resetsAt));
+  if (monthlyValidUntil <= Date.now()) return { state: "old" };
+  return { state: "ok", maxBudget: reading.keyBudgetUsd, spend: reading.spentUsd, validUntil: monthlyValidUntil };
 }
 
 /** A person acted on the key (pressed Test, saved or re-entered it): drop every

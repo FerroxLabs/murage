@@ -10,6 +10,7 @@ import {
   normalizeCommand,
   parseExactCommandKey,
   routineExactGrantCovers,
+  routineScriptPath,
 } from "./exact-command.ts";
 
 describe("normalizeCommand", () => {
@@ -133,4 +134,22 @@ describe("command from the engine's own tool input", () => {
     // two folders that disagree say nothing about where it runs
     expect(commandCwdFromToolInput({ cwd: "/a", workdir: "/b" })).toBeNull();
   });
+});
+
+it("limits home desk grants to literal paths and the three routine actions", () => {
+  const script = '"$HOME/RebelTradingDesk/go.py"';
+  const program = "~/RebelTradingDesk/python/bin/python3";
+  for (const command of [
+    'HOME=/other python3 ' + script + " start", '$HOME="/other"; python3 ' + script + " start",
+    "python3 " + script.replace("$HOME", "$OTHER") + " start", "python3 " + script.replace("$HOME", "$(pwd)") + " start",
+    "python3 " + script.replace("go.py", "*.py") + " start", "python3 " + script.replace("go.py", "../go.py") + " start",
+    "python3 " + script + " start extra", "python3 " + script + " stop", "python3 " + script + " start; echo next",
+    program.replace("RebelTradingDesk", "other") + " " + script + " start",
+    '"' + program + '" ' + script + " start", program + " intake/desk.py start",
+  ]) expect(routineScriptPath(command), command).toBeUndefined();
+  for (const runner of [program, "~/RebelTradingDesk/python/python.exe", "python3", "py -3"]) {
+    for (const action of ["start", "check", "finish"]) {
+      expect(routineScriptPath(runner + " " + script + " " + action)).toBe("go.py");
+    }
+  }
 });

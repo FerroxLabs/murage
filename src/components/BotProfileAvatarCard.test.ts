@@ -215,12 +215,13 @@ describe("the Body picker", () => {
       }),
     );
 
-  it("keeps the selected bot color available with a photo avatar", () => {
-    const markup = card({ avatarCrop: "circle", avatarUrl: "/fixtures/avatar.png" });
+  it("keeps the selected bot color and the wardrobe available with a photo avatar", () => {
+    const markup = card({ avatarCrop: "circle", avatarUrl: "/api/attachments/fixture.png" });
     expect(markup).toContain('aria-label="Use orange mascot color"');
     expect(markup).toMatch(/<button[^>]+aria-pressed="true"[^>]+aria-label="Use orange mascot color"/);
     expect(markup).toContain('aria-label="Use blue mascot color"');
-    expect(markup).not.toContain('aria-label="Mascot body"');
+    expect(markup).toContain('aria-label="Mascot body"');
+    expect(markup).not.toMatch(/<button[^>]+aria-pressed="true"[^>]+aria-label="Use the [A-Za-z]+ body"/);
   });
 
   it("offers every catalog body by name, Sean's three among them", () => {
@@ -235,25 +236,22 @@ describe("the Body picker", () => {
     expect(markup).not.toContain("Use the Hexagon body");
   });
 
-  it("stays condensed: one labelled group of shape-only tiles, ten across once there is room", () => {
+  it("draws one labelled group of ten picture tiles with their names", () => {
     const markup = card();
     const group = markup.match(/<div role="group" aria-label="Mascot body"[^>]*class="([^"]+)"/)
       ?? markup.match(/<div class="([^"]+)" role="group" aria-label="Mascot body"/);
     expect(group, "the Body grid is a labelled group").not.toBeNull();
-    // five columns at phone width, ten once the card is wide enough: two rows, then one
-    expect(group![1]).toContain("grid-cols-5");
-    expect(group![1]).toContain("sm:grid-cols-10");
-    // the tiles carry the shape only; the name lives on the tooltip and the label
+    expect(group![1]).toContain("bot-studio-tiles");
     const tiles = markup.split("<button").map((b) => `<button${b.split("</button>")[0]}</button>`).filter((b) => /aria-label="Use the [A-Za-z]+ body"/.test(b));
     expect(tiles).toHaveLength(MASCOT_BODY_IDS.length);
     for (const tile of tiles) {
-      expect(tile).toContain("aspect-square");
-      expect(tile).toContain("focus-visible:ring-2");
-      const visible = tile.replace(/<[^>]*>/g, "").replace(/&[a-z]+;/g, "").trim();
-      expect(visible, "a body tile shows no text label").toBe("");
+      expect(tile).toContain("bot-studio-tile");
+      // The keyboard focus stays visible: nothing on the tile takes its outline away (seen drawn in bot-settings.human.spec.ts).
+      expect(tile).not.toMatch(/outline-none|outline-0/);
+      const name = tile.match(/aria-label="Use the ([A-Za-z]+) body"/)?.[1];
+      expect(tile.replace(/<[^>]*>/g, "").trim()).toBe(name);
+      expect(tile).toMatch(/(?:width|size)[=:"]*"?38/);
     }
-    // smaller mascots than the five-up expression tiles it sits under
-    expect(tiles.every((tile) => /(?:width|size)[=:"]*"?30/.test(tile)), "body tiles draw a 30px mascot").toBe(true);
   });
 
   it("marks the bot's own body as chosen, and the flame when the stored id is unknown", () => {

@@ -445,9 +445,9 @@ describe("EmailRuntime: dark launch", () => {
     fake.always("GET", /\/v1\/email\/capabilities$/, { status: 200, body: { enabled: false } });
     const runtime = runtimeWith(db, "fx-account-key");
     await runtime.start();
-    expect(runtime.mount("gen-1", mountInput)).toEqual({ mounted: false, line: "Email is off. Turn it on in Settings > Bot email." });
+    expect(runtime.mount("gen-1", mountInput)).toEqual({ mounted: false, line: "Email is off. Turn it on in Settings > Connected apps > Bot email." });
     expect(emailTurns.size).toBe(0);
-    expect(await runtime.call("email_send", { botId: "b1", threadId: "t1", generation: "gen-1" }, { to: ["x@y.test"], subject: "s", text: "t" }, live)).toEqual({ status: 200, body: { text: "Email is off. Turn it on in Settings > Bot email." } });
+    expect(await runtime.call("email_send", { botId: "b1", threadId: "t1", generation: "gen-1" }, { to: ["x@y.test"], subject: "s", text: "t" }, live)).toEqual({ status: 200, body: { text: "Email is off. Turn it on in Settings > Connected apps > Bot email." } });
     expect(runtime.bindingState("b1")).toBeNull();
     expect(emailTables(db)).toEqual([]);
     expect(fake.requests.map(request => request.path)).toEqual(["/v1/email/capabilities"]);

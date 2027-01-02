@@ -33,11 +33,18 @@ const READERS: readonly (readonly [string, (text: string) => string, (label: str
   ["diagnostic redactEngineDiagnosticCredentials", redactEngineDiagnosticCredentials, label => masked(label).replace("password:", "password")],
 ];
 const LIMIT_MS = 50;
+// The scanners are synchronous; use their own CPU time on shared runners.
+const timed = (read: (text: string) => string, input: string) => {
+  const start = process.threadCpuUsage();
+  const out = read(input);
+  const used = process.threadCpuUsage(start);
+  return [out, Math.round((used.user + used.system) / 1000)] as const;
+};
 
 describe("q1025-labelrule: a 100k-character label value costs one linear pass on every reader", () => {
   for (const label of LABELS) for (const [reader, read, shown] of READERS) it(`LABEL-LINEAR-100K ${label} ${reader}`, () => {
     read(`${label} 4471`); // warm the reader's code paths, so the timed call measures the rule, not first compilation
-    const at = performance.now(), out = read(text(label)), ms = Math.round(performance.now() - at);
+    const [out, ms] = timed(read, text(label));
     // reach guard and output pin: the label rule ran on this reader and masked the value exactly as before the fix
     expect(out, reader).toBe(shown(label));
     expect(ms, `${label} ${reader} took ${ms} ms`).toBeLessThan(LIMIT_MS);
@@ -49,7 +56,7 @@ describe("q1025-labelrule: a 100k-character label value costs one linear pass on
 describe("q1025-labelrule: a 100k-character any-length label value costs one linear pass on the owner history", () => {
   for (const label of ["token:", "api_key:"]) it(`LABEL-LINEAR-100K ${label} owner history redactOwnerHistory`, () => {
     redactOwnerHistory(`${label} 4471`);
-    const at = performance.now(), out = redactOwnerHistory(text(label)), ms = Math.round(performance.now() - at);
+    const [out, ms] = timed(redactOwnerHistory, text(label));
     expect(out).toBe(`my ${label} «redacted 100008 chars» ok`);
     expect(ms, `${label} owner history took ${ms} ms`).toBeLessThan(LIMIT_MS);
   }, 120_000);
@@ -95,7 +102,7 @@ const record = (value: string) => {
 describe("q1025-labelrule: the masked-value recorder reads a 100k-character label value in one linear pass", () => {
   for (const label of LABELS) it(`LABEL-LINEAR-100K ${label} recorder latch`, () => {
     record(`${label} 4471`);
-    const at = performance.now(), out = record(text(label)), ms = Math.round(performance.now() - at);
+    const [out, ms] = timed(record, text(label));
     expect(out).toBe(RECORDED);
     expect(ms, `${label} recorder took ${ms} ms`).toBeLessThan(250);
   }, 120_000);
@@ -115,7 +122,7 @@ const GRADED: readonly (readonly [string, string, (text: string) => string, stri
 describe("q1025-labelrule: a 100k-character graded flag or query value costs one linear pass in ownerZoneValue", () => {
   for (const [name, input, read, shown] of GRADED) it(`GRADED-LINEAR-100K ${name}`, () => {
     read(input.slice(0, 40));
-    const at = performance.now(), out = read(input), ms = Math.round(performance.now() - at);
+    const [out, ms] = timed(read, input);
     expect(out, name).toBe(shown);
     expect(ms, `${name} took ${ms} ms`).toBeLessThan(LIMIT_MS);
   }, 120_000);
@@ -142,7 +149,7 @@ const RECORDED_SPAN = "[false,\"bound\",[[4,\"other\",null],[16383,\"other\",tru
 describe("q1025-labelrule: the masked-value recorder grades a 100k-character labelled span value in one linear pass", () => {
   it("GRADED-RECORDER-100K api key: code span recorder latch", () => {
     record("api key: `4471`");
-    const at = performance.now(), out = record(`api key: \`s3cret-${DOTS}\``), ms = Math.round(performance.now() - at);
+    const [out, ms] = timed(record, `api key: \`s3cret-${DOTS}\``);
     expect(out).toBe(RECORDED_SPAN);
     expect(ms, `api key: span recorder took ${ms} ms`).toBeLessThan(250);
   }, 120_000);
@@ -158,7 +165,6 @@ const EMPHASIS: readonly (readonly [string, (n: number) => string, (text: string
   ["owner history redactOwnerHistory --access-key", n => `run --access-key ${"_".repeat(n)}x ok`, redactOwnerHistory, n => `run --access-key «redacted ${n + 1} chars» ok`],
   ["owner history redactOwnerHistory ?access_key=", n => `see https://x.test/cb?access_key=${"_~".repeat(n / 2)}x ok`, redactOwnerHistory, n => `see https://x.test/cb?access_key=«redacted ${n + 1} chars» ok`],
 ];
-const timed = (read: (text: string) => string, input: string) => { const at = performance.now(), out = read(input); return [out, Math.round(performance.now() - at)] as const; };
 describe("q1025-labelrule: a long leading emphasis run in a graded value costs one linear pass in ownerZoneValue", () => {
   for (const [name, input, read, shown] of EMPHASIS) it(`EMPHASIS-LINEAR ${name}`, () => {
     read(input(40));

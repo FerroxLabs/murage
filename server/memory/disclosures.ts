@@ -13,7 +13,7 @@ import { denyGeneration, denyLookup, carriedRevision, denyReadMeter, lineageLive
 import { totalChanges } from "./revoke-marker.ts";
 import { OWNER_TURN_READER, STALE_MEM_LSN, type LineageReader, type LineageRef, type TurnLineage } from "./lineage-types.ts";
 import { addTurnParents, checkedOpenTurns, currentLsn, extendLineage, runningTurnFor } from "./lineage-write.ts";
-import { noteReceiptOutput, noteReceiptSession, wakeFlipMarker } from "./receipt-outputs.ts";
+import { noteReceiptOutput, noteReceiptSession, queueLateReceiptFlip, receiptStart, wakeFlipMarker } from "./receipt-outputs.ts";
 import { threadNo } from "./thread-no.ts";
 import { sessionKeyOf } from "./session-incarnation.ts";
 import { captureSendReplayProof, replayCopyRoots } from "./replay-lineage.ts";
@@ -219,8 +219,9 @@ export function linkRetainedSessionOutput(threadId: string, driverInstance: stri
  */
 export function linkMemoryDisclosureOutput(bundleId: string, messageId: string) {
   if (!messageId) throw new Error("INVALID_MEMORY_OUTPUT");
-  transaction(db => {
-    const current = db.prepare("SELECT bundle_id,thread_id,driver_instance,native_session,output_message_ids FROM memory_disclosures WHERE bundle_id=?").get(bundleId);
+  const late = transaction(db => {
+    let queued = false;
+    const current = db.prepare("SELECT bundle_id,thread_id,driver_instance,native_session,output_message_ids,state FROM memory_disclosures WHERE bundle_id=?").get(bundleId);
     if (!current) throw new Error("MEMORY_DISCLOSURE_UNKNOWN");
     // write-time (DESIGN-WRITETIME 2.1): the reply rests on the receipt, so its line folds the receipt's lsn (the watermark) and scopes (the
     // footprint), in the same transaction; a line with no lineage row yet keeps reading "checking"
@@ -230,15 +231,21 @@ export function linkMemoryDisclosureOutput(bundleId: string, messageId: string) 
     const no = threadNo(db, String(current.thread_id));
     const line = no === null ? undefined : db.prepare("SELECT lsn FROM memory_line_lineage WHERE thread_no=? AND message_id=?").get(no, messageId);
     const newest = current.native_session
-      ? db.prepare("SELECT bundle_id,output_message_ids FROM memory_disclosures WHERE thread_id=? AND driver_instance=? AND native_session=? ORDER BY rowid DESC LIMIT 1").get(current.thread_id,current.driver_instance,current.native_session)
+      ? db.prepare("SELECT bundle_id,output_message_ids,state FROM memory_disclosures WHERE thread_id=? AND driver_instance=? AND native_session=? ORDER BY rowid DESC LIMIT 1").get(current.thread_id,current.driver_instance,current.native_session)
       : undefined;
     const rows = newest && newest.bundle_id !== current.bundle_id ? [current, newest] : [current];
     for (const row of rows) {
       const ids: string[] = JSON.parse(String(row.output_message_ids));
       if (!ids.includes(messageId)) db.prepare("UPDATE memory_disclosures SET output_message_ids=? WHERE bundle_id=?").run(JSON.stringify([...ids,messageId]),row.bundle_id);
-      if (line) noteReceiptOutput(db, String(row.bundle_id), String(current.thread_id), Number(line.lsn), current.native_session === null ? undefined : sessionKeyOf(String(current.thread_id), String(current.driver_instance), String(current.native_session)));
+      if (!line) continue;
+      // revoked before this output was linked: the flip trigger found no range to queue (or one that starts later), so it is queued here
+      const start = row.state === "revoked" ? receiptStart(db, String(row.bundle_id)) : undefined;
+      noteReceiptOutput(db, String(row.bundle_id), String(current.thread_id), Number(line.lsn), current.native_session === null ? undefined : sessionKeyOf(String(current.thread_id), String(current.driver_instance), String(current.native_session)));
+      if (start === null || start && Number(line.lsn) < start.firstLsn) { queueLateReceiptFlip(db, String(row.bundle_id)); queued = true; }
     }
+    return queued;
   });
+  if (late) flipWake();
 }
 
 /** The write-time reader for a memory capability (DESIGN-WRITETIME 1): its audience is the owner's when the capability proved it, and its

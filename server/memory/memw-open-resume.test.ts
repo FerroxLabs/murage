@@ -21,9 +21,19 @@ import { MEMORY_WORKER_INIT_MS } from "./worker-controller.ts";
 
 const R_START = { resetId: 1, resets: OVERRUN_K_UNKNOWN, kind: "open" as const };
 const dirs: string[] = [];
+const indexes: MemoryIndex[] = [];
 const dir = () => { const d = mkdtempSync(join(tmpdir(), "memw-d4-")); dirs.push(d); return d; };
 beforeEach(() => { walTestHooks.exit = (code: number) => { throw new Error(`MEMW_TEST_EXIT ${code}`); }; walTestHooks.chargeAckMs = 200; });
-afterEach(() => { for (const key of Object.keys(walTestHooks)) delete (walTestHooks as Record<string, unknown>)[key]; for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true }); });
+afterEach(() => {
+  for (const index of indexes.splice(0)) index.close();
+  for (const key of Object.keys(walTestHooks)) delete (walTestHooks as Record<string, unknown>)[key];
+  for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
+});
+async function open(path: string, options: Parameters<typeof MemoryIndex.create>[1]) {
+  const index = await MemoryIndex.create(join(dir(), path), options);
+  indexes.push(index);
+  return index;
+}
 function controller(grant: (n: number) => boolean | "hang") {
   const seen: WalCharge[] = [];
   return { seen, charge: (c: WalCharge) => { seen.push(c); const g = grant(seen.length); return g === "hang" ? new Promise<boolean>(() => {}) : Promise.resolve(g); } };
@@ -32,19 +42,18 @@ function controller(grant: (n: number) => boolean | "hang") {
 describe("D4: the bounded open resume at an R start, inside MemoryIndex.create", () => {
   it("(i) the first open charge is refused, the second granted: the R start gets an open index from one create call", async () => {
     const ctl = controller(n => n >= 2);
-    const index = await MemoryIndex.create(join(dir(), "i.db"), { charge: ctl.charge, reset: R_START });
+    const index = await open("i.db", { charge: ctl.charge, reset: R_START });
     expect(index.opened()).toBe(true);
     expect(ctl.seen.length).toBeGreaterThanOrEqual(2);
-    index.close();
   });
 
   it("(ii) refused on every attempt: pending after exactly 1 + 3 charges; a start that is not an R start makes 1", async () => {
     const ctl = controller(() => false);
-    const index = await MemoryIndex.create(join(dir(), "i.db"), { charge: ctl.charge, reset: R_START });
+    const index = await open("i.db", { charge: ctl.charge, reset: R_START });
     expect(index.opened()).toBe(false);
     expect(ctl.seen.length).toBe(1 + OPEN_RESUME_ATTEMPTS);
     const plain = controller(() => false);
-    const other = await MemoryIndex.create(join(dir(), "j.db"), { charge: plain.charge });
+    const other = await open("j.db", { charge: plain.charge });
     expect(other.opened()).toBe(false);
     expect(plain.seen.length).toBe(1);
   });
@@ -52,7 +61,7 @@ describe("D4: the bounded open resume at an R start, inside MemoryIndex.create",
   it("(iii) unanswered charges: each attempt waits its own ack timeout, and 4 of the real ones fit MEMORY_WORKER_INIT_MS many times over", async () => {
     const ctl = controller(() => "hang");
     const started = performance.now();
-    const index = await MemoryIndex.create(join(dir(), "i.db"), { charge: ctl.charge, reset: R_START });
+    const index = await open("i.db", { charge: ctl.charge, reset: R_START });
     const took = performance.now() - started;
     expect(index.opened()).toBe(false);
     expect(ctl.seen.length).toBe(1 + OPEN_RESUME_ATTEMPTS);

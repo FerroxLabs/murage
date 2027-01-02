@@ -204,7 +204,7 @@ describe("the technical half stays behind the disclosure", () => {
 describe("engines say where they stand on local models (spec V4)", () => {
   it("points every tool engine at the one place local models are managed", () => {
     for (const driver of ["fuigoAgent", "piAgent", "opencodeGo", "qwenAgent", "codex", "claudeAgent"]) {
-      expect(engineLocalLine(driver), driver).toContain(`Models → ${LOCAL_MODELS_TITLE}`);
+      expect(engineLocalLine(driver), driver).toContain(`Settings, ${LOCAL_MODELS_TITLE}`);
       // one line per engine row in Settings, Engines: no em dash (0.1.60 copy)
       expect(engineLocalLine(driver), driver).not.toMatch(/\u2014/);
     }
@@ -214,7 +214,7 @@ describe("engines say where they stand on local models (spec V4)", () => {
     // 1.0.9 sends local models the mounted tools on openai-compat; the old "chat only (no tools)" line is gone
     const line = engineLocalLine("openai-compat");
     expect(line).toContain("tools included");
-    expect(line).toContain(`Models → ${LOCAL_MODELS_TITLE}`);
+    expect(line).toContain(`Settings, ${LOCAL_MODELS_TITLE}`);
     expect(line).not.toMatch(/chat only|no tools|\u2014/i);
     // the grok API driver has no local endpoint at all
     expect(engineLocalLine("grok")).toBe("");

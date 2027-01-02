@@ -48,13 +48,13 @@ describe("help covers what the code can do", () => {
     expect([...kinds].sort()).toEqual(["bot-settings", "label", "limit", "place", "route", "settings-page", "tool"]);
     // The sidebar's own page names (settings.page.*), not the pre-1.0.3 section names (CAPABILITY-DB-1010 section 5).
     const pages = new Map(HELP_CAPABILITIES.filter((capability) => capability.kind === "settings-page").map((capability) => [capability.name, capability.term]));
-    // v10: Rules is the page that shows "How every bot behaves"; botDefaults stays as the old 1.0.3 alias with its section word.
-    expect(pages.get("rules")).toBe("How every bot behaves");
+    // v10: Rules is the page that shows "Rules for every bot"; botDefaults stays as the old 1.0.3 alias with its section word.
+    expect(pages.get("rules")).toBe("Rules for every bot");
     expect(pages.get("botDefaults")).toBe("Bot defaults");
-    expect(pages.get("companion")).toBe("Phone and other devices");
+    expect(pages.get("companion")).toBe("Your phone");
     expect(pages.get("aboutMe")).toBe("About me");
     expect(HELP_CAPABILITIES.filter((capability) => capability.kind === "tool").map((capability) => capability.name)).toEqual(
-      expect.arrayContaining(["murage_help", "list_bots", "ask_bot", "delegate_bot", "project_assign"]),
+      expect.arrayContaining(["murage_help", "list_bots", "ask_bot", "delegate_bot", "project_summary_update"]),
     );
   });
 

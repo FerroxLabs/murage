@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 
+import { setLocale } from "./i18n";
 import { resourceWaitLabel } from "./resource-wait";
 import { classifyLocalResourceConflict } from "../../shared/provider-error";
 
@@ -7,9 +8,22 @@ describe("resourceWaitLabel", () => {
   it("tells the owner how to free the computer for this chat", () => {
     const wait = { resource: "computer", position: 1, routine: "answer" } as const;
     expect(resourceWaitLabel(wait)).toContain("Answer the routine’s card so it can finish and this chat can start.");
-    expect(resourceWaitLabel({ ...wait, routine: "working" })).toContain("Waiting for the routine to finish using the computer");
-    expect(resourceWaitLabel({ ...wait, routine: "working" })).toContain("This chat starts by itself when its turn comes.");
+    expect(resourceWaitLabel({ ...wait, routine: "working" }))
+      .toBe("1st in line. Waiting for the routine to finish. This chat starts by itself when its turn comes.");
     expect(resourceWaitLabel(wait)).not.toContain("starts by itself");
+  });
+
+  it("names the working folder when an extra folder makes the chat wait for a routine", () => {
+    expect(resourceWaitLabel({ resource: "working-folder", position: 1, routine: "working" }))
+      .toBe("1st in line. Waiting for the routine to finish using the working folder. This chat starts by itself when its turn comes.");
+  });
+
+  it("shows the approved Hindi routine status to a chat in line", async () => {
+    await setLocale("hi");
+    try {
+      expect(resourceWaitLabel({ resource: "computer", position: 1, routine: "working" }))
+        .toContain("कतार में स्थान 1। रूटीन पूरा होने का इंतज़ार है।");
+    } finally { await setLocale("en"); }
   });
 
   it("names the thread being waited for and the resource it holds", () => {

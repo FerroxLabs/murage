@@ -1,5 +1,5 @@
 import { fixtureDisplayedResponse, fixtureDisplayRequest } from "./testing/display-http-fixture.ts";
-import { fakeEngineServerArgs } from "./testing/fake-engine-server.ts";
+import { awaitFixtureServer, fakeEngineServerArgs, FIXTURE_STARTUP_MS } from "./testing/fake-engine-server.ts";
 // 1.0.26 reported bug: the owner's own turn shows "Folder not trusted: .agents/skills, .claude/skills left out" with
 // "Trust this folder" (FolderTrustRow -> POST /api/folder-trust), and after the click every next turn shows it again. The POST
 // stored a Trust without the consent the card stamps, and a generation 2 reply reads only a consent-2 Trust (folder-trust-index.ts),
@@ -13,9 +13,10 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { DatabaseSync } from "node:sqlite";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, onTestFinished } from "vitest";
 
 import { removeTempDir, waitForExit } from "./testing/cleanup.ts";
+import { fixturePlatformEnv } from "./testing/platform-fixtures.ts";
 import { freePortBlock } from "./testing/ports.ts";
 import { FUIGO_SIGN_IN_SENTENCES } from "../shared/fuigo-sign-in.ts";
 
@@ -60,10 +61,12 @@ const releaseFolder = () => rmSync(join(home, "hold-folder"), { force: true });
 const folderIsRead = () => expect.poll(() => existsSync(join(home, "held-reads")), { timeout: 30_000 }).toBe(true);
 
 async function boot(): Promise<void> {
+  output = "";
   const proc = spawn(process.execPath, ["--import", `data:text/javascript,${encodeURIComponent(HOLD_READS)}`, ...fakeEngineServerArgs(join(SERVER_DIR, "index.ts"))], {
     windowsHide: true,
     cwd: join(SERVER_DIR, ".."),
     env: {
+      ...fixturePlatformEnv(),
       ...(process.env.PATH ? { PATH: process.env.PATH } : {}),
       HOME: home, USERPROFILE: home, MURAGE_PORT: String(port), MURAGE_WEBHOOK_PORT: String(port + 1),
       MURAGE_ALLOW_DEV_DESKTOP_SECRET: "1", MURAGE_MODEL_PROVIDER_CONNECTIONS: "", MURAGE_MODEL_PROVIDER_COMMIT_TOKEN: "", MURAGE_ACP_POOL: "1", MURAGE_MEMCORE: "1", NODE_ENV: "test",
@@ -73,12 +76,7 @@ async function boot(): Promise<void> {
   proc.stderr!.on("data", (c) => (output += c));
   proc.stdout!.on("data", (c) => (output += c));
   child = proc;
-  const deadline = Date.now() + 20_000;
-  for (;;) {
-    try { if ((await fetch(`${base}/api/health`)).ok) break; } catch { /* not up yet */ }
-    if (Date.now() > deadline) throw new Error(`server never came up. output:\n${output}`);
-    await new Promise((r) => setTimeout(r, 150));
-  }
+  await awaitFixtureServer(proc, base, () => output);
   const proof = (await fetch(`${base}/api/desktop-secret`).then((r) => r.json())) as { secret: string };
   desktopHeaders = { "x-murage-surface": "desktop", "x-murage-surface-secret": proof.secret };
 }
@@ -148,7 +146,7 @@ describe("1.0.26 Trust this folder on the left-out notice is remembered (owner t
     }));
     await boot();
     expect((await request("POST", "/api/memory/action", { action: "configure", mode: "off" })).status).toBe(200);
-  }, 40_000);
+  }, FIXTURE_STARTUP_MS + 20_000);
 
   afterAll(async () => {
     if (child) await waitForExit(child, { signal: "SIGTERM" });
@@ -449,6 +447,95 @@ describe("1.0.26 Trust this folder on the left-out notice is remembered (owner t
       await expect.poll(() => busy(bot), { timeout: 30_000 }).toBe(false);
       expect(kept("waiting at the Stop")).toEqual([{ status: "refused", stopped: 1 }]);
       expect(engineInput()).not.toContain("waiting at the Stop");
+    }, 60_000);
+
+    it.each([
+      ...["direct", "restart", "room", "project", "legacy"].map(kind => ({
+        kind, phrase: `silver harbour ${kind}`, text: `waiting ${kind} for silver harbour ${kind}`,
+      })),
+      { kind: "room-1", phrase: "482731", text: '{"account":482731}' },
+      { kind: "room-2", phrase: "482732", text: '{"details":[{"account":482732}]}' },
+      { kind: "room-3", phrase: "482733", text: '{"482733":"current"}' },
+      { kind: "room-4", phrase: "482734", text: '{"account":"\\u003482734"}' },
+      { kind: "room-5", phrase: "482735", text: '{"account":482735,"alias":"\\u003482735"}' },
+      { kind: "room-6", phrase: '"confirmed":true', text: '{"confirmed":true}' },
+      { kind: "room-7", phrase: "2048-03-26", text: '{"date":"2048-03-26"}' },
+      { kind: "room-8", phrase: "482736", text: "[".repeat(8000) + '"\\u003482736"' + "]".repeat(8000) },
+      { kind: "room-9", phrase: "Orrowfen", text: 'Use this: {"note":"Check\\nOrrowfen"}' },
+      { kind: "room-10", phrase: "Orrowdale", text: '{"note":"Check\\nOrrowdale",}' },
+    ])("Forget keeps a waiting message out of the $kind chat when the first turn stops", async ({ kind, phrase, text }) => {
+      const { bot, folder } = await signedIn(`Waiting-${kind}`, "working");
+      if (kind === "legacy") {
+        expect((await request("PATCH", "/api/config", { features: { roomsQueue: false } })).status).toBe(200);
+        onTestFinished(async () => { expect((await request("PATCH", "/api/config", { features: { roomsQueue: true } })).status).toBe(200); });
+      }
+      const group = kind.startsWith("room") || kind === "legacy" ? (await request("POST", "/api/groups", { name: "Waiting room", memberIds: [bot.id], setup: { bulletin: "", defaultResponder: { kind: "member", botId: bot.id } } })).body.group
+        : kind === "project" ? (await request("POST", "/api/projects", { clientId: "waiting-project", purpose: "Plan the trip", mode: "chat", members: [bot.id], leadBotId: bot.id })).body.group : undefined;
+      expect(Boolean(group)).toBe(kind !== "direct" && kind !== "restart");
+      const threadId = group ? group.threadId : bot.threadId;
+      const path = group ? `/api/groups/${group.id}` : `/api/bots/${bot.id}`;
+      const say = (text: string, sendId: string, more = {}) => request("POST", path + "/messages", { threadId, text, sendId, ...more });
+      const next = `next question ${kind}`;
+      expect((await say(`first question ${kind}`, `first-${bot.id}`)).status).toBe(202);
+      if (!group) await expect.poll(() => busy(bot), { timeout: 30_000 }).toBe(true);
+      // Send just after busy, before the first direct turn has its owner dispatch mark.
+      await new Promise(r => setTimeout(r, 1));
+      if (!group) holdFolder(folder);
+      const queued = await say(text, `waiting-${bot.id}`, group ? {} : { noSteer: true });
+      expect(queued).toMatchObject({ status: 202, body: { queued: true } });
+      expect(JSON.stringify(await messages(threadId))).not.toContain(phrase);
+      if (group) await expect.poll(engineInput, { timeout: 30_000 }).toContain(`first question ${kind}`);
+      const forgot = await request("POST", "/api/memory/action", { action: "notes-forget", phrase, idempotencyKey: `${Date.now()}-waiting-${kind}` });
+      expect(forgot.status, JSON.stringify(forgot.body)).toBe(200);
+      expect(forgot.body.stored, `${kind}: pending=${JSON.stringify(forgot.body.pending)}`).toBe(true);
+      releaseFolder();
+      if (kind === "restart") {
+        await waitForExit(child!, { signal: "SIGTERM" });
+        await boot();
+      }
+      expect(JSON.stringify(await messages(threadId))).not.toContain(phrase);
+      const interrupt = () => request("POST", path + "/interrupt", group ? { threadId } : { threadId, queueIds: [] });
+      expect((await interrupt()).status).toBe(200);
+      const pending = (await request("GET", "/api/bots?messages=0")).body.pendingSends[threadId];
+      const chip = pending?.find((item: any) => item.queueId === queued.body.queueId);
+      expect(chip).toMatchObject({ state: "refused", noticeDetail: "forgotten" });
+      expect(chip.text).not.toContain(text);
+      expect(chip.text).not.toContain("\\u0034");
+      expect(JSON.stringify(pending)).not.toContain(phrase);
+      const retry = await say(chip.text, chip.sendId, { resend: true, actionId: `retry-${bot.id}`, stopGen: chip.stopGen });
+      expect(retry).toMatchObject(group ? { status: 409, body: { code: "forget_held" } }
+        : { status: 202, body: { existing: true, ok: false, receipt: { state: "refused" } } });
+      expect((await say(next, `next-${bot.id}`)).status).toBe(202);
+      await expect.poll(engineInput, { timeout: 30_000 }).toContain(next);
+      expect((await interrupt()).status).toBe(200);
+      expect(engineInput()).not.toContain(phrase);
+      const exported = await fetch(`${base}/api/threads/${threadId}/export?format=json`, { headers: desktopHeaders });
+      expect(exported.status).toBe(200);
+      const transcript = await exported.text();
+      expect(transcript).toContain(next);
+      expect(JSON.stringify([await messages(threadId), transcript, retry.body])).not.toContain(phrase);
+    }, 60_000);
+
+    it("Settings reports an incomplete Forget when a waiting message cannot be rewritten", async () => {
+      const { bot } = await running("Waiting-write");
+      const phrase = "silver sailboat";
+      expect(await send(bot, phrase, { noSteer: true })).toMatchObject({ status: 202, body: { queued: true } });
+      const db = new DatabaseSync(join(home, ".murage", "messages.db"));
+      const body = { action: "notes-forget", phrase, idempotencyKey: `${Date.now()}-waiting-write` };
+      const forget = () => request("POST", "/api/memory/action", body);
+      try {
+        db.exec("CREATE TRIGGER refuse_waiting_write BEFORE UPDATE OF text ON owner_sends WHEN OLD.text='silver sailboat' BEGIN SELECT RAISE(ABORT,'write refused'); END");
+        const failed = await forget();
+        expect(failed.body).toMatchObject({ stored: false, done: false });
+        expect(kept(phrase)).toEqual([{ status: "queued", stopped: 0 }]);
+      } finally {
+        db.exec("DROP TRIGGER IF EXISTS refuse_waiting_write");
+        db.close();
+      }
+      const retried = await forget();
+      expect(retried.body.stored).toBe(true);
+      expect(kept(phrase)).toEqual([]);
+      expect((await stop(bot)).status).toBe(200);
     }, 60_000);
 
     it("a Settings Forget of its words while it waits behind a running turn: the words are gone, the message is held and no engine gets it", async () => {

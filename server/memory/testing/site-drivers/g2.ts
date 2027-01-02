@@ -10,6 +10,7 @@ import { DATA_DIR } from "../../../config.ts";
 import { downgradeMemoryIndexFile, ensureAgeTables } from "../../age-index.ts";
 import { runBranchChangeSlice } from "../../branch-change.ts";
 import { dropEmptyCheckpointSchema, ensureCheckpointSchema } from "../../checkpoint-schema.ts";
+import { closeMemcore } from "../../../memcore/door.ts";
 import { finishOwedForgetsAtStart, forgetPhraseStopped, setForgetStops } from "../../forget-one.ts";
 import { FORGET_OWED, forgetRows, putOwed } from "../../forgotten-phrases.ts";
 import { IndexWalWriter, openIndexWal, runOpenRuleForDowngrade, WalStop } from "../../index-wal.ts";
@@ -80,6 +81,18 @@ function setupNotebook(db: Db) {
 function setupNotebookLogOwed(db: Db) {
   setupNotebook(db);
   if (!putOwed(db, "", "", 0)) throw new Error("setup: the forget log was not owed");
+}
+// The phrase door records the notebook pass in the core store and reads it back only with core enabled.
+async function forgetNotebookLine(reach: Parameters<typeof forgetPhraseStopped>[1]) {
+  const prior = process.env.MURAGE_MEMCORE;
+  process.env.MURAGE_MEMCORE = "1";
+  try {
+    await forgetPhraseStopped(notebook => { notebook?.(); return {}; }, reach, "Fernhill");
+  } finally {
+    if (prior === undefined) delete process.env.MURAGE_MEMCORE;
+    else process.env.MURAGE_MEMCORE = prior;
+    closeMemcore();
+  }
 }
 // The refused half of the two line-pass sites. A live Forget with every write refused stops at its first write (reserveLog,
 // MEMORY_FORGET_NOT_STARTED), before any line pass. The start's pass over an owed Forget (forget-one.ts finishOwedForgetsAtStart) reaches the
@@ -214,26 +227,26 @@ export const DRIVERS: Record<string, SiteDriver> = {
     commit: db => releaseTransaction(db, { validate: () => { insertScope(db, "w-site-release", "workspace", "owner-release"); }, emit: () => "sent" }),
   },
   "memory/replay-lineage.ts captureSendReplayProof#1": {
-    conn: "main",
+    conn: "main", sharedEnd: "memory/replay-lineage.ts readSendReplay#1",
     // a pre-F7 file: none of the three send-replay tables
     setup: db => { db.exec("DROP TABLE send_replay_exclusions; DROP TABLE send_replay_epochs; DROP TABLE send_attempts;"); },
     commit: db => captureSendReplayProof("t-site", [], new Map(), db),
     noMark: "a read-only snapshot transaction (BEGIN, reads, COMMIT): it writes no table",
   },
-  "memory/replay-lineage.ts captureSendReplayProof#2": {
+  "memory/replay-lineage.ts readSendReplay#1": {
     conn: "main",
     commit: db => captureSendReplayProof("t-site", [], new Map(), db),
     noMark: "a read-only snapshot transaction (BEGIN, reads, COMMIT): it writes no table",
   },
   "memory/restore.ts forgetCopyLinesHolding#1": {
     conn: "main", setup: setupNotebookLogOwed,
-    commit: () => forgetPhraseStopped(() => ({}), "owner", "Fernhill"),
+    commit: () => forgetNotebookLine("owner"),
     rollbackSetup: owedLine("*"), rollback: refusedLinePass("*"),
   },
   "memory/restore.ts applyLineKeys#2": {
     conn: "main", setup: setupNotebookLogOwed,
     // The bot path skips the owner key transaction, so refused writes reach the line pass itself.
-    commit: () => forgetPhraseStopped(() => ({}), { botId: FIXTURE_BOT, threadId: "thread-a" }, "Fernhill"),
+    commit: () => forgetNotebookLine({ botId: FIXTURE_BOT, threadId: "thread-a" }),
     rollbackSetup: owedLine(FIXTURE_BOT), rollback: refusedLinePass(FIXTURE_BOT),
   },
   "memory/restore.ts mergeDestinationMemoryDeletions#1": {

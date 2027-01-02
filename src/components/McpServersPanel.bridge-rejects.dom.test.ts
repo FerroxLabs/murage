@@ -7,6 +7,7 @@
 import { act, createElement } from "react";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { cleanup, installDOMHarness, mount } from "../testing/dom-harness";
+import "@/lib/settings-copy";
 import { McpServersPanel } from "./McpServersPanel";
 
 vi.mock("@/state/store", async (original) => ({ ...(await original<typeof import("@/state/store")>()), useStore: () => ({ state: {}, dispatch: vi.fn() }) }));
@@ -81,6 +82,17 @@ it("Add server opens a cancellable dialog without changing saved tools", async (
   await act(async () => byText(dialog!, "Cancel")!.click());
   expect(view.container.querySelector("dialog[open]")).toBeNull();
   expect(view.container.textContent).toContain(row.name);
+});
+
+it("explains what a server does on the empty Settings page and still opens Add a server", async () => {
+  vi.stubGlobal("fetch", async () => answer(200, { servers: [] }));
+  const { container } = mount(createElement<NonNullable<Parameters<typeof McpServersPanel>[0]>>(McpServersPanel, { embedded: true }));
+  await tick(10);
+  const add = byText(container, "Add a server");
+  expect(add?.disabled).toBe(false);
+  expect(add?.closest(".lk-empty")?.textContent).toContain("Give your bots more tools.");
+  await act(async () => add!.click());
+  expect(container.querySelector("#mcp-add-input")).not.toBeNull();
 });
 
 it("takes the first character on a cold Add server click and closes on native Escape", async () => {

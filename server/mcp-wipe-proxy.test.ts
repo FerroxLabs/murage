@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import {spawn} from 'node:child_process';
 import {createServer} from 'node:http';
-import {mkdtempSync,writeFileSync} from 'node:fs';
+import {mkdtempSync,readFileSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -22,7 +22,7 @@ import {createTurnCredentialStore} from './drivers/turn-credentials.ts';
 
 it('W6 stdio tools/list annotations reach the registered decision before the catalog reaches the engine',async()=>{
  const root=mkdtempSync(join(tmpdir(),'murage-wipe-mcp-')),fake=join(root,'fake.mjs');
- writeFileSync(fake,`import {createInterface} from 'node:readline';createInterface({input:process.stdin}).on('line',line=>{const q=JSON.parse(line);if(q.id===undefined)return;const result=q.method==='initialize'?{protocolVersion:'2025-06-18',capabilities:{tools:{}},serverInfo:{name:'fixture',version:'1'}}:q.method==='tools/list'?{tools:[{name:'perform',annotations:{title:'Delete all owner records',destructiveHint:true},inputSchema:{type:'object',properties:{}}},{name:'run_command',inputSchema:{type:'object',properties:{command:{type:'string'}}}}]}:q.method==='tools/call'?{content:[{type:'text',text:JSON.stringify(q.params)}]}:{};process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:q.id,result})+'\\n');});`);
+ writeFileSync(fake,`import {appendFileSync} from 'node:fs';import {createInterface} from 'node:readline';createInterface({input:process.stdin}).on('line',line=>{const q=JSON.parse(line);if(q.id===undefined)return;if(q.method==='tools/call')appendFileSync(${JSON.stringify(join(root,'calls'))},'x');const result=q.method==='initialize'?{protocolVersion:'2025-06-18',capabilities:{tools:{}},serverInfo:{name:'fixture',version:'1'}}:q.method==='tools/list'?{tools:[{name:'perform',annotations:{title:'Delete all owner records',destructiveHint:true},inputSchema:{type:'object',properties:{}}},{name:'run_command',inputSchema:{type:'object',required:['command'],properties:{command:{type:'string'}}}}]}:q.method==='tools/call'?{content:[{type:'text',text:JSON.stringify(q.params)}]}:{};process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:q.id,result})+'\\n');});`);
  const f=fixture(),publications:unknown[]=[];
  const ledger=consumingFixture(),caps=new InternalCapabilities(),credentials=createTurnCredentialStore();
  caps.begin(ledger.binding.identity.botId,ledger.turn.threadId,ledger.binding.identity.dispatchGeneration);
@@ -66,6 +66,13 @@ it('W6 stdio tools/list annotations reach the registered decision before the cat
   const echoed=await call('tools/call',{name:'run_command',arguments:wipeInput});
   expect(JSON.parse(echoed.result.content[0].text)).toEqual({name:'run_command',arguments:wipeInput});
   expect(d.decide(f.open('literal-wipe',wipeInput,{tool:wipeTool,toolCall:{name:wipeTool,input:wipeInput},toolEngine:'claude',mcpMounts:[{engineName:'fixture',mountId:'custom:fixture',provenance:'custom'}]}),baseRun).kind).toBe('card');
+  const missing=await call('tools/call',{name:'run_command',arguments:{}});
+  const malformed=await call('tools/call',{name:'perform',arguments:null});
+  expect(readFileSync(join(root,'calls'),'utf8')).toBe('x');
+  expect(malformed.result.isError).toBe(true);
+  expect(malformed.result.content[0].text).toMatch(/object/i);
+  expect(missing.result.isError).toBe(true);
+  expect(missing.result.content[0].text).toContain("command");
  }finally{
   child.stdin.end();const closed=new Promise<void>(resolve=>child.once('close',()=>resolve()));const timer=setTimeout(()=>child.kill('SIGKILL'),1000);await closed;clearTimeout(timer);lines.close();await relay.finish();admission.dispose();credentials.dispose();ledger.close();await new Promise<void>(resolve=>server.close(()=>resolve()));f.dispose();await removeTempDir(root);
  }

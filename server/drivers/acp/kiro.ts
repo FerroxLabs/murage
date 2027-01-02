@@ -116,6 +116,7 @@ export const kiroSupport: AcpSupport = {
   pickAuthMethod: (methods) => AUTH_METHODS.find((id) => methods.some((method) => method.id === id)) ?? null,
   authFailure: "continue",
   isAuthenticated: (env) => kiroSignedIn(env),
+  loginFiles: env => [join(kiroDataDir(env), "data.sqlite3")],
   async configureSession({ request, sessionId }) {
     try {
       await NotModelRequest("ACP session configuration sets the permission mode on an existing session; no session/prompt is submitted", request("session/set_config_option", { sessionId, configId: "autopilot", value: KIRO_AUTOPILOT }));

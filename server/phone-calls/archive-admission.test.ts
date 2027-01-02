@@ -3,6 +3,7 @@
 import { join } from "node:path";
 import { expect, it } from "vitest";
 import { launchVerificationServer } from "../../scripts/control-murage.ts";
+import { OWNER_BUSY_MS, retryWhileBusy } from "../db-busy.ts";
 import { DatabaseSync } from "../testing/sqlite-metered.ts";
 import { PHONE_KEY_ORIGIN, PHONE_SECRETS_ENV } from "./phone-secrets.ts";
 import { SqliteCallStore } from "./store.ts";
@@ -41,10 +42,10 @@ it("a stale Archive request never cancels a vendor call", async () => {
     vendor.calls.set("vendor-call", { id: "vendor-call", status: "scheduled", createdAt: new Date().toISOString() });
     const db = new DatabaseSync(join(fixture.info.dataDir, "phone-calls.db"));
     try {
-      new SqliteCallStore(db).put({
+      await retryWhileBusy(() => new SqliteCallStore(db).put({
         id: "call_fixture", botId: bot.id, vendorId: "vendor-call", revision: 1, assistantId: "assistant-fixture",
         createdAt: Date.now(), status: "scheduled", language: "en", to: "+12025550100", goal: "Ask about opening hours", details: "", limits: "",
-      });
+      }), OWNER_BUSY_MS);
     } finally { db.close(); }
     const archive = (ifRev?: number) => fetch(fixture.info.url + "/api/bots/" + bot.id, {
       method: "PATCH", headers, body: JSON.stringify({ hidden: true, chiefOfStaff: false, settingsScope: "defaults", ifRev }),

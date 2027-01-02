@@ -12,6 +12,8 @@ import { configureBotEgress } from "./bot-egress.ts";
 import { delegateBotRoute, type DelegateBotRouteContext } from "./handoff-boundary.ts";
 import { InternalCapabilities } from "./internal-capabilities.ts";
 import { sendStore } from "./send-store.ts";
+import { startRefusalSettle } from "../shared/fuigo-pending.ts";
+import { isSendNoticeCode } from "../shared/send-notice.ts";
 import { queueSteeredMessage, drainSteeredMessages, _resetQueuedStarts, queuedStartPending } from "./steer-queue.ts";
 import { runQueuedStart } from "./ask-turn-device.ts";
 import { threadHumanPrincipal, isWorkspaceOwner } from "./human-principals.ts";
@@ -71,7 +73,7 @@ function world() {
     owners.set(from.threadId, { generation, botId: from.id, triggerMessageId: message.id, ownerPackAuthority });
     turns.push({ opts, message, generation }); return message;
   };
-  const env: Record<string, any> = { store, sendStore, queueSteeredMessage, drainSteeredMessages, runQueuedStart, queuedStartPending,
+  const env: Record<string, any> = { store, sendStore, startRefusalSettle, isSendNoticeCode, queueSteeredMessage, drainSteeredMessages, runQueuedStart, queuedStartPending,
     isOwnerOrigin, threadHumanPrincipal, isWorkspaceOwner, startTurn, cfg: {}, threadAdmission: { run: (_id: string, go: () => unknown) => go() },
     botForDirectThread: () => from, promptWithReply: (text: string) => text, replyForPrompt: () => undefined,
     activeGroupTurnForBot: () => undefined, directThreadBusy: () => false, turnImages: { promote: () => [] },
@@ -85,16 +87,19 @@ function world() {
     bootAt: Date.now(), TURN_INTERRUPTED_NOTE, directTurnLiveAtRecovery: () => false,
     // the drain holds a line the Forget recorded before it starts (42b3c9f01b5 FORGET FENCE SENDS-2/3/5): the real record reader on the real db
     database, forgottenForEngine,
+    holdMovedSends: () => false, meantFor: () => undefined, typedNow: undefined, // none of these chats is on a limit backup
   };
   // 1.0.27 full disk: what a chat still owes the database is settled first, by index.ts's own code on the real store
-  Object.assign(env, { isLowDisk, storeUnstoredLine: () => {}, settleOwedEndsSoon: () => {}, clearRefusedSend, noteRefusedSend, refusalNoted, refusedSends });
+  Object.assign(env, { isLowDisk, storeUnstoredLine: () => {}, waitsForDiskRoom: () => false, settleOwedEndsSoon: () => {}, clearRefusedSend, noteRefusedSend, refusalNoted, refusedSends });
   // 1.0.27: a typed message asks whether an earlier engine of the chat may still be left (SendStore.startHeld); this is a desktop
-  Object.assign(env, { cloudHome: false });
-  for (const name of ["owedSendKey", "unconfirmedSendError", "notRecordedError", "typedStartHeld"]) {
+  Object.assign(env, { cloudHome: false, forgetFollowUp: () => {}, pendingRoomHolds: new Map() });
+  env.owedSendKey = fn("owedSendKey", env);
+  for (const name of ["unconfirmedSendError", "notRecordedError", "typedStartHeld"]) {
     const node = find(n => ts.isVariableDeclaration(n) && n.name.getText(ast) === name) as ts.VariableDeclaration;
     expect(node, name).toBeDefined(); env[name] = evaluate(`return (${node.initializer!.getText(ast)});`, env);
   }
   env.settleOwedSends = fn("settleOwedSends", env);
+  env.directSendMustWait = fn("directSendMustWait", env);
   const drain = fn("drainQueuedSends", env); env.drainQueuedSends = drain;
   const admit = fn("admitDirectSend", env);
   const run = async () => {

@@ -13,6 +13,7 @@ export interface LayerSlotOptions {
   openingSequence?: number;
   onDismiss: () => void;
   holdFocus?: boolean;
+  canReturnFocus?: () => boolean;
 }
 type Attachment = { node: HTMLElement; content: LayerContent; phase: LayerPhase };
 /** Owner survives boundary replacements. An activation ends permanently on release. */
@@ -88,7 +89,7 @@ export class LayerOwner {
       queueMicrotask(() => {
         if (this.mounted || this.generation !== generation || this.revision !== revision || this.disposed) return;
         this.disposed = true;
-        restore?.();
+        if (this.options.canReturnFocus?.() !== false) restore?.();
       });
     };
   }

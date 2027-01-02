@@ -42,12 +42,13 @@ import { LazyBoundary, LOAD_FAILURE, retryableLazy } from "./LazyBoundary";
 import { usePanelButton } from "@/lib/side-panel-room";
 import { openFiles } from "@/lib/open-files";
 import { modShortcut } from "@/lib/mod-shortcut";
-import { ModelChipLine, useChatInstances } from "./ModelChip";
+import { ModelChipLine, modelChip, useChatInstances } from "./ModelChip";
 import { ModelPicker } from "./ModelPicker";
 import { RoleIcon } from "./RoleBadge";
 import { StopTurn, useStopInHeader } from "./StopTurn";
 import { TaskPicker } from "./TaskPicker";
 import { findTask, taskCount } from "@/lib/task-window";
+import { localPickerModel } from "../../shared/local-models";
 import { catalogModelLabel } from "../../shared/catalog-model-label";
 import { useKnownModels } from "@/lib/use-known-models";
 import { useWindowDrag } from "@/hooks/use-window-drag";
@@ -105,6 +106,7 @@ export function ChatHeader({
   onToggleSettingsPanel,
   settingsButtonRef,
   moreButtonRef,
+  localModel,
 }: {
   bot: Bot;
   messages: Message[];
@@ -117,8 +119,9 @@ export function ChatHeader({
   settingsButtonRef?: RefObject<HTMLButtonElement | null>;
   /** "...", the one control at every width: where focus goes when what opened a panel is no longer in the bar. */
   moreButtonRef?: RefObject<HTMLButtonElement | null>;
+  localModel?: { hidePayer?: boolean; label?: string };
 }) {
-  const { state, dispatch } = useStore();
+  const { state, dispatch, refreshInstances } = useStore();
   const windowDrag = useWindowDrag();
   const headerRef = useRef<HTMLDivElement>(null);
   const ownMoreRef = useRef<HTMLButtonElement>(null);
@@ -144,6 +147,18 @@ export function ChatHeader({
   const teachAvailable = skillRecorderAvailable(state.config, desktop, isCloudOrigin(), capabilities.host?.platform);
   const workspace = effectiveWorkspace(bot);
   const instances = useChatInstances(state.instances, bot.threadId, workspace.path, modelsOpen, JSON.stringify([bot.modelSelection.instanceId, bot.modelSelection.connectionId]));
+  const { instanceId, model, connectionId } = bot.modelSelection;
+  const local = !connectionId ? localPickerModel(model) : null;
+  const localOption = local ? instances.find(i => i.instanceId === instanceId)?.models.options.find(option => option.id === model) : undefined;
+  const missingLocal = Boolean(local && !localOption);
+  useEffect(() => {
+    if (!missingLocal) return;
+    // The local server can still be starting when the first list arrives.
+    const timer = setTimeout(() => {
+      void refreshInstances().catch(() => { /* A failed background probe leaves the last engine list in place. */ });
+    }, 2000);
+    return () => clearTimeout(timer);
+  }, [missingLocal, instanceId, model, refreshInstances]);
   const usage = usageMenuText(bot, instances);
   const task = findTask(bot, bot.threadId);
 
@@ -219,7 +234,8 @@ export function ChatHeader({
   const toolsInMenu = phone || layout.toolsInMenu;
 
   useKnownModels();
-  const modelLabel = phone ? catalogModelLabel(bot.modelSelection.model) : undefined;
+  const modelLabel = phone ? (desktop && local ? localModel?.label ?? localOption?.label
+    : !connectionId && model.startsWith("claude@") ? modelChip(bot.modelSelection, instances, []).label : catalogModelLabel(model)) : undefined;
   const menuGroups: (HeaderMenuItem | false)[][] = [
     // What the phone form has no room for.
     phone ? [
@@ -299,7 +315,7 @@ export function ChatHeader({
               <span data-chat-header-name="plain" dir="auto" className="block min-w-0 truncate text-[15px] font-semibold leading-5 text-ink">{bot.name}</span>
               {role}
             </span>
-            <ModelChipLine bot={bot} named={modelLabel} instances={instances} />
+            <ModelChipLine bot={bot} named={modelLabel} instances={instances} hidePayer={localModel?.hidePayer} />
           </span>
           <ChevronDown size={14} aria-hidden="true" className="shrink-0 text-ink-secondary" />
         </button>
@@ -345,6 +361,8 @@ export function ChatHeader({
             returnFocusRef={phone ? modelOpener : undefined}
             payer={layout.settingsWords && !hidePayer}
             chatInstances={instances}
+            modelLabel={localModel?.label}
+            hideModelPayer={localModel?.hidePayer}
             onOpenChange={setModelsOpen}
           />
         </div>

@@ -4,7 +4,7 @@
 // SR19 (SWEEP-1210): one unreadable channel file made every button fail the same way. Telegram: a damaged
 // telegram/<bot id>.json made Revoke leave it in place and every later Pair of the same Telegram bot throw "Telegram channel
 // state is invalid or unavailable" for good. Driven through TelegramService (the object the /api/telegram routes call).
-import { chmodSync, existsSync, mkdtempSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -14,6 +14,15 @@ import { removeTempDirSync } from "./testing/cleanup.ts";
 
 const roots: string[] = [];
 afterEach(() => { vi.useRealTimers(); for (const root of roots.splice(0)) removeTempDirSync(root); });
+
+const io = vi.hoisted(() => ({ unreadableFile: undefined as string | undefined }));
+vi.mock("node:fs", async importOriginal => {
+  const fs = await importOriginal<typeof import("node:fs")>();
+  return { ...fs, readFileSync: (...args: Parameters<typeof fs.readFileSync>) => {
+    if (args[0] === io.unreadableFile) throw Object.assign(new Error("Fixture read unavailable"), { code: "EACCES" });
+    return fs.readFileSync(...args);
+  } };
+});
 
 describe("SR19 Telegram: a damaged state file", () => {
   it("Revoke completes and a new pairing of the same Telegram bot works", async () => {
@@ -31,17 +40,21 @@ describe("SR19 Telegram: a damaged state file", () => {
     expect(first.status().paired).toBe(true);
     first.stop();
     // a crash mid-write or a disk error damages the channel's state file
-    writeFileSync(join(dataDir, "telegram", "123.json"), "{\"version\":1,\"botIdentityId\":");
+    const state = join(dataDir, "telegram", "123.json");
+    const damaged = "{\"version\":1,\"botIdentityId\":";
+    writeFileSync(state, damaged);
 
     const after = make();
     try {
       // a file that cannot be read just now is not damaged: Pair refuses and sets nothing aside
-      if (process.getuid?.() !== 0) {
-        chmodSync(join(dataDir, "telegram", "123.json"), 0o000);
+      io.unreadableFile = state;
+      try {
         await expect(after.pair("FAKE_TOKEN_NOT_REAL", "chief")).rejects.toThrow();
         expect(readdirSync(join(dataDir, "telegram")).some(name => name.includes(".damaged-"))).toBe(false);
-        chmodSync(join(dataDir, "telegram", "123.json"), 0o600);
+      } finally {
+        io.unreadableFile = undefined;
       }
+      expect(readFileSync(state, "utf8")).toBe(damaged);
       await after.revoke();
       revokeRuns.mockClear();
       const again = await after.pair("FAKE_TOKEN_NOT_REAL", "chief").then(value => value, (error: Error) => error);

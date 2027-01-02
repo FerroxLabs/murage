@@ -17,6 +17,7 @@ export const SPAWNED_PROXY_FILES = Object.freeze({
   // A worker thread: removes a deleted conversation's history from the engines' own files off the main thread.
   engineHistoryWorker: "engine-history-worker",
   transcriptReadWorker: "transcript-read-worker",
+  privatePythonReader: "private-python-reader",
   inboxFillWorker: "inbox-fill-worker",
   // The one child process of a backup run (DESIGN-BACKUP-SIMPLE-1026 S1, server/backup-run.ts).
   backupRun: "backup-run-child",

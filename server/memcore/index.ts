@@ -49,7 +49,8 @@ export interface IndexHit {id:string;version:number;score:number;similarity?:num
 export interface ForgetReplay {key:string;shape:string;issued:number;refused?:number}
 /** A rebuild's staging file (MemoryIndex) left by a crash before its rename: every start drops it, whatever the switch says (Astra :12697). */
 const dropRebuildLeft=(path:string)=>{for(const name of [`${path}.rebuild`,`${path}.rebuild-journal`])rmSync(name,{force:true});};
-const FORGET_REPLAY_KEPT_MS=86_400_000,FORGET_REPLAY_KEPT_ROWS=4096;
+const FORGET_REPLAY_KEPT_MS=86_400_000;
+export const FORGET_REPLAY_KEPT_ROWS=4096;
 export class MemoryIndex {
   private db: DatabaseSync;
   private allowedKeys=new WeakMap<object,string>();

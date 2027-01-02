@@ -47,6 +47,15 @@ it("every gate file listed for macOS or Windows gets the meter addon in a way th
     const source = readFileSync(join(ROOT, path), "utf8");
     if (!/execFileSync\(\s*["']cc["']/.test(source) || !source.includes("native/engine-exclusion/exclusion.c")) continue;
     compiling++;
+    // This builds a standalone event harness from C on stdin, with a separate MSVC branch.
+    if (path === "scripts/button-watch.test.mjs") {
+      expect(source.match(/execFileSync\(\s*["']cc["']/g)).toHaveLength(1);
+      const [windows, other] = source.split('if (process.platform === "win32") {')[1]!.split("} else {");
+      expect(windows).toContain('msvcCommand("cl.exe",');
+      expect(windows).toContain("execFileSync(cl.command, cl.args,");
+      expect(other).toMatch(/execFileSync\("cc", \["-std=c11", "-Wall", "-Werror", "-x", "c", "-", "-o", binary\], \{ input \}\)/);
+      continue;
+    }
     const branch = LINUX_BRANCH[path];
     if (branch ? source.includes(branch) : systems === "linux+mac" && source.includes('"dynamic_lookup"')) continue;
     wrong.push(`${path} (${systems})`);

@@ -22,7 +22,7 @@ import { aiProviderName } from "../shared/phone-ai-provider.ts";
 
 import { removeTempDir, waitForExit } from "./testing/cleanup.ts";
 import { sanitizeBotDisplayMessage } from "./transcript-page.ts";
-import { fakeEngineServerArgs } from "./testing/fake-engine-server.ts";
+import { awaitFixtureServer, fakeEngineServerArgs } from "./testing/fake-engine-server.ts";
 import { freePortBlock } from "./testing/ports.ts";
 
 const SERVER_DIR = dirname(fileURLToPath(import.meta.url));
@@ -75,7 +75,7 @@ async function boot(): Promise<void> {
   mkdirSync(join(home, ".murage"), { recursive: true });
   mkdirSync(join(home, ".fuigo"), { recursive: true });
   writeFileSync(join(home, ".fuigo", "auth.json"), "{}");
-  const instance = (sessionModels: string) => ({ driver: "fuigoAgent", environment: { FAKE_ACP_SESSION_MODELS: sessionModels }, config: { cli: FAKE_ACP, fullAuto: false } });
+  const instance = (sessionModels: string) => ({ driver: "fuigoAgent", environment: { FAKE_ACP_SESSION_MODELS: sessionModels, FAKE_ACP_MCP_READY: "1", FAKE_ACP_MCP_LIST: "all:ready" }, config: { cli: FAKE_ACP, fullAuto: false } });
   // written once: the server keeps the Connection in this file, and a restart must find it
   if (!existsSync(join(home, ".murage", "config.json"))) writeFileSync(join(home, ".murage", "config.json"), JSON.stringify({ engineDiscovery: "explicit", instances: {
     // a routed turn starts the engine with -m murage_selected; the engine names that as its current model
@@ -107,6 +107,7 @@ async function boot(): Promise<void> {
       if (url.startsWith("https://")) return Promise.reject(new Error("External network blocked in model-label fixture: " + url));
       return originalFetch(input, init);
     };`, { mode: 0o600 });
+  output = "";
   const proc = spawn(process.execPath, fakeEngineServerArgs("--import", pathToFileURL(instrumentation).href, join(SERVER_DIR, "index.ts")), {
     windowsHide: true,
     cwd: join(SERVER_DIR, ".."),
@@ -121,12 +122,8 @@ async function boot(): Promise<void> {
   proc.stderr!.on("data", (c) => (output += c));
   proc.stdout!.on("data", (c) => (output += c));
   child = proc;
-  const deadline = Date.now() + 20_000;
-  for (;;) {
-    try { if ((await fetch(`${base}/api/health`)).ok) break; } catch { /* not up yet */ }
-    if (Date.now() > deadline) throw new Error(`server never came up:\n${output.slice(-3000)}`);
-    await new Promise((r) => setTimeout(r, 150));
-  }
+  // The enclosing hook or case already bounds this boot.
+  await awaitFixtureServer(proc, base, () => output.slice(-3000), null);
   const proof = (await fetch(`${base}/api/desktop-secret`).then((r) => r.json())) as { secret: string };
   headers = { "x-murage-surface": "desktop", "x-murage-surface-secret": proof.secret };
 }

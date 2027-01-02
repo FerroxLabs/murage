@@ -204,6 +204,7 @@ export interface McpGateIo {
 }
 
 export interface McpGateResult {
+  approvalsRecovered?: boolean;
   /** Required servers that are still not connected when the turn starts. */
   missing: string[];
   /** Required servers a reconnect was sent for. */
@@ -231,7 +232,7 @@ export interface McpGateResult {
 export async function awaitRequiredMcp(
   servers: { required: string[]; optional: string[] },
   io: McpGateIo,
-  budgets: { requiredMs?: number; recoveryMs?: number; firstAnswerMs?: number; routine?: boolean } = {},
+  budgets: { requiredMs?: number; recoveryMs?: number; firstAnswerMs?: number; routine?: boolean; approvalDeadline?: number } = {},
 ): Promise<McpGateResult> {
   const now = io.now ?? Date.now;
   const sleep = io.sleep ?? ((ms: number) => new Promise<void>((resolve) => { setTimeout(resolve, ms).unref?.(); }));
@@ -241,7 +242,7 @@ export async function awaitRequiredMcp(
   const deadline = started + recoveryMs;
   // Retry startup, never the prompt. A "Not done" reply can follow successful tool calls.
   if (budgets.routine && servers.required.length) {
-    const attempt = { ...budgets, routine: false };
+    const attempt = { ...budgets, routine: false, approvalDeadline: Math.max(deadline, started + mcpBoundStartingWaitMs()) };
     let first = await awaitRequiredMcp(servers, io, attempt);
     // A cold CLI can miss the first status request before it even starts the servers.
     for (const stage of ["status", "servers"]) {
@@ -268,7 +269,9 @@ export async function awaitRequiredMcp(
   let states: Map<string, McpServerState> | null = null;
   // Until the engine first answers, it may still be starting (mcpFirstAnswerMs).
   const firstAnswerMs = Math.max(MCP_STATUS_ANSWER_MS, Math.min(budgets.firstAnswerMs ?? MCP_STATUS_ANSWER_MS, requiredMs));
-  const statusNow = () => io.status(Math.max(1, Math.min(states ? MCP_STATUS_ANSWER_MS : firstAnswerMs, deadline - now())));
+  let pollDeadline = deadline;
+  let approvalsLate = false;
+  const statusNow = () => io.status(Math.max(1, Math.min(states ? MCP_STATUS_ANSWER_MS : firstAnswerMs, pollDeadline - now())));
   let slowShown = false;
   const reconnecting = new Map<string, Promise<void>>();
   for (;;) {
@@ -297,13 +300,20 @@ export async function awaitRequiredMcp(
       if (left < MIN_RECONNECT_WINDOW_MS) continue;
       reconnecting.set(name, io.reconnect(name, left).catch(() => {}));
     }
-    const requiredPending = servers.required.filter((name) => states!.get(name) === "pending" && !reconnecting.has(name));
-    if (!requiredPending.length || at - started >= requiredMs) break;
+    // A cold status can list the other mounts before it lists the approvals broker.
+    const requiredPending = servers.required.filter((name) => !reconnecting.has(name)
+      && (states!.get(name) === "pending" || (name === "muragebox" && !states!.has(name))));
+    // A pending broker is already connecting. Keep the prompt held through the remaining recovery window,
+    // or the engine's existing startup window for routines. Never restart a pending connection.
+    const pendingBroker = requiredPending.includes("muragebox");
+    pollDeadline = pendingBroker ? budgets.approvalDeadline ?? deadline : deadline;
+    if (!requiredPending.length || at >= (pendingBroker ? pollDeadline : started + requiredMs)) break;
+    if (pendingBroker && at - started >= requiredMs) approvalsLate = true;
     if (!slowShown && at - started >= MCP_WAIT_CHIP_AFTER_MS) {
       slowShown = true;
       io.onSlow?.(requiredPending);
     }
-    await sleep(Math.max(0, Math.min(POLL_MS, deadline - at)));
+    await sleep(Math.max(0, Math.min(POLL_MS, pollDeadline - at)));
   }
   const notConnected = (map: Map<string, McpServerState>) => servers.required.filter((name) => map.get(name) !== "connected");
   if (reconnecting.size) {
@@ -320,16 +330,18 @@ export async function awaitRequiredMcp(
     if (!settled) await Promise.race([all, sleep(Math.max(0, deadline - now()))]);
     if (io.stopped()) return result({ missing: notConnected(states!), reconnected: [...reconnecting.keys()], stopped: true });
     const after = deadline - now() > 0 ? await statusNow() : null;
-    // No answer after a reconnect: the engine is still busy with it, so
-    // nothing it reconnected can be counted on for this turn.
+    // Polling for routine approvals can already have confirmed a reconnect past the recovery deadline.
     if (after instanceof Map) states = after;
-    else for (const name of reconnecting.keys()) states!.set(name, "failed");
+    else for (const name of reconnecting.keys()) {
+      if (states!.get(name) !== "connected") states!.set(name, "failed");
+    }
   }
   const missing = notConnected(states!);
   const notConnectedStates = [...servers.required, ...servers.optional]
     .filter((name) => states!.get(name) !== "connected")
     .map((name) => ({ name, state: states!.get(name) ?? ("absent" as const) }));
-  return result({ missing, reconnected: [...reconnecting.keys()], notConnected: notConnectedStates });
+  const approvalsRecovered = (approvalsLate || reconnecting.has("muragebox")) && states!.get("muragebox") === "connected";
+  return result({ missing, reconnected: [...reconnecting.keys()], notConnected: notConnectedStates, approvalsRecovered });
 }
 
 /** Whether an engine build answers the per-server status request, per

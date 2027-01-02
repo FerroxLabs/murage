@@ -1,3 +1,4 @@
+import { FluxCreditCheck } from "../shared/flux-refusal-copy.ts";
 import { checkFluxBudget, FluxBudgetReached } from "./voice/flux-budget.ts";
 import { fluxRefusalCode } from "../shared/flux-refusal.ts";
 // REST shapes verified against Tavily search, Exa's coding-agent guide, and Firecrawl v2 search.
@@ -174,11 +175,11 @@ export async function searchFlux(input: { baseUrl?: string; apiKey?: string; que
     catch (error) {
       if (error instanceof SearchError && error.code !== "invalid-response") throw error;
       if (response.status === 401) reportFluxKeyEvidence(ticket, input.apiKey, "refused");
-      if (!response.ok) { checkFluxBudget(response.status, null, input.baseUrl!, input.apiKey!); throw new SearchError(fluxErrorCode(response.status, ""), response.status); }
+      if (!response.ok) { checkFluxBudget(response.status, null, input.baseUrl!, input.apiKey!, response.headers); throw new SearchError(fluxErrorCode(response.status, ""), response.status); }
       throw new SearchError("invalid-response");
     }
     if (!response.ok || response.redirected) {
-      checkFluxBudget(response.status, parsed, input.baseUrl!, input.apiKey!);
+      checkFluxBudget(response.status, parsed, input.baseUrl!, input.apiKey!, response.headers);
       const code = fluxRefusalCode(parsed);
       if (response.status === 401) reportFluxKeyEvidence(ticket, input.apiKey, "refused");
       throw new SearchError(fluxErrorCode(response.status, code), response.status, code);
@@ -201,7 +202,7 @@ export async function searchFlux(input: { baseUrl?: string; apiKey?: string; que
     };
   } catch (error) {
     if (controller.signal.aborted) throw aborted(controller.signal);
-    if (error instanceof SearchError || error instanceof FluxBudgetReached) throw error;
+    if (error instanceof SearchError || error instanceof FluxBudgetReached || error instanceof FluxCreditCheck) throw error;
     throw new SearchError("offline");
   } finally { clearTimeout(timer); input.signal?.removeEventListener("abort", cancel); }
 }

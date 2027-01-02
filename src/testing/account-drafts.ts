@@ -36,7 +36,7 @@ export function browser() {
   const config = (subject: string) => ({
     surface: device.surface, composio: {}, profile: { name: "Fixture", email: device.email, subject },
   });
-  const posts: { sendId: string; text: string }[] = [];
+  const posts: { sendId: string; text: string; threadId?: string }[] = [];
   const intake: string[] = [];
   const lookups: string[] = [];
   /** Per message POST, in order: the autoRetry value it carried, null for a press. */
@@ -79,14 +79,17 @@ export function browser() {
       intake.push(JSON.parse(String(init.body)).text);
       return device.answer();
     }
+    if (path.endsWith("/api/routines/daily") && init?.method === "PATCH") return device.save();
     if (path.endsWith("/tasks/main") && init?.method === "PATCH") return device.save();
+    const task = /^\/api\/bots\/blue\/tasks(?:\/([^?]+))?(?:\?|$)/.exec(path);
+    if (task && device.conversation && init?.method === "POST") return device.conversation(task[1]);
     if (path.endsWith("/engine-commands")) return Response.json({
       status: "ready", commands: ["run", "inspect"].map((label, index) => ({ label, handle: "c." + "a".repeat(16) + "." + index, takesArguments: label === "run" })),
     });
     if (path.endsWith("/api/instances")) return Response.json({ instances: [] });
-    if (path.endsWith("/api/routines")) return Response.json({ routines: [], runs: [] });
+    if (path.endsWith("/api/routines")) return Response.json({ routines: device.routine ? [{ id: "daily", name: "Daily", botId: bot.id, threadId: bot.threadId, permissionMode: "full" }] : [], runs: [] });
     if (path.endsWith("/api/webhooks")) return Response.json({ webhooks: [] });
-    if (path.includes("/api/bots?view=sidebar")) return Response.json({ bots: [bot], groups: [group], pendingSends: device.pendingSends });
+    if (path.includes("/api/bots?view=sidebar")) return Response.json({ bots: [device.currentBot ?? (device.automatic ? { ...bot, autoApprove: true, fullAccess: true } : bot)], groups: [group], pendingSends: device.pendingSends });
     if (path.endsWith("/session")) return device.revoked ? new Response(null, { status: 401 }) : Response.json({ device: { name: "Fixture" } });
     if (path.endsWith("/api/terms")) return Response.json({ accepted: true, version: TERMS_VERSION });
     if (path.endsWith("/session/device") && init?.method === "DELETE") {
@@ -105,6 +108,9 @@ export function browser() {
   });
 
   const device = {
+    automatic: false, routine: false,
+    currentBot: undefined as Bot | undefined,
+    conversation: undefined as ((threadId?: string) => Promise<Response>) | undefined,
     pendingSends: undefined as Record<string, object[]> | undefined,
     /** Another window signed this device out: the door answers 401 from now on. */
     revoked: false,
@@ -139,7 +145,7 @@ export function browser() {
       const pending = deferred<ReturnType<typeof config>>();
       nextConfig = subject ? Promise.resolve(config(subject)) : pending.promise;
       let dispatch!: (action: Action) => void;
-      const target = device.surface === "desktop" ? { ...bot, messages: [question], activeLeafId: question.id } as unknown as Bot : bot;
+      const target = device.automatic ? { ...bot, autoApprove: true, fullAccess: true } : device.surface === "desktop" ? { ...bot, messages: [question], activeLeafId: question.id } as unknown as Bot : bot;
       const conversation = kind === "group" ? { group, members: [bot] } : { bot: target };
       let messages: string[] = [];
       let owner: string | undefined;
@@ -161,7 +167,9 @@ export function browser() {
           layout === "starter" && h<{ initialProfileId: string }>(StarterProfiles, { initialProfileId: "starter-personal-home" }),
           h("button", { onClick: () => reply.selectReply({ id: "target", text: "picked reply" }) }, "Reply"),
           h("output", null, reply.replyTo?.text),
-          h(Composer, { ...conversation, compact: layout === "full" ? undefined : { placeholder: "Message", sendLabel: "Send" } }));
+          device.conversation && h("button", { onClick: () => dispatch({ type: "newTask", botId: bot.id }) }, "New chat"),
+          device.conversation && h("button", { onClick: () => dispatch({ type: "switchTask", botId: bot.id, threadId: "main" }) }, "Previous chat"),
+          h(Composer, { ...conversation, ...(device.conversation ? { bot: store.state.bots.find(b => b.id === bot.id) } : {}), compact: layout === "full" ? undefined : { placeholder: "Message", sendLabel: "Send" } }));
       }
       // Beside the gate, as the app has it too: what the store itself still holds.
       let held: { state: AppState; stream: unknown };

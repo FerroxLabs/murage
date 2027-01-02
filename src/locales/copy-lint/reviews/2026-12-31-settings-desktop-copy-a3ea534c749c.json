@@ -1,0 +1,1780 @@
+{
+  "version": 1,
+  "reviewer": {
+    "kind": "agent",
+    "name": "rv-1027-settingscopy2-astra",
+    "account": "Astra independent review seat for Settings copy"
+  },
+  "author": "cl-1029-train",
+  "date": "2026-12-31",
+  "base": "3f148b2f1a518780387e91831fd2a8ff4d8babb6",
+  "scope": "r1899, r1900, r1902 and r1910 approved Settings copy and equivalent German Engines label",
+  "strings": {
+    "en:runtimeError.local.data-root-changed.resolution": {
+      "text": "If you moved it on purpose, open {dataFolderPath} and choose Use this folder. Otherwise put it back as it was; the next turn picks it up. If neither works, restart Murage.",
+      "en": "If you moved it on purpose, open {dataFolderPath} and choose Use this folder. Otherwise put it back as it was; the next turn picks it up. If neither works, restart Murage.",
+      "verdict": "pass"
+    },
+    "en:runtimeError.local.data-root-changed-providers.resolution": {
+      "text": "If you moved it on purpose, open {dataFolderPath} and choose Use this folder. Otherwise put it back as it was; the next turn picks it up. If neither works, restart Murage.",
+      "en": "If you moved it on purpose, open {dataFolderPath} and choose Use this folder. Otherwise put it back as it was; the next turn picks it up. If neither works, restart Murage.",
+      "verdict": "pass"
+    },
+    "en:settings.page.backups": {
+      "text": "Backups & storage",
+      "en": "Backups & storage",
+      "verdict": "pass"
+    },
+    "en:newConversation.opening": {
+      "text": "Opening a new chat…",
+      "en": "Opening a new chat…",
+      "verdict": "pass"
+    },
+    "en:settings.ai.servers": {
+      "text": "Local servers",
+      "en": "Local servers",
+      "verdict": "pass"
+    },
+    "en:settings.ai.heading": {
+      "text": "AI",
+      "en": "AI",
+      "verdict": "pass"
+    },
+    "en:settings.ai.models": {
+      "text": "Flux Router",
+      "en": "Flux Router",
+      "verdict": "pass"
+    },
+    "en:settings.ai.subscriptions": {
+      "text": "AI subscriptions",
+      "en": "AI subscriptions",
+      "verdict": "pass"
+    },
+    "en:settings.ai.providers": {
+      "text": "API keys",
+      "en": "API keys",
+      "verdict": "pass"
+    },
+    "en:settings.ai.engines": {
+      "text": "Engines",
+      "en": "Engines",
+      "verdict": "pass"
+    },
+    "en:settings.ai.localModels": {
+      "text": "Local models",
+      "en": "Local models",
+      "verdict": "pass"
+    },
+    "en:settings.ai.whoPays": {
+      "text": "Who pays",
+      "en": "Who pays",
+      "verdict": "pass"
+    },
+    "en:settings.ai.usage": {
+      "text": "Usage and cost",
+      "en": "Usage and cost",
+      "verdict": "pass"
+    },
+    "en:settings.view.advanced": {
+      "text": "Advanced settings",
+      "en": "Advanced settings",
+      "verdict": "pass"
+    },
+    "en:settings.view.one": {
+      "text": "Show 1 more setting",
+      "en": "Show 1 more setting",
+      "verdict": "pass"
+    },
+    "en:settings.view.more": {
+      "text": "Show {count} more settings",
+      "en": "Show {count} more settings",
+      "verdict": "pass"
+    },
+    "en:settings.view.fewer": {
+      "text": "Show fewer",
+      "en": "Show fewer",
+      "verdict": "pass"
+    },
+    "en:settings.ai.note.models": {
+      "text": "One key for the top models and 2,600+ apps. You pay for what you use.",
+      "en": "One key for the top models and 2,600+ apps. You pay for what you use.",
+      "verdict": "pass"
+    },
+    "en:settings.ai.note.subscriptions": {
+      "text": "Plans you already pay for, such as Claude or ChatGPT. Your bots use them with your sign-in.",
+      "en": "Plans you already pay for, such as Claude or ChatGPT. Your bots use them with your sign-in.",
+      "verdict": "pass"
+    },
+    "en:settings.ai.note.providers": {
+      "text": "Review, replace or remove model API keys. Saved keys stay hidden.",
+      "en": "Review, replace or remove model API keys. Saved keys stay hidden.",
+      "verdict": "pass"
+    },
+    "en:settings.ai.note.engines": {
+      "text": "The AI programs on this computer that do your bots' work, such as Claude Code and Codex.",
+      "en": "The AI programs on this computer that do your bots' work, such as Claude Code and Codex.",
+      "verdict": "pass"
+    },
+    "en:settings.ai.note.localModels": {
+      "text": "Models available through servers on this computer or your network. Some servers send requests to cloud services.",
+      "en": "Models available through servers on this computer or your network. Some servers send requests to cloud services.",
+      "verdict": "pass"
+    },
+    "en:settings.ai.note.whoPays": {
+      "text": "Which account pays for each bot's AI.",
+      "en": "Which account pays for each bot's AI.",
+      "verdict": "pass"
+    },
+    "en:settings.ai.note.usage": {
+      "text": "This month's bot activity, Flux spending and plan limits.",
+      "en": "This month's bot activity, Flux spending and plan limits.",
+      "verdict": "pass"
+    },
+    "en:settings.ai.engineNext": {
+      "text": "Open an engine to check it.",
+      "en": "Open an engine to check it.",
+      "verdict": "pass"
+    },
+    "en:settings.ai.chooseLocal": {
+      "text": "Choose one for a bot in that bot’s Model page.",
+      "en": "Choose one for a bot in that bot’s Model page.",
+      "verdict": "pass"
+    },
+    "en:settings.ai.botModel": {
+      "text": "Open the bot’s Model page.",
+      "en": "Open the bot’s Model page.",
+      "verdict": "pass"
+    },
+    "en:settings.ai.allPaid": {
+      "text": "Review how each bot's usual model is paid for.",
+      "en": "Review how each bot's usual model is paid for.",
+      "verdict": "pass"
+    },
+    "en:settings.ai.unclear": {
+      "text": "Check who pays for {name}.",
+      "en": "Check who pays for {name}.",
+      "verdict": "pass"
+    },
+    "en:settings.ai.refused": {
+      "text": "Refused",
+      "en": "Refused",
+      "verdict": "pass"
+    },
+    "en:settings.ai.overviewRefused": {
+      "text": "Key refused. Open API keys to replace it.",
+      "en": "Key refused. Open API keys to replace it.",
+      "verdict": "pass"
+    },
+    "en:settings.ai.replace": {
+      "text": "Replace",
+      "en": "Replace",
+      "verdict": "pass"
+    },
+    "en:settings.ai.replaceName": {
+      "text": "Replace {name}",
+      "en": "Replace {name}",
+      "verdict": "pass"
+    },
+    "en:settings.ai.newValue": {
+      "text": "New key",
+      "en": "New key",
+      "verdict": "pass"
+    },
+    "en:settings.ai.replaceAction": {
+      "text": "Replace the key",
+      "en": "Replace the key",
+      "verdict": "pass"
+    },
+    "en:settings.ai.saved": {
+      "text": "Model connections with saved keys: {n}. Keys stay hidden.",
+      "en": "Model connections with saved keys: {n}. Keys stay hidden.",
+      "verdict": "pass"
+    },
+    "en:settings.ai.usedBy": {
+      "text": "Bots with a matching model or chat shown here: {names}",
+      "en": "Bots with a matching model or chat shown here: {names}",
+      "verdict": "pass"
+    },
+    "en:settings.ai.unused": {
+      "text": "No matching bot or chat shown. Other features may use this key.",
+      "en": "No matching bot or chat shown. Other features may use this key.",
+      "verdict": "pass"
+    },
+    "en:settings.ai.month": {
+      "text": "Replies this month: {n}",
+      "en": "Replies this month: {n}",
+      "verdict": "pass"
+    },
+    "en:settings.ai.listReady": {
+      "text": "Model list fetched",
+      "en": "Model list fetched",
+      "verdict": "pass"
+    },
+    "en:settings.ai.payerUnknown": {
+      "text": "Payer unknown",
+      "en": "Payer unknown",
+      "verdict": "pass"
+    },
+    "en:settings.ai.noPlans": {
+      "text": "No subscription is ready yet.",
+      "en": "No subscription is ready yet.",
+      "verdict": "pass"
+    },
+    "en:settings.ai.planNext": {
+      "text": "Sign in to a plan you already have.",
+      "en": "Sign in to a plan you already have.",
+      "verdict": "pass"
+    },
+    "en:settings.channels.telegramPaired": {
+      "text": "Connected. Message your bot in Telegram.",
+      "en": "Connected. Message your bot in Telegram.",
+      "verdict": "pass"
+    },
+    "de:runtimeError.local.data-root-changed.resolution": {
+      "text": "Wenn du ihn absichtlich verschoben hast, öffne {dataFolderPath} und wähle „Diesen Ordner verwenden“. Andernfalls stelle ihn wieder her wie zuvor; die nächste Runde übernimmt das. Wenn beides nicht hilft, starte Murage neu.",
+      "en": "If you moved it on purpose, open {dataFolderPath} and choose Use this folder. Otherwise put it back as it was; the next turn picks it up. If neither works, restart Murage.",
+      "verdict": "pass"
+    },
+    "de:runtimeError.local.data-root-changed-providers.resolution": {
+      "text": "Wenn du ihn absichtlich verschoben hast, öffne {dataFolderPath} und wähle „Diesen Ordner verwenden“. Andernfalls stelle ihn wieder her wie zuvor; die nächste Runde übernimmt das. Wenn beides nicht hilft, starte Murage neu.",
+      "en": "If you moved it on purpose, open {dataFolderPath} and choose Use this folder. Otherwise put it back as it was; the next turn picks it up. If neither works, restart Murage.",
+      "verdict": "pass"
+    },
+    "de:settings.page.backups": {
+      "text": "Backups & Speicher",
+      "en": "Backups & storage",
+      "verdict": "pass"
+    },
+    "de:newConversation.opening": {
+      "text": "Neuen Chat öffnen…",
+      "en": "Opening a new chat…",
+      "verdict": "pass"
+    },
+    "de:settings.view.advanced": {
+      "text": "Erweiterte Einstellungen",
+      "en": "Advanced settings",
+      "verdict": "pass"
+    },
+    "de:settings.view.one": {
+      "text": "1 weitere Einstellung anzeigen",
+      "en": "Show 1 more setting",
+      "verdict": "pass"
+    },
+    "de:settings.view.more": {
+      "text": "{count} weitere Einstellungen anzeigen",
+      "en": "Show {count} more settings",
+      "verdict": "pass"
+    },
+    "de:settings.view.fewer": {
+      "text": "Weniger anzeigen",
+      "en": "Show fewer",
+      "verdict": "pass"
+    },
+    "de:settings.ai.servers": {
+      "text": "Lokale Server",
+      "en": "Local servers",
+      "verdict": "pass"
+    },
+    "de:settings.ai.heading": {
+      "text": "KI",
+      "en": "AI",
+      "verdict": "pass"
+    },
+    "de:settings.ai.models": {
+      "text": "Flux Router",
+      "en": "Flux Router",
+      "verdict": "pass"
+    },
+    "de:settings.ai.subscriptions": {
+      "text": "KI-Abos",
+      "en": "AI subscriptions",
+      "verdict": "pass"
+    },
+    "de:settings.ai.providers": {
+      "text": "API-Schlüssel",
+      "en": "API keys",
+      "verdict": "pass"
+    },
+    "de:settings.ai.engines": {
+      "text": "Engines",
+      "en": "Engines",
+      "verdict": "pass"
+    },
+    "de:settings.ai.localModels": {
+      "text": "Lokale Modelle",
+      "en": "Local models",
+      "verdict": "pass"
+    },
+    "de:settings.ai.whoPays": {
+      "text": "Wer zahlt",
+      "en": "Who pays",
+      "verdict": "pass"
+    },
+    "de:settings.ai.usage": {
+      "text": "Nutzung und Kosten",
+      "en": "Usage and cost",
+      "verdict": "pass"
+    },
+    "de:settings.ai.note.models": {
+      "text": "Ein Schlüssel für die besten Modelle und 2,600+ apps. Du zahlst für das, was du nutzt.",
+      "en": "One key for the top models and 2,600+ apps. You pay for what you use.",
+      "verdict": "pass"
+    },
+    "de:settings.ai.note.subscriptions": {
+      "text": "Abos, die du schon bezahlst, etwa Claude oder ChatGPT. Deine Bots nutzen sie mit deiner Anmeldung.",
+      "en": "Plans you already pay for, such as Claude or ChatGPT. Your bots use them with your sign-in.",
+      "verdict": "pass"
+    },
+    "de:settings.ai.note.providers": {
+      "text": "API-Schlüssel für Modelle prüfen, ersetzen oder entfernen. Gespeicherte Schlüssel bleiben verborgen.",
+      "en": "Review, replace or remove model API keys. Saved keys stay hidden.",
+      "verdict": "pass"
+    },
+    "de:settings.ai.note.engines": {
+      "text": "Die KI-Programme auf diesem Computer, mit denen deine Bots arbeiten, etwa Claude Code und Codex.",
+      "en": "The AI programs on this computer that do your bots' work, such as Claude Code and Codex.",
+      "verdict": "pass"
+    },
+    "de:settings.ai.note.localModels": {
+      "text": "Modelle, die über Server auf diesem Computer oder in deinem Netzwerk verfügbar sind. Einige Server senden Anfragen an Cloud-Dienste.",
+      "en": "Models available through servers on this computer or your network. Some servers send requests to cloud services.",
+      "verdict": "pass"
+    },
+    "de:settings.ai.note.whoPays": {
+      "text": "Welches Konto für die KI jedes Bots zahlt.",
+      "en": "Which account pays for each bot's AI.",
+      "verdict": "pass"
+    },
+    "de:settings.ai.note.usage": {
+      "text": "Bot-Aktivität, Flux-Ausgaben und Tariflimits dieses Monats.",
+      "en": "This month's bot activity, Flux spending and plan limits.",
+      "verdict": "pass"
+    },
+    "de:settings.ai.engineNext": {
+      "text": "Öffne eine Engine, um sie zu prüfen.",
+      "en": "Open an engine to check it.",
+      "verdict": "pass"
+    },
+    "de:settings.ai.chooseLocal": {
+      "text": "Wähle ein Modell auf der Seite „Modell“ des Bots.",
+      "en": "Choose one for a bot in that bot’s Model page.",
+      "verdict": "pass"
+    },
+    "de:settings.ai.botModel": {
+      "text": "Öffne die Seite „Modell“ des Bots.",
+      "en": "Open the bot’s Model page.",
+      "verdict": "pass"
+    },
+    "de:settings.ai.allPaid": {
+      "text": "Prüfe, wie das Standardmodell jedes Bots bezahlt wird.",
+      "en": "Review how each bot's usual model is paid for.",
+      "verdict": "pass"
+    },
+    "de:settings.ai.unclear": {
+      "text": "Prüfe, wer für {name} zahlt.",
+      "en": "Check who pays for {name}.",
+      "verdict": "pass"
+    },
+    "de:settings.ai.refused": {
+      "text": "Abgelehnt",
+      "en": "Refused",
+      "verdict": "pass"
+    },
+    "de:settings.ai.overviewRefused": {
+      "text": "Schlüssel abgelehnt. Öffne die API-Schlüssel, um ihn zu ersetzen.",
+      "en": "Key refused. Open API keys to replace it.",
+      "verdict": "pass"
+    },
+    "de:settings.ai.replace": {
+      "text": "Ersetzen",
+      "en": "Replace",
+      "verdict": "pass"
+    },
+    "de:settings.ai.replaceName": {
+      "text": "{name} ersetzen",
+      "en": "Replace {name}",
+      "verdict": "pass"
+    },
+    "de:settings.ai.newValue": {
+      "text": "Neuer Schlüssel",
+      "en": "New key",
+      "verdict": "pass"
+    },
+    "de:settings.ai.replaceAction": {
+      "text": "Schlüssel ersetzen",
+      "en": "Replace the key",
+      "verdict": "pass"
+    },
+    "de:settings.ai.saved": {
+      "text": "Modellverbindungen mit gespeicherten Schlüsseln: {n}. Die Schlüssel bleiben verborgen.",
+      "en": "Model connections with saved keys: {n}. Keys stay hidden.",
+      "verdict": "pass"
+    },
+    "de:settings.ai.usedBy": {
+      "text": "Bots mit einem passenden Modell oder Chat, die hier angezeigt werden: {names}",
+      "en": "Bots with a matching model or chat shown here: {names}",
+      "verdict": "pass"
+    },
+    "de:settings.ai.unused": {
+      "text": "Hier wird kein passender Bot oder Chat angezeigt. Andere Funktionen können diesen Schlüssel verwenden.",
+      "en": "No matching bot or chat shown. Other features may use this key.",
+      "verdict": "pass"
+    },
+    "de:settings.ai.month": {
+      "text": "Antworten diesen Monat: {n}",
+      "en": "Replies this month: {n}",
+      "verdict": "pass"
+    },
+    "de:settings.ai.listReady": {
+      "text": "Modellliste abgerufen",
+      "en": "Model list fetched",
+      "verdict": "pass"
+    },
+    "de:settings.ai.payerUnknown": {
+      "text": "Zahler unbekannt",
+      "en": "Payer unknown",
+      "verdict": "pass"
+    },
+    "de:settings.ai.noPlans": {
+      "text": "Noch kein Abo bereit.",
+      "en": "No subscription is ready yet.",
+      "verdict": "pass"
+    },
+    "de:settings.ai.planNext": {
+      "text": "Melde dich bei einem vorhandenen Abo an.",
+      "en": "Sign in to a plan you already have.",
+      "verdict": "pass"
+    },
+    "de:settings.channels.telegramPaired": {
+      "text": "Verbunden. Schreib deinem Bot in Telegram.",
+      "en": "Connected. Message your bot in Telegram.",
+      "verdict": "pass"
+    },
+    "es:runtimeError.local.data-root-changed.resolution": {
+      "text": "Si la moviste a propósito, abre {dataFolderPath} y elige Usar esta carpeta. Si no, vuelve a ponerla como estaba; el siguiente turno lo detectará. Si ninguna de las dos opciones funciona, reinicia Murage.",
+      "en": "If you moved it on purpose, open {dataFolderPath} and choose Use this folder. Otherwise put it back as it was; the next turn picks it up. If neither works, restart Murage.",
+      "verdict": "pass"
+    },
+    "es:runtimeError.local.data-root-changed-providers.resolution": {
+      "text": "Si la moviste a propósito, abre {dataFolderPath} y elige Usar esta carpeta. Si no, vuelve a ponerla como estaba; el siguiente turno lo detectará. Si ninguna de las dos opciones funciona, reinicia Murage.",
+      "en": "If you moved it on purpose, open {dataFolderPath} and choose Use this folder. Otherwise put it back as it was; the next turn picks it up. If neither works, restart Murage.",
+      "verdict": "pass"
+    },
+    "es:settings.page.backups": {
+      "text": "Copias y almacenamiento",
+      "en": "Backups & storage",
+      "verdict": "pass"
+    },
+    "es:newConversation.opening": {
+      "text": "Abriendo un chat nuevo…",
+      "en": "Opening a new chat…",
+      "verdict": "pass"
+    },
+    "es:settings.view.advanced": {
+      "text": "Ajustes avanzados",
+      "en": "Advanced settings",
+      "verdict": "pass"
+    },
+    "es:settings.view.one": {
+      "text": "Mostrar 1 ajuste más",
+      "en": "Show 1 more setting",
+      "verdict": "pass"
+    },
+    "es:settings.view.more": {
+      "text": "Mostrar {count} ajustes más",
+      "en": "Show {count} more settings",
+      "verdict": "pass"
+    },
+    "es:settings.view.fewer": {
+      "text": "Mostrar menos",
+      "en": "Show fewer",
+      "verdict": "pass"
+    },
+    "es:settings.ai.servers": {
+      "text": "Servidores locales",
+      "en": "Local servers",
+      "verdict": "pass"
+    },
+    "es:settings.ai.heading": {
+      "text": "IA",
+      "en": "AI",
+      "verdict": "pass"
+    },
+    "es:settings.ai.models": {
+      "text": "Flux Router",
+      "en": "Flux Router",
+      "verdict": "pass"
+    },
+    "es:settings.ai.subscriptions": {
+      "text": "Suscripciones de IA",
+      "en": "AI subscriptions",
+      "verdict": "pass"
+    },
+    "es:settings.ai.providers": {
+      "text": "Claves de API",
+      "en": "API keys",
+      "verdict": "pass"
+    },
+    "es:settings.ai.engines": {
+      "text": "Motores",
+      "en": "Engines",
+      "verdict": "pass"
+    },
+    "es:settings.ai.localModels": {
+      "text": "Modelos locales",
+      "en": "Local models",
+      "verdict": "pass"
+    },
+    "es:settings.ai.whoPays": {
+      "text": "Quién paga",
+      "en": "Who pays",
+      "verdict": "pass"
+    },
+    "es:settings.ai.usage": {
+      "text": "Uso y coste",
+      "en": "Usage and cost",
+      "verdict": "pass"
+    },
+    "es:settings.ai.note.models": {
+      "text": "Una clave para los mejores modelos y 2,600+ apps. Pagas por lo que usas.",
+      "en": "One key for the top models and 2,600+ apps. You pay for what you use.",
+      "verdict": "pass"
+    },
+    "es:settings.ai.note.subscriptions": {
+      "text": "Planes que ya pagas, como Claude o ChatGPT. Tus bots usan tu sesión.",
+      "en": "Plans you already pay for, such as Claude or ChatGPT. Your bots use them with your sign-in.",
+      "verdict": "pass"
+    },
+    "es:settings.ai.note.providers": {
+      "text": "Revisa, sustituye o elimina las claves de API de los modelos. Las claves guardadas permanecen ocultas.",
+      "en": "Review, replace or remove model API keys. Saved keys stay hidden.",
+      "verdict": "pass"
+    },
+    "es:settings.ai.note.engines": {
+      "text": "Los programas de IA que usan tus bots en este equipo, como Claude Code y Codex.",
+      "en": "The AI programs on this computer that do your bots' work, such as Claude Code and Codex.",
+      "verdict": "pass"
+    },
+    "es:settings.ai.note.localModels": {
+      "text": "Modelos disponibles en servidores de este equipo o de tu red. Algunos servidores envían solicitudes a servicios en la nube.",
+      "en": "Models available through servers on this computer or your network. Some servers send requests to cloud services.",
+      "verdict": "pass"
+    },
+    "es:settings.ai.note.whoPays": {
+      "text": "Qué cuenta paga la IA de cada bot.",
+      "en": "Which account pays for each bot's AI.",
+      "verdict": "pass"
+    },
+    "es:settings.ai.note.usage": {
+      "text": "Actividad de los bots, gasto en Flux y límites del plan de este mes.",
+      "en": "This month's bot activity, Flux spending and plan limits.",
+      "verdict": "pass"
+    },
+    "es:settings.ai.engineNext": {
+      "text": "Abre un motor para comprobarlo.",
+      "en": "Open an engine to check it.",
+      "verdict": "pass"
+    },
+    "es:settings.ai.chooseLocal": {
+      "text": "Elige uno en la página Modelo del bot.",
+      "en": "Choose one for a bot in that bot’s Model page.",
+      "verdict": "pass"
+    },
+    "es:settings.ai.botModel": {
+      "text": "Abre la página Modelo del bot.",
+      "en": "Open the bot’s Model page.",
+      "verdict": "pass"
+    },
+    "es:settings.ai.allPaid": {
+      "text": "Revisa cómo se paga el modelo habitual de cada bot.",
+      "en": "Review how each bot's usual model is paid for.",
+      "verdict": "pass"
+    },
+    "es:settings.ai.unclear": {
+      "text": "Comprueba quién paga por {name}.",
+      "en": "Check who pays for {name}.",
+      "verdict": "pass"
+    },
+    "es:settings.ai.refused": {
+      "text": "Rechazada",
+      "en": "Refused",
+      "verdict": "pass"
+    },
+    "es:settings.ai.overviewRefused": {
+      "text": "Clave rechazada. Abre Claves de API para sustituirla.",
+      "en": "Key refused. Open API keys to replace it.",
+      "verdict": "pass"
+    },
+    "es:settings.ai.replace": {
+      "text": "Reemplazar",
+      "en": "Replace",
+      "verdict": "pass"
+    },
+    "es:settings.ai.replaceName": {
+      "text": "Reemplazar {name}",
+      "en": "Replace {name}",
+      "verdict": "pass"
+    },
+    "es:settings.ai.newValue": {
+      "text": "Nueva clave",
+      "en": "New key",
+      "verdict": "pass"
+    },
+    "es:settings.ai.replaceAction": {
+      "text": "Reemplazar la clave",
+      "en": "Replace the key",
+      "verdict": "pass"
+    },
+    "es:settings.ai.saved": {
+      "text": "Conexiones de modelos con claves guardadas: {n}. Las claves permanecen ocultas.",
+      "en": "Model connections with saved keys: {n}. Keys stay hidden.",
+      "verdict": "pass"
+    },
+    "es:settings.ai.usedBy": {
+      "text": "Bots con un modelo o chat coincidente que aparecen aquí: {names}",
+      "en": "Bots with a matching model or chat shown here: {names}",
+      "verdict": "pass"
+    },
+    "es:settings.ai.unused": {
+      "text": "Aquí no aparece ningún bot ni chat que use esta clave. Puede que otras funciones la usen.",
+      "en": "No matching bot or chat shown. Other features may use this key.",
+      "verdict": "pass"
+    },
+    "es:settings.ai.month": {
+      "text": "Respuestas este mes: {n}",
+      "en": "Replies this month: {n}",
+      "verdict": "pass"
+    },
+    "es:settings.ai.listReady": {
+      "text": "Lista de modelos obtenida",
+      "en": "Model list fetched",
+      "verdict": "pass"
+    },
+    "es:settings.ai.payerUnknown": {
+      "text": "Pagador desconocido",
+      "en": "Payer unknown",
+      "verdict": "pass"
+    },
+    "es:settings.ai.noPlans": {
+      "text": "Aún no hay suscripciones listas.",
+      "en": "No subscription is ready yet.",
+      "verdict": "pass"
+    },
+    "es:settings.ai.planNext": {
+      "text": "Inicia sesión con un plan que ya tengas.",
+      "en": "Sign in to a plan you already have.",
+      "verdict": "pass"
+    },
+    "es:settings.channels.telegramPaired": {
+      "text": "Conectado. Escribe a tu bot en Telegram.",
+      "en": "Connected. Message your bot in Telegram.",
+      "verdict": "pass"
+    },
+    "fr:runtimeError.local.data-root-changed.resolution": {
+      "text": "Si tu l’as déplacé volontairement, ouvre {dataFolderPath} et choisis Utiliser ce dossier. Sinon, remets-le comme avant ; le prochain tour en tiendra compte. Si aucune des deux options ne fonctionne, redémarre Murage.",
+      "en": "If you moved it on purpose, open {dataFolderPath} and choose Use this folder. Otherwise put it back as it was; the next turn picks it up. If neither works, restart Murage.",
+      "verdict": "pass"
+    },
+    "fr:runtimeError.local.data-root-changed-providers.resolution": {
+      "text": "Si tu l’as déplacé volontairement, ouvre {dataFolderPath} et choisis Utiliser ce dossier. Sinon, remets-le comme avant ; le prochain tour en tiendra compte. Si aucune des deux options ne fonctionne, redémarre Murage.",
+      "en": "If you moved it on purpose, open {dataFolderPath} and choose Use this folder. Otherwise put it back as it was; the next turn picks it up. If neither works, restart Murage.",
+      "verdict": "pass"
+    },
+    "fr:settings.page.backups": {
+      "text": "Sauvegardes et stockage",
+      "en": "Backups & storage",
+      "verdict": "pass"
+    },
+    "fr:newConversation.opening": {
+      "text": "Ouverture d’une nouvelle discussion…",
+      "en": "Opening a new chat…",
+      "verdict": "pass"
+    },
+    "fr:settings.view.advanced": {
+      "text": "Paramètres avancés",
+      "en": "Advanced settings",
+      "verdict": "pass"
+    },
+    "fr:settings.view.one": {
+      "text": "Afficher 1 réglage de plus",
+      "en": "Show 1 more setting",
+      "verdict": "pass"
+    },
+    "fr:settings.view.more": {
+      "text": "Afficher {count} réglages de plus",
+      "en": "Show {count} more settings",
+      "verdict": "pass"
+    },
+    "fr:settings.view.fewer": {
+      "text": "Afficher moins",
+      "en": "Show fewer",
+      "verdict": "pass"
+    },
+    "fr:settings.ai.servers": {
+      "text": "Serveurs locaux",
+      "en": "Local servers",
+      "verdict": "pass"
+    },
+    "fr:settings.ai.heading": {
+      "text": "IA",
+      "en": "AI",
+      "verdict": "pass"
+    },
+    "fr:settings.ai.models": {
+      "text": "Flux Router",
+      "en": "Flux Router",
+      "verdict": "pass"
+    },
+    "fr:settings.ai.subscriptions": {
+      "text": "Abonnements IA",
+      "en": "AI subscriptions",
+      "verdict": "pass"
+    },
+    "fr:settings.ai.providers": {
+      "text": "Clés API",
+      "en": "API keys",
+      "verdict": "pass"
+    },
+    "fr:settings.ai.engines": {
+      "text": "Moteurs",
+      "en": "Engines",
+      "verdict": "pass"
+    },
+    "fr:settings.ai.localModels": {
+      "text": "Modèles locaux",
+      "en": "Local models",
+      "verdict": "pass"
+    },
+    "fr:settings.ai.whoPays": {
+      "text": "Qui paie",
+      "en": "Who pays",
+      "verdict": "pass"
+    },
+    "fr:settings.ai.usage": {
+      "text": "Utilisation et coût",
+      "en": "Usage and cost",
+      "verdict": "pass"
+    },
+    "fr:settings.ai.note.models": {
+      "text": "Une clé pour les meilleurs modèles et 2,600+ apps. Tu paies selon ton utilisation.",
+      "en": "One key for the top models and 2,600+ apps. You pay for what you use.",
+      "verdict": "pass"
+    },
+    "fr:settings.ai.note.subscriptions": {
+      "text": "Tes abonnements déjà payés, comme Claude ou ChatGPT. Tes bots les utilisent avec ta connexion.",
+      "en": "Plans you already pay for, such as Claude or ChatGPT. Your bots use them with your sign-in.",
+      "verdict": "pass"
+    },
+    "fr:settings.ai.note.providers": {
+      "text": "Vérifie, remplace ou retire les clés d’API des modèles. Les clés enregistrées restent masquées.",
+      "en": "Review, replace or remove model API keys. Saved keys stay hidden.",
+      "verdict": "pass"
+    },
+    "fr:settings.ai.note.engines": {
+      "text": "Les programmes d’IA utilisés par tes bots sur cet ordinateur, comme Claude Code et Codex.",
+      "en": "The AI programs on this computer that do your bots' work, such as Claude Code and Codex.",
+      "verdict": "pass"
+    },
+    "fr:settings.ai.note.localModels": {
+      "text": "Modèles disponibles via des serveurs sur cet ordinateur ou ton réseau. Certains serveurs envoient des requêtes à des services cloud.",
+      "en": "Models available through servers on this computer or your network. Some servers send requests to cloud services.",
+      "verdict": "pass"
+    },
+    "fr:settings.ai.note.whoPays": {
+      "text": "Le compte qui paie l’IA de chaque bot.",
+      "en": "Which account pays for each bot's AI.",
+      "verdict": "pass"
+    },
+    "fr:settings.ai.note.usage": {
+      "text": "Activité des bots, dépenses Flux et limites du forfait ce mois-ci.",
+      "en": "This month's bot activity, Flux spending and plan limits.",
+      "verdict": "pass"
+    },
+    "fr:settings.ai.engineNext": {
+      "text": "Ouvre un moteur pour le vérifier.",
+      "en": "Open an engine to check it.",
+      "verdict": "pass"
+    },
+    "fr:settings.ai.chooseLocal": {
+      "text": "Choisis un modèle sur la page Modèle du bot.",
+      "en": "Choose one for a bot in that bot’s Model page.",
+      "verdict": "pass"
+    },
+    "fr:settings.ai.botModel": {
+      "text": "Ouvre la page Modèle du bot.",
+      "en": "Open the bot’s Model page.",
+      "verdict": "pass"
+    },
+    "fr:settings.ai.allPaid": {
+      "text": "Vérifie comment le modèle habituel de chaque bot est payé.",
+      "en": "Review how each bot's usual model is paid for.",
+      "verdict": "pass"
+    },
+    "fr:settings.ai.unclear": {
+      "text": "Vérifie qui paie pour {name}.",
+      "en": "Check who pays for {name}.",
+      "verdict": "pass"
+    },
+    "fr:settings.ai.refused": {
+      "text": "Refusée",
+      "en": "Refused",
+      "verdict": "pass"
+    },
+    "fr:settings.ai.overviewRefused": {
+      "text": "Clé refusée. Ouvre Clés d’API pour la remplacer.",
+      "en": "Key refused. Open API keys to replace it.",
+      "verdict": "pass"
+    },
+    "fr:settings.ai.replace": {
+      "text": "Remplacer",
+      "en": "Replace",
+      "verdict": "pass"
+    },
+    "fr:settings.ai.replaceName": {
+      "text": "Remplacer {name}",
+      "en": "Replace {name}",
+      "verdict": "pass"
+    },
+    "fr:settings.ai.newValue": {
+      "text": "Nouvelle clé",
+      "en": "New key",
+      "verdict": "pass"
+    },
+    "fr:settings.ai.replaceAction": {
+      "text": "Remplacer la clé",
+      "en": "Replace the key",
+      "verdict": "pass"
+    },
+    "fr:settings.ai.saved": {
+      "text": "Connexions aux modèles avec une clé enregistrée : {n}. Les clés restent masquées.",
+      "en": "Model connections with saved keys: {n}. Keys stay hidden.",
+      "verdict": "pass"
+    },
+    "fr:settings.ai.usedBy": {
+      "text": "Bots affichés ici avec un modèle ou une discussion correspondante : {names}",
+      "en": "Bots with a matching model or chat shown here: {names}",
+      "verdict": "pass"
+    },
+    "fr:settings.ai.unused": {
+      "text": "Aucun bot ni aucune discussion ne s’affiche pour cette clé. D’autres fonctions peuvent l’utiliser.",
+      "en": "No matching bot or chat shown. Other features may use this key.",
+      "verdict": "pass"
+    },
+    "fr:settings.ai.month": {
+      "text": "Réponses ce mois-ci : {n}",
+      "en": "Replies this month: {n}",
+      "verdict": "pass"
+    },
+    "fr:settings.ai.listReady": {
+      "text": "Liste des modèles reçue",
+      "en": "Model list fetched",
+      "verdict": "pass"
+    },
+    "fr:settings.ai.payerUnknown": {
+      "text": "Payeur inconnu",
+      "en": "Payer unknown",
+      "verdict": "pass"
+    },
+    "fr:settings.ai.noPlans": {
+      "text": "Aucun abonnement prêt.",
+      "en": "No subscription is ready yet.",
+      "verdict": "pass"
+    },
+    "fr:settings.ai.planNext": {
+      "text": "Connecte-toi avec un abonnement existant.",
+      "en": "Sign in to a plan you already have.",
+      "verdict": "pass"
+    },
+    "fr:settings.channels.telegramPaired": {
+      "text": "Connecté. Écris à ton bot dans Telegram.",
+      "en": "Connected. Message your bot in Telegram.",
+      "verdict": "pass"
+    },
+    "hi:runtimeError.local.data-root-changed.resolution": {
+      "text": "अगर आप इसे जानबूझकर दूसरी जगह ले गए हैं, तो {dataFolderPath} खोलें और यह फ़ोल्डर इस्तेमाल करें चुनें। नहीं तो इसे पहले जैसा कर दें; अगला टर्न इसे पहचान लेगा। अगर दोनों से काम न बने, तो Murage को रीस्टार्ट करें।",
+      "en": "If you moved it on purpose, open {dataFolderPath} and choose Use this folder. Otherwise put it back as it was; the next turn picks it up. If neither works, restart Murage.",
+      "verdict": "pass"
+    },
+    "hi:runtimeError.local.data-root-changed-providers.resolution": {
+      "text": "अगर आप इसे जानबूझकर दूसरी जगह ले गए हैं, तो {dataFolderPath} खोलें और यह फ़ोल्डर इस्तेमाल करें चुनें। नहीं तो इसे पहले जैसा कर दें; अगला टर्न इसे पहचान लेगा। अगर दोनों से काम न बने, तो Murage को रीस्टार्ट करें।",
+      "en": "If you moved it on purpose, open {dataFolderPath} and choose Use this folder. Otherwise put it back as it was; the next turn picks it up. If neither works, restart Murage.",
+      "verdict": "pass"
+    },
+    "hi:settings.page.backups": {
+      "text": "बैकअप और स्टोरेज",
+      "en": "Backups & storage",
+      "verdict": "pass"
+    },
+    "hi:newConversation.opening": {
+      "text": "नई चैट खुल रही है…",
+      "en": "Opening a new chat…",
+      "verdict": "pass"
+    },
+    "hi:settings.view.advanced": {
+      "text": "उन्नत सेटिंग",
+      "en": "Advanced settings",
+      "verdict": "pass"
+    },
+    "hi:settings.view.one": {
+      "text": "1 और सेटिंग दिखाएँ",
+      "en": "Show 1 more setting",
+      "verdict": "pass"
+    },
+    "hi:settings.view.more": {
+      "text": "{count} और सेटिंग दिखाएँ",
+      "en": "Show {count} more settings",
+      "verdict": "pass"
+    },
+    "hi:settings.view.fewer": {
+      "text": "कम दिखाएँ",
+      "en": "Show fewer",
+      "verdict": "pass"
+    },
+    "hi:settings.ai.servers": {
+      "text": "लोकल सर्वर",
+      "en": "Local servers",
+      "verdict": "pass"
+    },
+    "hi:settings.ai.heading": {
+      "text": "AI",
+      "en": "AI",
+      "verdict": "pass"
+    },
+    "hi:settings.ai.models": {
+      "text": "Flux Router",
+      "en": "Flux Router",
+      "verdict": "pass"
+    },
+    "hi:settings.ai.subscriptions": {
+      "text": "AI सदस्यताएँ",
+      "en": "AI subscriptions",
+      "verdict": "pass"
+    },
+    "hi:settings.ai.providers": {
+      "text": "API कुंजियाँ",
+      "en": "API keys",
+      "verdict": "pass"
+    },
+    "hi:settings.ai.engines": {
+      "text": "इंजन",
+      "en": "Engines",
+      "verdict": "pass"
+    },
+    "hi:settings.ai.localModels": {
+      "text": "स्थानीय मॉडल",
+      "en": "Local models",
+      "verdict": "pass"
+    },
+    "hi:settings.ai.whoPays": {
+      "text": "भुगतान कौन करता है",
+      "en": "Who pays",
+      "verdict": "pass"
+    },
+    "hi:settings.ai.usage": {
+      "text": "उपयोग और लागत",
+      "en": "Usage and cost",
+      "verdict": "pass"
+    },
+    "hi:settings.ai.note.models": {
+      "text": "बेहतरीन मॉडल और 2,600+ apps के लिए एक कुंजी। आप अपने उपयोग का भुगतान करते हैं।",
+      "en": "One key for the top models and 2,600+ apps. You pay for what you use.",
+      "verdict": "pass"
+    },
+    "hi:settings.ai.note.subscriptions": {
+      "text": "Claude या ChatGPT जैसी सदस्यताएँ जिनका आप पहले से भुगतान करते हैं। बॉट आपके साइन-इन से इन्हें इस्तेमाल करते हैं।",
+      "en": "Plans you already pay for, such as Claude or ChatGPT. Your bots use them with your sign-in.",
+      "verdict": "pass"
+    },
+    "hi:settings.ai.note.providers": {
+      "text": "मॉडल की API कुंजियाँ देखें, बदलें या हटाएँ। सहेजी गई कुंजियाँ छिपी रहती हैं।",
+      "en": "Review, replace or remove model API keys. Saved keys stay hidden.",
+      "verdict": "pass"
+    },
+    "hi:settings.ai.note.engines": {
+      "text": "इस कंप्यूटर पर बॉट के लिए काम करने वाले AI प्रोग्राम, जैसे Claude Code और Codex।",
+      "en": "The AI programs on this computer that do your bots' work, such as Claude Code and Codex.",
+      "verdict": "pass"
+    },
+    "hi:settings.ai.note.localModels": {
+      "text": "इस कंप्यूटर या आपके नेटवर्क के सर्वर से उपलब्ध मॉडल। कुछ सर्वर क्लाउड सेवाओं को अनुरोध भेजते हैं।",
+      "en": "Models available through servers on this computer or your network. Some servers send requests to cloud services.",
+      "verdict": "pass"
+    },
+    "hi:settings.ai.note.whoPays": {
+      "text": "हर बॉट के AI के लिए कौन सा खाता भुगतान करता है।",
+      "en": "Which account pays for each bot's AI.",
+      "verdict": "pass"
+    },
+    "hi:settings.ai.note.usage": {
+      "text": "इस महीने के बॉट की गतिविधि, Flux का खर्च और प्लान की सीमाएँ।",
+      "en": "This month's bot activity, Flux spending and plan limits.",
+      "verdict": "pass"
+    },
+    "hi:settings.ai.engineNext": {
+      "text": "जाँच के लिए इंजन खोलें।",
+      "en": "Open an engine to check it.",
+      "verdict": "pass"
+    },
+    "hi:settings.ai.chooseLocal": {
+      "text": "बॉट के मॉडल पेज पर एक मॉडल चुनें।",
+      "en": "Choose one for a bot in that bot’s Model page.",
+      "verdict": "pass"
+    },
+    "hi:settings.ai.botModel": {
+      "text": "बॉट का मॉडल पेज खोलें।",
+      "en": "Open the bot’s Model page.",
+      "verdict": "pass"
+    },
+    "hi:settings.ai.allPaid": {
+      "text": "देखें कि हर बॉट के सामान्य मॉडल का भुगतान कैसे होता है।",
+      "en": "Review how each bot's usual model is paid for.",
+      "verdict": "pass"
+    },
+    "hi:settings.ai.unclear": {
+      "text": "देखें कि {name} के लिए कौन भुगतान करता है।",
+      "en": "Check who pays for {name}.",
+      "verdict": "pass"
+    },
+    "hi:settings.ai.refused": {
+      "text": "अस्वीकृत",
+      "en": "Refused",
+      "verdict": "pass"
+    },
+    "hi:settings.ai.overviewRefused": {
+      "text": "कुंजी अस्वीकार हुई। इसे बदलने के लिए API कुंजियाँ खोलें।",
+      "en": "Key refused. Open API keys to replace it.",
+      "verdict": "pass"
+    },
+    "hi:settings.ai.replace": {
+      "text": "बदलें",
+      "en": "Replace",
+      "verdict": "pass"
+    },
+    "hi:settings.ai.replaceName": {
+      "text": "{name} बदलें",
+      "en": "Replace {name}",
+      "verdict": "pass"
+    },
+    "hi:settings.ai.newValue": {
+      "text": "नई कुंजी",
+      "en": "New key",
+      "verdict": "pass"
+    },
+    "hi:settings.ai.replaceAction": {
+      "text": "कुंजी बदलें",
+      "en": "Replace the key",
+      "verdict": "pass"
+    },
+    "hi:settings.ai.saved": {
+      "text": "सहेजी गई कुंजियों वाले मॉडल कनेक्शन: {n}। कुंजियाँ छिपी रहती हैं।",
+      "en": "Model connections with saved keys: {n}. Keys stay hidden.",
+      "verdict": "pass"
+    },
+    "hi:settings.ai.usedBy": {
+      "text": "यहाँ दिख रहे वे बॉट जिनका मॉडल या चैट मेल खाता है: {names}",
+      "en": "Bots with a matching model or chat shown here: {names}",
+      "verdict": "pass"
+    },
+    "hi:settings.ai.unused": {
+      "text": "यहाँ कोई मेल खाता बॉट या चैट नहीं दिख रहा है। दूसरी सुविधाएँ इस कुंजी का इस्तेमाल कर सकती हैं।",
+      "en": "No matching bot or chat shown. Other features may use this key.",
+      "verdict": "pass"
+    },
+    "hi:settings.ai.month": {
+      "text": "इस महीने के जवाब: {n}",
+      "en": "Replies this month: {n}",
+      "verdict": "pass"
+    },
+    "hi:settings.ai.listReady": {
+      "text": "मॉडल सूची मिली",
+      "en": "Model list fetched",
+      "verdict": "pass"
+    },
+    "hi:settings.ai.payerUnknown": {
+      "text": "भुगतानकर्ता अज्ञात",
+      "en": "Payer unknown",
+      "verdict": "pass"
+    },
+    "hi:settings.ai.noPlans": {
+      "text": "अभी कोई सदस्यता तैयार नहीं है।",
+      "en": "No subscription is ready yet.",
+      "verdict": "pass"
+    },
+    "hi:settings.ai.planNext": {
+      "text": "अपनी मौजूदा सदस्यता में साइन इन करें।",
+      "en": "Sign in to a plan you already have.",
+      "verdict": "pass"
+    },
+    "hi:settings.channels.telegramPaired": {
+      "text": "कनेक्ट हो गया। Telegram में अपने बॉट को संदेश भेजें।",
+      "en": "Connected. Message your bot in Telegram.",
+      "verdict": "pass"
+    },
+    "ja:runtimeError.local.data-root-changed.resolution": {
+      "text": "意図して移動した場合は、{dataFolderPath}を開き、「このフォルダーを使う」を選んでください。そうでない場合は元に戻してください。次のターンで反映されます。どちらもうまくいかない場合は、Murage を再起動してください。",
+      "en": "If you moved it on purpose, open {dataFolderPath} and choose Use this folder. Otherwise put it back as it was; the next turn picks it up. If neither works, restart Murage.",
+      "verdict": "pass"
+    },
+    "ja:runtimeError.local.data-root-changed-providers.resolution": {
+      "text": "意図して移動した場合は、{dataFolderPath}を開き、「このフォルダーを使う」を選んでください。そうでない場合は元に戻してください。次のターンで反映されます。どちらもうまくいかない場合は、Murage を再起動してください。",
+      "en": "If you moved it on purpose, open {dataFolderPath} and choose Use this folder. Otherwise put it back as it was; the next turn picks it up. If neither works, restart Murage.",
+      "verdict": "pass"
+    },
+    "ja:settings.page.backups": {
+      "text": "バックアップとストレージ",
+      "en": "Backups & storage",
+      "verdict": "pass"
+    },
+    "ja:newConversation.opening": {
+      "text": "新しいチャットを開いています…",
+      "en": "Opening a new chat…",
+      "verdict": "pass"
+    },
+    "ja:settings.view.advanced": {
+      "text": "詳細設定",
+      "en": "Advanced settings",
+      "verdict": "pass"
+    },
+    "ja:settings.view.one": {
+      "text": "あと1件の設定を表示",
+      "en": "Show 1 more setting",
+      "verdict": "pass"
+    },
+    "ja:settings.view.more": {
+      "text": "あと{count}件の設定を表示",
+      "en": "Show {count} more settings",
+      "verdict": "pass"
+    },
+    "ja:settings.view.fewer": {
+      "text": "表示を減らす",
+      "en": "Show fewer",
+      "verdict": "pass"
+    },
+    "ja:settings.ai.servers": {
+      "text": "ローカルサーバー",
+      "en": "Local servers",
+      "verdict": "pass"
+    },
+    "ja:settings.ai.heading": {
+      "text": "AI",
+      "en": "AI",
+      "verdict": "pass"
+    },
+    "ja:settings.ai.models": {
+      "text": "Flux Router",
+      "en": "Flux Router",
+      "verdict": "pass"
+    },
+    "ja:settings.ai.subscriptions": {
+      "text": "AI サブスクリプション",
+      "en": "AI subscriptions",
+      "verdict": "pass"
+    },
+    "ja:settings.ai.providers": {
+      "text": "API キー",
+      "en": "API keys",
+      "verdict": "pass"
+    },
+    "ja:settings.ai.engines": {
+      "text": "エンジン",
+      "en": "Engines",
+      "verdict": "pass"
+    },
+    "ja:settings.ai.localModels": {
+      "text": "ローカルモデル",
+      "en": "Local models",
+      "verdict": "pass"
+    },
+    "ja:settings.ai.whoPays": {
+      "text": "支払い元",
+      "en": "Who pays",
+      "verdict": "pass"
+    },
+    "ja:settings.ai.usage": {
+      "text": "使用量と費用",
+      "en": "Usage and cost",
+      "verdict": "pass"
+    },
+    "ja:settings.ai.note.models": {
+      "text": "上位モデルと 2,600+ apps を 1 つのキーで利用できます。使った分だけ支払います。",
+      "en": "One key for the top models and 2,600+ apps. You pay for what you use.",
+      "verdict": "pass"
+    },
+    "ja:settings.ai.note.subscriptions": {
+      "text": "Claude や ChatGPT など、すでに料金を支払っているプランを、ボットがあなたのサインインで利用します。",
+      "en": "Plans you already pay for, such as Claude or ChatGPT. Your bots use them with your sign-in.",
+      "verdict": "pass"
+    },
+    "ja:settings.ai.note.providers": {
+      "text": "モデルの API キーを確認、変更、削除できます。保存済みのキーは非表示のままです。",
+      "en": "Review, replace or remove model API keys. Saved keys stay hidden.",
+      "verdict": "pass"
+    },
+    "ja:settings.ai.note.engines": {
+      "text": "Claude Code や Codex など、このコンピューターでボットが使う AI プログラムです。",
+      "en": "The AI programs on this computer that do your bots' work, such as Claude Code and Codex.",
+      "verdict": "pass"
+    },
+    "ja:settings.ai.note.localModels": {
+      "text": "このコンピューターやネットワーク上のサーバーから利用できるモデルです。クラウドサービスにリクエストを送るサーバーもあります。",
+      "en": "Models available through servers on this computer or your network. Some servers send requests to cloud services.",
+      "verdict": "pass"
+    },
+    "ja:settings.ai.note.whoPays": {
+      "text": "各ボットの AI 料金を支払うアカウントです。",
+      "en": "Which account pays for each bot's AI.",
+      "verdict": "pass"
+    },
+    "ja:settings.ai.note.usage": {
+      "text": "今月のボットの利用状況、Flux の利用料金、プランの上限です。",
+      "en": "This month's bot activity, Flux spending and plan limits.",
+      "verdict": "pass"
+    },
+    "ja:settings.ai.engineNext": {
+      "text": "エンジンを開いて確認します。",
+      "en": "Open an engine to check it.",
+      "verdict": "pass"
+    },
+    "ja:settings.ai.chooseLocal": {
+      "text": "ボットのモデルページで選択します。",
+      "en": "Choose one for a bot in that bot’s Model page.",
+      "verdict": "pass"
+    },
+    "ja:settings.ai.botModel": {
+      "text": "ボットのモデルページを開きます。",
+      "en": "Open the bot’s Model page.",
+      "verdict": "pass"
+    },
+    "ja:settings.ai.allPaid": {
+      "text": "各ボットが通常使うモデルの支払い方法を確認できます。",
+      "en": "Review how each bot's usual model is paid for.",
+      "verdict": "pass"
+    },
+    "ja:settings.ai.unclear": {
+      "text": "{name} の支払い元を確認してください。",
+      "en": "Check who pays for {name}.",
+      "verdict": "pass"
+    },
+    "ja:settings.ai.refused": {
+      "text": "拒否されました",
+      "en": "Refused",
+      "verdict": "pass"
+    },
+    "ja:settings.ai.overviewRefused": {
+      "text": "キーが拒否されました。API キーを開いて変更してください。",
+      "en": "Key refused. Open API keys to replace it.",
+      "verdict": "pass"
+    },
+    "ja:settings.ai.replace": {
+      "text": "交換",
+      "en": "Replace",
+      "verdict": "pass"
+    },
+    "ja:settings.ai.replaceName": {
+      "text": "{name} を交換",
+      "en": "Replace {name}",
+      "verdict": "pass"
+    },
+    "ja:settings.ai.newValue": {
+      "text": "新しいキー",
+      "en": "New key",
+      "verdict": "pass"
+    },
+    "ja:settings.ai.replaceAction": {
+      "text": "キーを交換",
+      "en": "Replace the key",
+      "verdict": "pass"
+    },
+    "ja:settings.ai.saved": {
+      "text": "キーが保存されているモデル接続：{n} 件。キーは非表示のままです。",
+      "en": "Model connections with saved keys: {n}. Keys stay hidden.",
+      "verdict": "pass"
+    },
+    "ja:settings.ai.usedBy": {
+      "text": "一致するモデルまたはチャットがここに表示されているボット：{names}",
+      "en": "Bots with a matching model or chat shown here: {names}",
+      "verdict": "pass"
+    },
+    "ja:settings.ai.unused": {
+      "text": "このキーに関連するボットやチャットはここには表示されていません。他の機能で使われている場合があります。",
+      "en": "No matching bot or chat shown. Other features may use this key.",
+      "verdict": "pass"
+    },
+    "ja:settings.ai.month": {
+      "text": "今月の返信数：{n}",
+      "en": "Replies this month: {n}",
+      "verdict": "pass"
+    },
+    "ja:settings.ai.listReady": {
+      "text": "モデル一覧を取得済み",
+      "en": "Model list fetched",
+      "verdict": "pass"
+    },
+    "ja:settings.ai.payerUnknown": {
+      "text": "支払い元不明",
+      "en": "Payer unknown",
+      "verdict": "pass"
+    },
+    "ja:settings.ai.noPlans": {
+      "text": "利用できるプランがありません。",
+      "en": "No subscription is ready yet.",
+      "verdict": "pass"
+    },
+    "ja:settings.ai.planNext": {
+      "text": "契約中のプランにサインインしてください。",
+      "en": "Sign in to a plan you already have.",
+      "verdict": "pass"
+    },
+    "ja:settings.channels.telegramPaired": {
+      "text": "接続済みです。Telegram でボットにメッセージを送ってください。",
+      "en": "Connected. Message your bot in Telegram.",
+      "verdict": "pass"
+    },
+    "pt-br:runtimeError.local.data-root-changed.resolution": {
+      "text": "Se você a moveu de propósito, abra {dataFolderPath} e escolha Usar esta pasta. Caso contrário, coloque-a de volta como estava; o próximo turno reconhecerá a mudança. Se nenhuma das duas opções funcionar, reinicie o Murage.",
+      "en": "If you moved it on purpose, open {dataFolderPath} and choose Use this folder. Otherwise put it back as it was; the next turn picks it up. If neither works, restart Murage.",
+      "verdict": "pass"
+    },
+    "pt-br:runtimeError.local.data-root-changed-providers.resolution": {
+      "text": "Se você a moveu de propósito, abra {dataFolderPath} e escolha Usar esta pasta. Caso contrário, coloque-a de volta como estava; o próximo turno reconhecerá a mudança. Se nenhuma das duas opções funcionar, reinicie o Murage.",
+      "en": "If you moved it on purpose, open {dataFolderPath} and choose Use this folder. Otherwise put it back as it was; the next turn picks it up. If neither works, restart Murage.",
+      "verdict": "pass"
+    },
+    "pt-br:settings.page.backups": {
+      "text": "Backups e armazenamento",
+      "en": "Backups & storage",
+      "verdict": "pass"
+    },
+    "pt-br:newConversation.opening": {
+      "text": "Abrindo uma nova conversa…",
+      "en": "Opening a new chat…",
+      "verdict": "pass"
+    },
+    "pt-br:settings.view.advanced": {
+      "text": "Configurações avançadas",
+      "en": "Advanced settings",
+      "verdict": "pass"
+    },
+    "pt-br:settings.view.one": {
+      "text": "Mostrar mais 1 configuração",
+      "en": "Show 1 more setting",
+      "verdict": "pass"
+    },
+    "pt-br:settings.view.more": {
+      "text": "Mostrar mais {count} configurações",
+      "en": "Show {count} more settings",
+      "verdict": "pass"
+    },
+    "pt-br:settings.view.fewer": {
+      "text": "Mostrar menos",
+      "en": "Show fewer",
+      "verdict": "pass"
+    },
+    "pt-br:settings.ai.servers": {
+      "text": "Servidores locais",
+      "en": "Local servers",
+      "verdict": "pass"
+    },
+    "pt-br:settings.ai.heading": {
+      "text": "IA",
+      "en": "AI",
+      "verdict": "pass"
+    },
+    "pt-br:settings.ai.models": {
+      "text": "Flux Router",
+      "en": "Flux Router",
+      "verdict": "pass"
+    },
+    "pt-br:settings.ai.subscriptions": {
+      "text": "Assinaturas de IA",
+      "en": "AI subscriptions",
+      "verdict": "pass"
+    },
+    "pt-br:settings.ai.providers": {
+      "text": "Chaves de API",
+      "en": "API keys",
+      "verdict": "pass"
+    },
+    "pt-br:settings.ai.engines": {
+      "text": "Mecanismos",
+      "en": "Engines",
+      "verdict": "pass"
+    },
+    "pt-br:settings.ai.localModels": {
+      "text": "Modelos locais",
+      "en": "Local models",
+      "verdict": "pass"
+    },
+    "pt-br:settings.ai.whoPays": {
+      "text": "Quem paga",
+      "en": "Who pays",
+      "verdict": "pass"
+    },
+    "pt-br:settings.ai.usage": {
+      "text": "Uso e custo",
+      "en": "Usage and cost",
+      "verdict": "pass"
+    },
+    "pt-br:settings.ai.note.models": {
+      "text": "Uma chave para os melhores modelos e 2,600+ apps. Você paga pelo que usa.",
+      "en": "One key for the top models and 2,600+ apps. You pay for what you use.",
+      "verdict": "pass"
+    },
+    "pt-br:settings.ai.note.subscriptions": {
+      "text": "Planos que você já paga, como Claude ou ChatGPT. Seus bots usam seu login.",
+      "en": "Plans you already pay for, such as Claude or ChatGPT. Your bots use them with your sign-in.",
+      "verdict": "pass"
+    },
+    "pt-br:settings.ai.note.providers": {
+      "text": "Confira, substitua ou remova chaves de API dos modelos. As chaves salvas continuam ocultas.",
+      "en": "Review, replace or remove model API keys. Saved keys stay hidden.",
+      "verdict": "pass"
+    },
+    "pt-br:settings.ai.note.engines": {
+      "text": "Os programas de IA usados pelos seus bots neste computador, como Claude Code e Codex.",
+      "en": "The AI programs on this computer that do your bots' work, such as Claude Code and Codex.",
+      "verdict": "pass"
+    },
+    "pt-br:settings.ai.note.localModels": {
+      "text": "Modelos disponíveis em servidores neste computador ou na sua rede. Alguns servidores enviam solicitações a serviços na nuvem.",
+      "en": "Models available through servers on this computer or your network. Some servers send requests to cloud services.",
+      "verdict": "pass"
+    },
+    "pt-br:settings.ai.note.whoPays": {
+      "text": "Qual conta paga pela IA de cada bot.",
+      "en": "Which account pays for each bot's AI.",
+      "verdict": "pass"
+    },
+    "pt-br:settings.ai.note.usage": {
+      "text": "Atividade dos bots, gastos no Flux e limites do plano neste mês.",
+      "en": "This month's bot activity, Flux spending and plan limits.",
+      "verdict": "pass"
+    },
+    "pt-br:settings.ai.engineNext": {
+      "text": "Abra um mecanismo para verificá-lo.",
+      "en": "Open an engine to check it.",
+      "verdict": "pass"
+    },
+    "pt-br:settings.ai.chooseLocal": {
+      "text": "Escolha um na página Modelo do bot.",
+      "en": "Choose one for a bot in that bot’s Model page.",
+      "verdict": "pass"
+    },
+    "pt-br:settings.ai.botModel": {
+      "text": "Abra a página Modelo do bot.",
+      "en": "Open the bot’s Model page.",
+      "verdict": "pass"
+    },
+    "pt-br:settings.ai.allPaid": {
+      "text": "Confira como o modelo habitual de cada bot é pago.",
+      "en": "Review how each bot's usual model is paid for.",
+      "verdict": "pass"
+    },
+    "pt-br:settings.ai.unclear": {
+      "text": "Confira quem paga por {name}.",
+      "en": "Check who pays for {name}.",
+      "verdict": "pass"
+    },
+    "pt-br:settings.ai.refused": {
+      "text": "Recusada",
+      "en": "Refused",
+      "verdict": "pass"
+    },
+    "pt-br:settings.ai.overviewRefused": {
+      "text": "Chave recusada. Abra Chaves de API para substituí-la.",
+      "en": "Key refused. Open API keys to replace it.",
+      "verdict": "pass"
+    },
+    "pt-br:settings.ai.replace": {
+      "text": "Substituir",
+      "en": "Replace",
+      "verdict": "pass"
+    },
+    "pt-br:settings.ai.replaceName": {
+      "text": "Substituir {name}",
+      "en": "Replace {name}",
+      "verdict": "pass"
+    },
+    "pt-br:settings.ai.newValue": {
+      "text": "Nova chave",
+      "en": "New key",
+      "verdict": "pass"
+    },
+    "pt-br:settings.ai.replaceAction": {
+      "text": "Substituir a chave",
+      "en": "Replace the key",
+      "verdict": "pass"
+    },
+    "pt-br:settings.ai.saved": {
+      "text": "Conexões de modelos com chaves salvas: {n}. As chaves continuam ocultas.",
+      "en": "Model connections with saved keys: {n}. Keys stay hidden.",
+      "verdict": "pass"
+    },
+    "pt-br:settings.ai.usedBy": {
+      "text": "Bots com modelo ou conversa correspondente exibidos aqui: {names}",
+      "en": "Bots with a matching model or chat shown here: {names}",
+      "verdict": "pass"
+    },
+    "pt-br:settings.ai.unused": {
+      "text": "Nenhum bot ou conversa que use esta chave é exibido aqui. Outros recursos podem usá-la.",
+      "en": "No matching bot or chat shown. Other features may use this key.",
+      "verdict": "pass"
+    },
+    "pt-br:settings.ai.month": {
+      "text": "Respostas neste mês: {n}",
+      "en": "Replies this month: {n}",
+      "verdict": "pass"
+    },
+    "pt-br:settings.ai.listReady": {
+      "text": "Lista de modelos obtida",
+      "en": "Model list fetched",
+      "verdict": "pass"
+    },
+    "pt-br:settings.ai.payerUnknown": {
+      "text": "Pagador desconhecido",
+      "en": "Payer unknown",
+      "verdict": "pass"
+    },
+    "pt-br:settings.ai.noPlans": {
+      "text": "Nenhuma assinatura pronta.",
+      "en": "No subscription is ready yet.",
+      "verdict": "pass"
+    },
+    "pt-br:settings.ai.planNext": {
+      "text": "Entre com um plano que você já tem.",
+      "en": "Sign in to a plan you already have.",
+      "verdict": "pass"
+    },
+    "pt-br:settings.channels.telegramPaired": {
+      "text": "Conectado. Envie uma mensagem ao seu bot no Telegram.",
+      "en": "Connected. Message your bot in Telegram.",
+      "verdict": "pass"
+    },
+    "zh:runtimeError.local.data-root-changed.resolution": {
+      "text": "如果是你有意移动的，请打开“{dataFolderPath}”，选择“使用此文件夹”。否则请将其恢复原状，下一轮会自动识别。如果都不行，请重启 Murage。",
+      "en": "If you moved it on purpose, open {dataFolderPath} and choose Use this folder. Otherwise put it back as it was; the next turn picks it up. If neither works, restart Murage.",
+      "verdict": "pass"
+    },
+    "zh:runtimeError.local.data-root-changed-providers.resolution": {
+      "text": "如果是你有意移动的，请打开“{dataFolderPath}”，选择“使用此文件夹”。否则请将其恢复原状，下一轮会自动识别。如果都不行，请重启 Murage。",
+      "en": "If you moved it on purpose, open {dataFolderPath} and choose Use this folder. Otherwise put it back as it was; the next turn picks it up. If neither works, restart Murage.",
+      "verdict": "pass"
+    },
+    "zh:settings.page.backups": {
+      "text": "备份与存储",
+      "en": "Backups & storage",
+      "verdict": "pass"
+    },
+    "zh:newConversation.opening": {
+      "text": "正在打开新对话…",
+      "en": "Opening a new chat…",
+      "verdict": "pass"
+    },
+    "zh:settings.view.advanced": {
+      "text": "高级设置",
+      "en": "Advanced settings",
+      "verdict": "pass"
+    },
+    "zh:settings.view.one": {
+      "text": "再显示 1 项设置",
+      "en": "Show 1 more setting",
+      "verdict": "pass"
+    },
+    "zh:settings.view.more": {
+      "text": "再显示 {count} 项设置",
+      "en": "Show {count} more settings",
+      "verdict": "pass"
+    },
+    "zh:settings.view.fewer": {
+      "text": "收起",
+      "en": "Show fewer",
+      "verdict": "pass"
+    },
+    "zh:settings.ai.servers": {
+      "text": "本地服务器",
+      "en": "Local servers",
+      "verdict": "pass"
+    },
+    "zh:settings.ai.heading": {
+      "text": "AI",
+      "en": "AI",
+      "verdict": "pass"
+    },
+    "zh:settings.ai.models": {
+      "text": "Flux Router",
+      "en": "Flux Router",
+      "verdict": "pass"
+    },
+    "zh:settings.ai.subscriptions": {
+      "text": "AI 订阅",
+      "en": "AI subscriptions",
+      "verdict": "pass"
+    },
+    "zh:settings.ai.providers": {
+      "text": "API 密钥",
+      "en": "API keys",
+      "verdict": "pass"
+    },
+    "zh:settings.ai.engines": {
+      "text": "引擎",
+      "en": "Engines",
+      "verdict": "pass"
+    },
+    "zh:settings.ai.localModels": {
+      "text": "本地模型",
+      "en": "Local models",
+      "verdict": "pass"
+    },
+    "zh:settings.ai.whoPays": {
+      "text": "付款方",
+      "en": "Who pays",
+      "verdict": "pass"
+    },
+    "zh:settings.ai.usage": {
+      "text": "用量和费用",
+      "en": "Usage and cost",
+      "verdict": "pass"
+    },
+    "zh:settings.ai.note.models": {
+      "text": "一个密钥即可使用顶级模型和 2,600+ apps，按量付费。",
+      "en": "One key for the top models and 2,600+ apps. You pay for what you use.",
+      "verdict": "pass"
+    },
+    "zh:settings.ai.note.subscriptions": {
+      "text": "你已付费的 Claude 或 ChatGPT 等订阅。机器人通过你的登录使用这些订阅。",
+      "en": "Plans you already pay for, such as Claude or ChatGPT. Your bots use them with your sign-in.",
+      "verdict": "pass"
+    },
+    "zh:settings.ai.note.providers": {
+      "text": "查看、更换或移除模型的 API 密钥。已保存的密钥保持隐藏。",
+      "en": "Review, replace or remove model API keys. Saved keys stay hidden.",
+      "verdict": "pass"
+    },
+    "zh:settings.ai.note.engines": {
+      "text": "机器人在本机上使用的 AI 程序，如 Claude Code 和 Codex。",
+      "en": "The AI programs on this computer that do your bots' work, such as Claude Code and Codex.",
+      "verdict": "pass"
+    },
+    "zh:settings.ai.note.localModels": {
+      "text": "可通过这台电脑或你的网络中的服务器使用的模型。部分服务器会向云服务发送请求。",
+      "en": "Models available through servers on this computer or your network. Some servers send requests to cloud services.",
+      "verdict": "pass"
+    },
+    "zh:settings.ai.note.whoPays": {
+      "text": "为每个机器人的 AI 用量付费的账户。",
+      "en": "Which account pays for each bot's AI.",
+      "verdict": "pass"
+    },
+    "zh:settings.ai.note.usage": {
+      "text": "本月的机器人活动、Flux 支出和套餐限额。",
+      "en": "This month's bot activity, Flux spending and plan limits.",
+      "verdict": "pass"
+    },
+    "zh:settings.ai.engineNext": {
+      "text": "打开引擎进行检查。",
+      "en": "Open an engine to check it.",
+      "verdict": "pass"
+    },
+    "zh:settings.ai.chooseLocal": {
+      "text": "在机器人的模型页面中选择一个模型。",
+      "en": "Choose one for a bot in that bot’s Model page.",
+      "verdict": "pass"
+    },
+    "zh:settings.ai.botModel": {
+      "text": "打开机器人的模型页面。",
+      "en": "Open the bot’s Model page.",
+      "verdict": "pass"
+    },
+    "zh:settings.ai.allPaid": {
+      "text": "查看每个机器人常用模型的付费方式。",
+      "en": "Review how each bot's usual model is paid for.",
+      "verdict": "pass"
+    },
+    "zh:settings.ai.unclear": {
+      "text": "请确认谁为 {name} 付费。",
+      "en": "Check who pays for {name}.",
+      "verdict": "pass"
+    },
+    "zh:settings.ai.refused": {
+      "text": "已拒绝",
+      "en": "Refused",
+      "verdict": "pass"
+    },
+    "zh:settings.ai.overviewRefused": {
+      "text": "密钥被拒绝。请打开 API 密钥页面进行更换。",
+      "en": "Key refused. Open API keys to replace it.",
+      "verdict": "pass"
+    },
+    "zh:settings.ai.replace": {
+      "text": "替换",
+      "en": "Replace",
+      "verdict": "pass"
+    },
+    "zh:settings.ai.replaceName": {
+      "text": "替换 {name}",
+      "en": "Replace {name}",
+      "verdict": "pass"
+    },
+    "zh:settings.ai.newValue": {
+      "text": "新密钥",
+      "en": "New key",
+      "verdict": "pass"
+    },
+    "zh:settings.ai.replaceAction": {
+      "text": "替换密钥",
+      "en": "Replace the key",
+      "verdict": "pass"
+    },
+    "zh:settings.ai.saved": {
+      "text": "已保存密钥的模型连接：{n} 个。密钥保持隐藏。",
+      "en": "Model connections with saved keys: {n}. Keys stay hidden.",
+      "verdict": "pass"
+    },
+    "zh:settings.ai.usedBy": {
+      "text": "此处显示的模型或对话匹配的机器人：{names}",
+      "en": "Bots with a matching model or chat shown here: {names}",
+      "verdict": "pass"
+    },
+    "zh:settings.ai.unused": {
+      "text": "这里没有显示匹配的机器人或对话。其他功能可能会使用这把密钥。",
+      "en": "No matching bot or chat shown. Other features may use this key.",
+      "verdict": "pass"
+    },
+    "zh:settings.ai.month": {
+      "text": "本月回复数：{n}",
+      "en": "Replies this month: {n}",
+      "verdict": "pass"
+    },
+    "zh:settings.ai.listReady": {
+      "text": "已获取模型列表",
+      "en": "Model list fetched",
+      "verdict": "pass"
+    },
+    "zh:settings.ai.payerUnknown": {
+      "text": "付款方未知",
+      "en": "Payer unknown",
+      "verdict": "pass"
+    },
+    "zh:settings.ai.noPlans": {
+      "text": "暂无可用订阅。",
+      "en": "No subscription is ready yet.",
+      "verdict": "pass"
+    },
+    "zh:settings.ai.planNext": {
+      "text": "请登录已有的订阅账户。",
+      "en": "Sign in to a plan you already have.",
+      "verdict": "pass"
+    },
+    "zh:settings.channels.telegramPaired": {
+      "text": "已连接。请在 Telegram 中给机器人发消息。",
+      "en": "Connected. Message your bot in Telegram.",
+      "verdict": "pass"
+    }
+  },
+  "files": {
+    "same-as-english.json": {
+      "text": "{\n  \"de:browser.BrowserSetupCard.6\": \"c4ef2ec214f90032f39dddfbfe51add7ef2c79da14fb2ccf14cb4c9ad15e5c9a\",\n  \"de:browser.BrowserSetupCard.7\": \"0f82fe727756eb9a80e0e95581f2ef26aeaffb0bf903dcf8106d575878960fb6\",\n  \"de:browser.BrowserSetupCard.8\": \"e7d91391c151982552241e802cf3bf1cf34efee5f0e37141a371a5a91e99e2b8\",\n  \"de:browser.disclosure.application\": \"56706a9aecaa5dd4e7a2908d997c7bd953aa996662a3685beb139c993cf0be53\",\n  \"de:browser.server.browser-open-chrome.1\": \"0e99a87ff0da91abb8bac4c145822c1043b1bea361d8df9987782cd564d738d8\",\n  \"de:browserUnavailable.details\": \"45989de49fb7f66dfe17a8fc26f3a02c7abcd74f7e8e6cf9f39fa0e3775780df\",\n  \"de:chatLinks.github.commit\": \"82a9c46ffa4789945d9f2359d75891558ef6faa8dee09e4b25e4e0597704f5bd\",\n  \"de:chatLinks.github.issue\": \"48dc76dfa23ae03fea1372c5ed6c0e1bd62eaeca7bba6d804eb0afa87972f031\",\n  \"de:engines.cloud\": \"b977b950c1ae31e5aeb9ef778cc20a66fc034eb81e738e0206104b677962c465\",\n  \"de:err.plain.details\": \"45989de49fb7f66dfe17a8fc26f3a02c7abcd74f7e8e6cf9f39fa0e3775780df\",\n  \"de:filesWorkspace.filter.bot\": \"9e3fb291086b39e660660f2bf2810760ee764bd1ea596c4277494665c2eeca67\",\n  \"de:imageLibrary.block.text\": \"71988c4d8e0803ba4519f0b2864c1331c14a1890bf8694e251379177bfedb5c3\",\n  \"de:imageLibrary.scope.workspace\": \"87bb59ba2f92f2a5a9f13e021fd58dd14ae5c065b1046146875e6e68d5ebc8b7\",\n  \"de:importGuard.whereNoLine\": \"63560a435427a4e5437381a252cff54d618f1da58dc57e1fd5362909da672ed6\",\n  \"de:learningScreen.recent.procedure.routine\": \"90c5c0b92def5bb0c771ee0423909bd06548627abf97716f6b501dad752ec36f\",\n  \"de:mcp.add.name\": \"dcd1d5223f73b3a965c07e3ff5dbee3eedcfedb806686a05b9b3868a2c3d6d50\",\n  \"de:mcp.row.details\": \"45989de49fb7f66dfe17a8fc26f3a02c7abcd74f7e8e6cf9f39fa0e3775780df\",\n  \"de:mcp.row.sourceLink\": \"90d326db726070816add45bb709d2a75db4731a4e9038b7014366f8603356247\",\n  \"de:memoryNeeds.filter\": \"638e249f4a15ebb84957da130701d138a6e06d88dceeaa2e6dcd91db70cc1381\",\n  \"de:memoryPeople.kindTeam\": \"5985039f106df054b43c3529139613bf7c2372937539f344c7c5ee47d00a0d63\",\n  \"de:nav.apps\": \"89dd748442c194857825848e1500abbbc5f52fb067ad27fb05dc9fb23eebba3b\",\n  \"de:noLimits.v1.source.git\": \"9a881b9b9f23849475296a8cd768ea1965bc3152df7118e60c145975af6aa58a\",\n  \"de:notificationSettings.timeZonePlaceholder\": \"e8def32656206d2574e163cff4330221cbca79a584c6debd922546da0bb0ff74\",\n  \"de:notifyChooser.os.windows\": \"d598026a9cbc60505f138ce53ac78088d582100c196d0f70c7e2538d4a8d7e10\",\n  \"de:picker.effort.default\": \"a7248eeb45eb1ce247f81693283e22e8b39e8a50890cecd22d02e75025547d90\",\n  \"de:picker.tier.standard\": \"ef6691545d2c5523efed00424407cb261aeb0037d165ca5792f7f8bac3381362\",\n  \"de:procedureAdmissions.kindRoutine\": \"0b5baf309897ec7e2def5db089f1f4ec5b15d5912296577d655d00ca0fc40b59\",\n  \"de:project.team.label\": \"5985039f106df054b43c3529139613bf7c2372937539f344c7c5ee47d00a0d63\",\n  \"de:projects.board.aria\": \"4816cbfd74aa8297b9c9cdaae89e2f0d2ced6041e952dfcd114e01b4c82e9c6d\",\n  \"de:projects.board.bot\": \"41e35ba1a1fd8b4cdc7f899b3b8f9442a7542f445170e8782e219732cc25c10f\",\n  \"de:projects.boardCard.details\": \"45989de49fb7f66dfe17a8fc26f3a02c7abcd74f7e8e6cf9f39fa0e3775780df\",\n  \"de:projects.common.tokens\": \"a039dfb9628b53ddaebcfe8ef0793e3fdf19867601295f00d192acef59050869\",\n  \"de:projects.new.budgetLegend\": \"8687555f210f4891dd76a3071530ccafc415e179b2866a9ab50ad620714673d7\",\n  \"de:projects.page.searchIn\": \"b187f97d19a17323387407c6ee680ee5a9e0b4be2983356a448ca0724362c493\",\n  \"de:projects.page.searchThread\": \"5373c7f8a5a69019e959540ef127be3302afdd5e2313244e6d08cbd5e975d06d\",\n  \"de:projects.page.threads\": \"3e42e385075b9b569620eb6d652cff77b19eab567ee2927d6e1bf901f51d8246\",\n  \"de:projects.request.routine\": \"0b5baf309897ec7e2def5db089f1f4ec5b15d5912296577d655d00ca0fc40b59\",\n  \"de:projects.request.wake\": \"adc719587244723baf63cc93777b53f02f6cf19dd16ed3323daa34c80e9e126c\",\n  \"de:projects.tabs.board\": \"4816cbfd74aa8297b9c9cdaae89e2f0d2ced6041e952dfcd114e01b4c82e9c6d\",\n  \"de:projects.tabs.chat\": \"460b3a7da007b7af9d35bca54181dc91382263b2bf133ca214871ca1fed1fc1c\",\n  \"de:providerError.said.team\": \"f89a7d144a9ba182897efbbad0a6fc5e2d14d49419430e62dfbaf2f28951b081\",\n  \"de:settings.ai.engines\": \"b9bf0c84842bfa7937024fad674df9af19acc232461e6f089fc21f1a96e916d7\",\n  \"de:settings.bot.browser.title\": \"d31de1a5c5c8ba2a210a167cf0d0dc2425c57ea7525f4b73a4b7ab934af79dfc\",\n  \"de:settings.bot.computer.cloud\": \"b977b950c1ae31e5aeb9ef778cc20a66fc034eb81e738e0206104b677962c465\",\n  \"de:settings.bot.computer.title\": \"76ed42d22129dc354362704eb4b54208041b68736f976932aada43bc0035f7c0\",\n  \"de:settings.bot.identity.name\": \"dcd1d5223f73b3a965c07e3ff5dbee3eedcfedb806686a05b9b3868a2c3d6d50\",\n  \"de:settings.computer.defaultCloud\": \"b977b950c1ae31e5aeb9ef778cc20a66fc034eb81e738e0206104b677962c465\",\n  \"de:settings.group.app\": \"0d04bfeb7d64b71c74fc925cca93d683154e8cc7e6e5838faced498e34c9984d\",\n  \"de:settings.l1.card.models.engines\": \"b9bf0c84842bfa7937024fad674df9af19acc232461e6f089fc21f1a96e916d7\",\n  \"de:settings.l4.engines.title\": \"b9bf0c84842bfa7937024fad674df9af19acc232461e6f089fc21f1a96e916d7\",\n  \"de:settings.l6.usage.colBot\": \"41e35ba1a1fd8b4cdc7f899b3b8f9442a7542f445170e8782e219732cc25c10f\",\n  \"de:settings.l6.usage.colRoutine\": \"0b5baf309897ec7e2def5db089f1f4ec5b15d5912296577d655d00ca0fc40b59\",\n  \"de:settings.menu.allBots\": \"f17c0acbd8e50c780760bb7c6493264736305603acae6f076b1eecb0e26f5118\",\n  \"de:settings.menu.bots\": \"f17c0acbd8e50c780760bb7c6493264736305603acae6f076b1eecb0e26f5118\",\n  \"de:settings.section.backups\": \"3334fee2c77fef827371cc6c0e618fad0717a345db95b74f74a0facf51eaa647\",\n  \"de:settings.section.engines\": \"b9bf0c84842bfa7937024fad674df9af19acc232461e6f089fc21f1a96e916d7\",\n  \"de:slik.scheduleLimitEngine\": \"8e75ebbdb21505d2f18439f43fe046abc67fc567515bb1d53b855a020a179092\",\n  \"de:task.link\": \"a6a32dbc5618ea39f6df5b0f9808e3588b19e00d5f6f96c69492e40386e5aeab\",\n  \"de:updates.title\": \"22e2bada8f1c65cd83f4ba976f0027c5dd7cb81d5d2199cd1b0130792841eef4\",\n  \"de:ux.l1.card.details\": \"45989de49fb7f66dfe17a8fc26f3a02c7abcd74f7e8e6cf9f39fa0e3775780df\",\n  \"de:ux.l1.settings.inFolder\": \"cdf2dc13bb0320de35bf4fcde5fb6611b998f979a01849abf7b855a9a5d0dda5\",\n  \"de:ux.l2a.door.chats\": \"ef5b4049bb367b05531fa2c2982dbc5b710c3dde724d9a2683747c1da9b61eac\",\n  \"de:ux.l2a.health.area.backups\": \"3334fee2c77fef827371cc6c0e618fad0717a345db95b74f74a0facf51eaa647\",\n  \"de:ux.l2a.health.engines\": \"b9bf0c84842bfa7937024fad674df9af19acc232461e6f089fc21f1a96e916d7\",\n  \"de:ux.l4a.control.engines\": \"b9bf0c84842bfa7937024fad674df9af19acc232461e6f089fc21f1a96e916d7\",\n  \"de:ux.l4a.control.level\": \"1709305c9fa966d14f56f0da3c3614bbc10adcf53d72f90341bb96d24afcfca3\",\n  \"de:ux.l4a.feedback.chatWord\": \"460b3a7da007b7af9d35bca54181dc91382263b2bf133ca214871ca1fed1fc1c\",\n  \"de:ux.l4a.mod.mac\": \"1695b48bccfe51266dd35bb43ee32680b77986c98a3f69a9db1f0dbf0e158557\",\n  \"de:ux.l4a.screen.bot.skills.title\": \"4697d1e6b8706dfda010bb1c06a0e0fb6c3c03d0c7e301fce33af996313cc5af\",\n  \"de:ux.l4a.screen.bot.teams.title\": \"8a3397e9f55688ec83c46bf6e2ab69dbe747ffdc7f3d5c818e72b46fb921c882\",\n  \"de:ux.l4a.screen.chats.title\": \"ef5b4049bb367b05531fa2c2982dbc5b710c3dde724d9a2683747c1da9b61eac\",\n  \"de:ux.l4a.screen.cloud.title\": \"b7ffc38fc386ea046ae7fdc44e115c5db2f26dfe767d3864877d635c74a68fa7\",\n  \"de:ux.l4a.screen.computer.title\": \"76ed42d22129dc354362704eb4b54208041b68736f976932aada43bc0035f7c0\",\n  \"de:ux.l4a.screen.routine.title\": \"0b5baf309897ec7e2def5db089f1f4ec5b15d5912296577d655d00ca0fc40b59\",\n  \"de:ux.l5b.level.label\": \"1709305c9fa966d14f56f0da3c3614bbc10adcf53d72f90341bb96d24afcfca3\",\n  \"de:ux.l6a.hire.nameLabel\": \"dcd1d5223f73b3a965c07e3ff5dbee3eedcfedb806686a05b9b3868a2c3d6d50\",\n  \"de:widget.details\": \"45989de49fb7f66dfe17a8fc26f3a02c7abcd74f7e8e6cf9f39fa0e3775780df\",\n  \"de:workspacePane.kind.pdf\": \"1d393b0081b632c54654eb08c345ff76b92ae4efe0768b4c0f64b9ebbe920492\",\n  \"es:browser.BrowserSetupCard.6\": \"c4ef2ec214f90032f39dddfbfe51add7ef2c79da14fb2ccf14cb4c9ad15e5c9a\",\n  \"es:browser.BrowserSetupCard.7\": \"0f82fe727756eb9a80e0e95581f2ef26aeaffb0bf903dcf8106d575878960fb6\",\n  \"es:browser.BrowserSetupCard.8\": \"e7d91391c151982552241e802cf3bf1cf34efee5f0e37141a371a5a91e99e2b8\",\n  \"es:browser.server.browser-open-chrome.1\": \"0e99a87ff0da91abb8bac4c145822c1043b1bea361d8df9987782cd564d738d8\",\n  \"es:chatHeader.inspector\": \"da188e3b1cefc8a70813b78ef4ef13461693a08eb69b0327fbc897cf8981702f\",\n  \"es:chatLinks.github.commit\": \"82a9c46ffa4789945d9f2359d75891558ef6faa8dee09e4b25e4e0597704f5bd\",\n  \"es:chatLinks.github.issue\": \"48dc76dfa23ae03fea1372c5ed6c0e1bd62eaeca7bba6d804eb0afa87972f031\",\n  \"es:chatLinks.github.pull\": \"f3dba6629c69d91bd65527f178591b6ab2ac3843cfbf76943801e8dd45bcb7d6\",\n  \"es:engines.local\": \"8c31e6e7223097e2e4847773c47a4efab6aaf79deeecc92a7759891c74976dde\",\n  \"es:filesWorkspace.filter.bot\": \"9e3fb291086b39e660660f2bf2810760ee764bd1ea596c4277494665c2eeca67\",\n  \"es:learningScreen.no\": \"1ea442a134b2a184bd5d40104401f2a37fbc09ccf3f4bc9da161c6099be3691d\",\n  \"es:memoryNotebook.general\": \"c910d474dcd724bff83ddedeb06bf1eceaf9fb3af7c76bb282be057f36e6dffa\",\n  \"es:memorySettings.general\": \"c910d474dcd724bff83ddedeb06bf1eceaf9fb3af7c76bb282be057f36e6dffa\",\n  \"es:noLimits.v1.source.git\": \"9a881b9b9f23849475296a8cd768ea1965bc3152df7118e60c145975af6aa58a\",\n  \"es:notificationSettings.timeZonePlaceholder\": \"e8def32656206d2574e163cff4330221cbca79a584c6debd922546da0bb0ff74\",\n  \"es:notifyChooser.os.windows\": \"d598026a9cbc60505f138ce53ac78088d582100c196d0f70c7e2538d4a8d7e10\",\n  \"es:picker.effort.default\": \"a7248eeb45eb1ce247f81693283e22e8b39e8a50890cecd22d02e75025547d90\",\n  \"es:projects.board.bot\": \"41e35ba1a1fd8b4cdc7f899b3b8f9442a7542f445170e8782e219732cc25c10f\",\n  \"es:projects.budget.tokens\": \"b92bd9c11e8f4e9d1a9fa2e7acf5d789f427eea1d3d09f6f4de37fca77efa9a3\",\n  \"es:projects.common.tokens\": \"a039dfb9628b53ddaebcfe8ef0793e3fdf19867601295f00d192acef59050869\",\n  \"es:projects.face.tokens\": \"bc17ff48c05229eb1e7470573c5c85a0334cb3ea42c1672c50064261e387ead2\",\n  \"es:projects.sheet.no\": \"1ea442a134b2a184bd5d40104401f2a37fbc09ccf3f4bc9da161c6099be3691d\",\n  \"es:projects.tabs.chat\": \"460b3a7da007b7af9d35bca54181dc91382263b2bf133ca214871ca1fed1fc1c\",\n  \"es:projects.time.days\": \"3f2e9c59984c0b941ec09da664cdc7ce175b29200487805f6c9dd7f03f9097dd\",\n  \"es:projects.time.hours\": \"068deca46a360c34fb4de3abc11555221ddb4440f5f2a1f1dfaa602d9a56ebce\",\n  \"es:projects.time.hoursMin\": \"99422830232cdc3aeea013ffed15fc46da14d5271535388eac5b9ce40c1bdc63\",\n  \"es:projects.time.min\": \"913185ba21fbe409494debb11eaeaad2fea9ccc97bc227f813f3884faf0d317d\",\n  \"es:projects.work.budgetLine\": \"af16f559cd6fdedab2e760526b75427cc3a618363f58a2e11251d73257239bf1\",\n  \"es:projects.work.budgetLineTokens\": \"af041f18902a49a7cd34a41cc7fd52c386d64056422e68ecdd5880ff8778ac5b\",\n  \"es:settings.botsToggle\": \"fc1da572d3f0b2c7e2cdfa7f85a2c1f6b2aceb1969b9cac6ec4391422887a64b\",\n  \"es:settings.l6.usage.colBot\": \"41e35ba1a1fd8b4cdc7f899b3b8f9442a7542f445170e8782e219732cc25c10f\",\n  \"es:settings.l6.usage.plan.dh\": \"64a6ac2a25ab8f5577894d09a2f06d15e887cde3ccb65415a86a03258fe4b3a0\",\n  \"es:settings.l6.usage.plan.hm\": \"cf8484035b7fa8c13811a16b0f926ad7f56b4161501e105431231873eae43156\",\n  \"es:settings.l6.usage.plan.m\": \"e1bded87ee24b702d6c1baf5edf99fccfc0d2e1d5bca603aef4937fb6c282fe2\",\n  \"es:settings.menu.allBots\": \"f17c0acbd8e50c780760bb7c6493264736305603acae6f076b1eecb0e26f5118\",\n  \"es:settings.menu.bots\": \"f17c0acbd8e50c780760bb7c6493264736305603acae6f076b1eecb0e26f5118\",\n  \"es:settings.page.general\": \"c910d474dcd724bff83ddedeb06bf1eceaf9fb3af7c76bb282be057f36e6dffa\",\n  \"es:settings.section.general\": \"c910d474dcd724bff83ddedeb06bf1eceaf9fb3af7c76bb282be057f36e6dffa\",\n  \"es:ux.l2a.door.chats\": \"ef5b4049bb367b05531fa2c2982dbc5b710c3dde724d9a2683747c1da9b61eac\",\n  \"es:ux.l2a.health.botsMany\": \"38ccee81b2654ed9ecad68227e6229e27a486f59e5c6c717d0c66569fff9411f\",\n  \"es:ux.l2a.health.botsOne\": \"ba521a424af39db3760405fe7d15f30a2639067b0d8b8049be65cddbeba65140\",\n  \"es:ux.l4a.feedback.chatWord\": \"460b3a7da007b7af9d35bca54181dc91382263b2bf133ca214871ca1fed1fc1c\",\n  \"es:ux.l4a.mod.mac\": \"1695b48bccfe51266dd35bb43ee32680b77986c98a3f69a9db1f0dbf0e158557\",\n  \"es:ux.l4a.mod.other\": \"e2ee2909fe279f5cbcfc09de8e6daf6c238a3af213840182b679ac4997c50eab\",\n  \"es:ux.l4a.screen.chats.title\": \"ef5b4049bb367b05531fa2c2982dbc5b710c3dde724d9a2683747c1da9b61eac\",\n  \"es:ux.l4a.screen.cloud.title\": \"b7ffc38fc386ea046ae7fdc44e115c5db2f26dfe767d3864877d635c74a68fa7\",\n  \"es:ux.l4a.screen.inspector.title\": \"da188e3b1cefc8a70813b78ef4ef13461693a08eb69b0327fbc897cf8981702f\",\n  \"es:ux.l5b.limit.minutes\": \"1829c58ba472520fd39e61f9e337a1b7da27e86299332dde5bfdea355c3895a8\",\n  \"es:workspacePane.kind.pdf\": \"1d393b0081b632c54654eb08c345ff76b92ae4efe0768b4c0f64b9ebbe920492\",\n  \"fr:botImages.title\": \"be7e2f20129365c2899b2c11bfc465541e61b1858f45bf0248cf99b9271bc707\",\n  \"fr:browser.BrowserSetupCard.6\": \"c4ef2ec214f90032f39dddfbfe51add7ef2c79da14fb2ccf14cb4c9ad15e5c9a\",\n  \"fr:browser.BrowserSetupCard.7\": \"0f82fe727756eb9a80e0e95581f2ef26aeaffb0bf903dcf8106d575878960fb6\",\n  \"fr:browser.BrowserSetupCard.8\": \"e7d91391c151982552241e802cf3bf1cf34efee5f0e37141a371a5a91e99e2b8\",\n  \"fr:browser.server.browser-open-chrome.1\": \"0e99a87ff0da91abb8bac4c145822c1043b1bea361d8df9987782cd564d738d8\",\n  \"fr:chatLinks.github.commit\": \"82a9c46ffa4789945d9f2359d75891558ef6faa8dee09e4b25e4e0597704f5bd\",\n  \"fr:chatLinks.github.pull\": \"f3dba6629c69d91bd65527f178591b6ab2ac3843cfbf76943801e8dd45bcb7d6\",\n  \"fr:engines.cloud\": \"b977b950c1ae31e5aeb9ef778cc20a66fc034eb81e738e0206104b677962c465\",\n  \"fr:engines.local\": \"8c31e6e7223097e2e4847773c47a4efab6aaf79deeecc92a7759891c74976dde\",\n  \"fr:filesWorkspace.filter.bot\": \"9e3fb291086b39e660660f2bf2810760ee764bd1ea596c4277494665c2eeca67\",\n  \"fr:filesWorkspace.filter.type\": \"cb489c29cf31825141051ec622c8d00b9088b98c7afd3af00d04110c3d938a56\",\n  \"fr:filesWorkspace.kind.image\": \"be7e2f20129365c2899b2c11bfc465541e61b1858f45bf0248cf99b9271bc707\",\n  \"fr:imageLibrary.pack.line\": \"504a046f7c812e7fa74353fb8d89bd2c605637de3e5c6cf1c77626ab1f0bedfc\",\n  \"fr:imageLibrary.pack.lineOne\": \"28665c32766cd030526b64d2d207b1e1b25b313e1c234a5eab9d59428a613577\",\n  \"fr:learningScreen.suggestions.heading\": \"2e4da343a56a177f43633f9437deb198ded9f9503085dcc5142f49f606200de7\",\n  \"fr:media.image.untitled\": \"1aa4cb0bcca76e92e30677e809bb3d4b5c066715ef4d558184e319496bcc5125\",\n  \"fr:memoryPeople.kindAudience\": \"545c02357695a6ffed97b01a94a46b9aeb4686f4480173da6d0faeae8eb85053\",\n  \"fr:memoryReview.sources\": \"caf85b0888d78f1f83771a07b25c3d30fa1210242f2fae6e5ae5d9a686602800\",\n  \"fr:memorySettings.audience.label\": \"545c02357695a6ffed97b01a94a46b9aeb4686f4480173da6d0faeae8eb85053\",\n  \"fr:memorySettings.page\": \"a456627ace382cd7eac7c2e266b2ae8b326f7f1bc8579b15af3c009ce2ba0923\",\n  \"fr:nav.routines\": \"61b7bb44e2b47b7c0ccaccff4872fdcf3e298345d0f003ea4bf54e8c84e2a889\",\n  \"fr:noLimits.v1.source.archive\": \"0eb3e36bfb24dcd9bb1d1bece1531216b59539a8fde17ee80224af0653c92aa3\",\n  \"fr:noLimits.v1.source.git\": \"9a881b9b9f23849475296a8cd768ea1965bc3152df7118e60c145975af6aa58a\",\n  \"fr:notificationSettings.timeZonePlaceholder\": \"e8def32656206d2574e163cff4330221cbca79a584c6debd922546da0bb0ff74\",\n  \"fr:notificationSettings.title\": \"788011833a5a0f22db90c91e8eb7bd8e9f5cd423354ff5ef8c338e7895f44ba9\",\n  \"fr:notifyChooser.notify.linux\": \"788011833a5a0f22db90c91e8eb7bd8e9f5cd423354ff5ef8c338e7895f44ba9\",\n  \"fr:notifyChooser.notify.mac\": \"788011833a5a0f22db90c91e8eb7bd8e9f5cd423354ff5ef8c338e7895f44ba9\",\n  \"fr:notifyChooser.os.windows\": \"d598026a9cbc60505f138ce53ac78088d582100c196d0f70c7e2538d4a8d7e10\",\n  \"fr:notifyMe.nudge.fifteen\": \"2f18bc2a00e782d933b393e8b28adb86b81162d593dc4d307e70b38e8d6428cb\",\n  \"fr:notifyMe.nudge.five\": \"3170543ce47c2f0baa50254b13b82b58b0962675647c39a20643690168f572d7\",\n  \"fr:notifyMe.receiptMin.five\": \"3170543ce47c2f0baa50254b13b82b58b0962675647c39a20643690168f572d7\",\n  \"fr:notifyMe.receiptMin.two\": \"ec15347fb434a2a3aa6d99ef9ea7612453c8d860ceff5ecb5c15bcc15f8ac38b\",\n  \"fr:picker.effort\": \"4387e5d3966fc436532792769763cd1ab7cccd6464d4c01c2b91261894e96b77\",\n  \"fr:picker.effort.default\": \"a7248eeb45eb1ce247f81693283e22e8b39e8a50890cecd22d02e75025547d90\",\n  \"fr:picker.tier.standard\": \"ef6691545d2c5523efed00424407cb261aeb0037d165ca5792f7f8bac3381362\",\n  \"fr:procedureAdmissions.audience\": \"545c02357695a6ffed97b01a94a46b9aeb4686f4480173da6d0faeae8eb85053\",\n  \"fr:procedureAdmissions.kindRoutine\": \"0b5baf309897ec7e2def5db089f1f4ec5b15d5912296577d655d00ca0fc40b59\",\n  \"fr:procedureAdmissions.testSetValue\": \"a290a24bc3c2d9e1e76977f15759e8aff8cc2d9bf23f49f26f8ffd8967ff0600\",\n  \"fr:projects.board.bot\": \"41e35ba1a1fd8b4cdc7f899b3b8f9442a7542f445170e8782e219732cc25c10f\",\n  \"fr:projects.common.description\": \"526e0087cc3f254d9f86f6c7d8e23d954c4dfda2b312efc29194ae8a860106ba\",\n  \"fr:projects.goalView.brief\": \"ac40ae1e8d41291c59c7f09640725d31f88930b2074aad8adb17959d97bc1497\",\n  \"fr:projects.goalView.note\": \"d8da2c49df39d91df7ecd199b92da7bf264f026242ccc69b08daeadfe587c45b\",\n  \"fr:projects.kb.position\": \"75e8fcf0797349f5124b611bb8da0853bf3e0ce98464a073974afe3b762fae11\",\n  \"fr:projects.kb.positionLane\": \"986a5d4ee3ecb1ad69ae41aeb4be9fd35c332a3b6519ebf5c51853f3a84e057f\",\n  \"fr:projects.page.sources\": \"caf85b0888d78f1f83771a07b25c3d30fa1210242f2fae6e5ae5d9a686602800\",\n  \"fr:projects.request.message\": \"2f77668a9dfbf8d5848b9eeb4a7145ca94c6ed9236e4a773f6dcafa5132b2f91\",\n  \"fr:projects.request.routine\": \"0b5baf309897ec7e2def5db089f1f4ec5b15d5912296577d655d00ca0fc40b59\",\n  \"fr:projects.since.messageOne\": \"011052fed01983b3279365be61a90ca8a0426b55b35c4095dae842101ffc9c4c\",\n  \"fr:projects.since.messageOther\": \"d7b79bfdb6b9e53598a786daa82879bc1a8c82494bcbc04cbab5083d35a0ca9d\",\n  \"fr:projects.time.hours\": \"068deca46a360c34fb4de3abc11555221ddb4440f5f2a1f1dfaa602d9a56ebce\",\n  \"fr:projects.time.hoursMin\": \"99422830232cdc3aeea013ffed15fc46da14d5271535388eac5b9ce40c1bdc63\",\n  \"fr:projects.time.min\": \"913185ba21fbe409494debb11eaeaad2fea9ccc97bc227f813f3884faf0d317d\",\n  \"fr:routines.editor.descriptionLabel\": \"526e0087cc3f254d9f86f6c7d8e23d954c4dfda2b312efc29194ae8a860106ba\",\n  \"fr:routines.editor.instructionsLabel\": \"934652dce41d62d3c9ff34b2c5e44e3addaedc67d6137328a9fe75a63c51dbac\",\n  \"fr:settings.bot.computer.cloud\": \"b977b950c1ae31e5aeb9ef778cc20a66fc034eb81e738e0206104b677962c465\",\n  \"fr:settings.bot.effort.title\": \"4387e5d3966fc436532792769763cd1ab7cccd6464d4c01c2b91261894e96b77\",\n  \"fr:settings.bot.identity.instructions\": \"934652dce41d62d3c9ff34b2c5e44e3addaedc67d6137328a9fe75a63c51dbac\",\n  \"fr:settings.bot.notifications.title\": \"788011833a5a0f22db90c91e8eb7bd8e9f5cd423354ff5ef8c338e7895f44ba9\",\n  \"fr:settings.botsToggle\": \"fc1da572d3f0b2c7e2cdfa7f85a2c1f6b2aceb1969b9cac6ec4391422887a64b\",\n  \"fr:settings.computer.defaultCloud\": \"b977b950c1ae31e5aeb9ef778cc20a66fc034eb81e738e0206104b677962c465\",\n  \"fr:settings.l6.usage.colBot\": \"41e35ba1a1fd8b4cdc7f899b3b8f9442a7542f445170e8782e219732cc25c10f\",\n  \"fr:settings.l6.usage.colRoutine\": \"0b5baf309897ec7e2def5db089f1f4ec5b15d5912296577d655d00ca0fc40b59\",\n  \"fr:settings.l6.usage.plan.hm\": \"cf8484035b7fa8c13811a16b0f926ad7f56b4161501e105431231873eae43156\",\n  \"fr:settings.l6.usage.plan.m\": \"e1bded87ee24b702d6c1baf5edf99fccfc0d2e1d5bca603aef4937fb6c282fe2\",\n  \"fr:settings.menu.allBots\": \"f17c0acbd8e50c780760bb7c6493264736305603acae6f076b1eecb0e26f5118\",\n  \"fr:settings.menu.bots\": \"f17c0acbd8e50c780760bb7c6493264736305603acae6f076b1eecb0e26f5118\",\n  \"fr:settings.section.images\": \"be7e2f20129365c2899b2c11bfc465541e61b1858f45bf0248cf99b9271bc707\",\n  \"fr:settings.voice.title\": \"30bf7b9b9540d4e11819ffbadf3ae6fe4c7ca94c8b433391e50e47e14a9d6cbf\",\n  \"fr:ux.l2a.door.chats\": \"ef5b4049bb367b05531fa2c2982dbc5b710c3dde724d9a2683747c1da9b61eac\",\n  \"fr:ux.l2a.door.routines\": \"61b7bb44e2b47b7c0ccaccff4872fdcf3e298345d0f003ea4bf54e8c84e2a889\",\n  \"fr:ux.l2a.health.botsMany\": \"38ccee81b2654ed9ecad68227e6229e27a486f59e5c6c717d0c66569fff9411f\",\n  \"fr:ux.l2a.health.botsOne\": \"ba521a424af39db3760405fe7d15f30a2639067b0d8b8049be65cddbeba65140\",\n  \"fr:ux.l4a.mod.mac\": \"1695b48bccfe51266dd35bb43ee32680b77986c98a3f69a9db1f0dbf0e158557\",\n  \"fr:ux.l4a.mod.other\": \"e2ee2909fe279f5cbcfc09de8e6daf6c238a3af213840182b679ac4997c50eab\",\n  \"fr:ux.l4a.screen.bot.routines.title\": \"026bff195769a19c1d5bf32c0f46139e3bc20eb0d92030e66750b3ea1e704eb5\",\n  \"fr:ux.l4a.screen.bot.skills.title\": \"4697d1e6b8706dfda010bb1c06a0e0fb6c3c03d0c7e301fce33af996313cc5af\",\n  \"fr:ux.l4a.screen.chats.title\": \"ef5b4049bb367b05531fa2c2982dbc5b710c3dde724d9a2683747c1da9b61eac\",\n  \"fr:ux.l4a.screen.clients-card.title\": \"65a7256542c30138e6f979959b13707ef238bbf5aaf8472dde584c05b0c07529\",\n  \"fr:ux.l4a.screen.cloud.title\": \"b7ffc38fc386ea046ae7fdc44e115c5db2f26dfe767d3864877d635c74a68fa7\",\n  \"fr:ux.l4a.screen.routine.title\": \"0b5baf309897ec7e2def5db089f1f4ec5b15d5912296577d655d00ca0fc40b59\",\n  \"fr:ux.l4a.screen.routines.title\": \"61b7bb44e2b47b7c0ccaccff4872fdcf3e298345d0f003ea4bf54e8c84e2a889\",\n  \"fr:ux.l5b.instructions.label\": \"934652dce41d62d3c9ff34b2c5e44e3addaedc67d6137328a9fe75a63c51dbac\",\n  \"fr:ux.l5b.limit.minutes\": \"1829c58ba472520fd39e61f9e337a1b7da27e86299332dde5bfdea355c3895a8\",\n  \"fr:ux.l5b.list.count\": \"55cf322eaf09a705044f499aad0ad813749259bac78845d049e6804340e288f1\",\n  \"fr:whatsapp.groups.mention\": \"d820d8de70e4347c8c8e6927b4fd17a22678ab8f51c5a8ba10d51b608d3af5ef\",\n  \"fr:widget.image\": \"1aa4cb0bcca76e92e30677e809bb3d4b5c066715ef4d558184e319496bcc5125\",\n  \"fr:workspacePane.imageLabel\": \"6feae89a36296ee3e2f5248fe468ab9213b81f47dbd054e945f622b24299d603\",\n  \"fr:workspacePane.kind.pdf\": \"1d393b0081b632c54654eb08c345ff76b92ae4efe0768b4c0f64b9ebbe920492\",\n  \"fr:workspacePane.source\": \"0e570ca6fabe24f94e52c1833f3ffd25567022beb826fa16891f3322051bc221\",\n  \"hi:browser.BrowserSetupCard.6\": \"c4ef2ec214f90032f39dddfbfe51add7ef2c79da14fb2ccf14cb4c9ad15e5c9a\",\n  \"hi:browser.BrowserSetupCard.7\": \"0f82fe727756eb9a80e0e95581f2ef26aeaffb0bf903dcf8106d575878960fb6\",\n  \"hi:browser.BrowserSetupCard.8\": \"e7d91391c151982552241e802cf3bf1cf34efee5f0e37141a371a5a91e99e2b8\",\n  \"hi:browser.server.browser-open-chrome.1\": \"0e99a87ff0da91abb8bac4c145822c1043b1bea361d8df9987782cd564d738d8\",\n  \"hi:noLimits.v1.source.git\": \"9a881b9b9f23849475296a8cd768ea1965bc3152df7118e60c145975af6aa58a\",\n  \"hi:notificationSettings.timeZonePlaceholder\": \"e8def32656206d2574e163cff4330221cbca79a584c6debd922546da0bb0ff74\",\n  \"hi:notifyChooser.os.windows\": \"d598026a9cbc60505f138ce53ac78088d582100c196d0f70c7e2538d4a8d7e10\",\n  \"hi:publish.sites.add.placeholder\": \"1b05d2efefda710401553058eee0ef78f8faeb699fa06e8234944b24a62903c6\",\n  \"hi:ux.l4a.mod.mac\": \"1695b48bccfe51266dd35bb43ee32680b77986c98a3f69a9db1f0dbf0e158557\",\n  \"hi:ux.l4a.mod.other\": \"e2ee2909fe279f5cbcfc09de8e6daf6c238a3af213840182b679ac4997c50eab\",\n  \"hi:ux.l4a.screen.cloud.title\": \"b7ffc38fc386ea046ae7fdc44e115c5db2f26dfe767d3864877d635c74a68fa7\",\n  \"hi:workspacePane.kind.pdf\": \"1d393b0081b632c54654eb08c345ff76b92ae4efe0768b4c0f64b9ebbe920492\",\n  \"ja:browser.BrowserSetupCard.6\": \"c4ef2ec214f90032f39dddfbfe51add7ef2c79da14fb2ccf14cb4c9ad15e5c9a\",\n  \"ja:browser.BrowserSetupCard.7\": \"0f82fe727756eb9a80e0e95581f2ef26aeaffb0bf903dcf8106d575878960fb6\",\n  \"ja:browser.BrowserSetupCard.8\": \"e7d91391c151982552241e802cf3bf1cf34efee5f0e37141a371a5a91e99e2b8\",\n  \"ja:browser.server.browser-open-chrome.1\": \"0e99a87ff0da91abb8bac4c145822c1043b1bea361d8df9987782cd564d738d8\",\n  \"ja:chatLinks.github.issue\": \"48dc76dfa23ae03fea1372c5ed6c0e1bd62eaeca7bba6d804eb0afa87972f031\",\n  \"ja:noLimits.v1.source.git\": \"9a881b9b9f23849475296a8cd768ea1965bc3152df7118e60c145975af6aa58a\",\n  \"ja:notificationSettings.timeZonePlaceholder\": \"e8def32656206d2574e163cff4330221cbca79a584c6debd922546da0bb0ff74\",\n  \"ja:notifyChooser.os.windows\": \"d598026a9cbc60505f138ce53ac78088d582100c196d0f70c7e2538d4a8d7e10\",\n  \"ja:publish.sites.add.placeholder\": \"1b05d2efefda710401553058eee0ef78f8faeb699fa06e8234944b24a62903c6\",\n  \"ja:ux.l4a.mod.other\": \"e2ee2909fe279f5cbcfc09de8e6daf6c238a3af213840182b679ac4997c50eab\",\n  \"ja:ux.l4a.screen.cloud.title\": \"b7ffc38fc386ea046ae7fdc44e115c5db2f26dfe767d3864877d635c74a68fa7\",\n  \"ja:workspacePane.kind.pdf\": \"1d393b0081b632c54654eb08c345ff76b92ae4efe0768b4c0f64b9ebbe920492\",\n  \"pt-br:browser.BrowserSetupCard.6\": \"c4ef2ec214f90032f39dddfbfe51add7ef2c79da14fb2ccf14cb4c9ad15e5c9a\",\n  \"pt-br:browser.BrowserSetupCard.7\": \"0f82fe727756eb9a80e0e95581f2ef26aeaffb0bf903dcf8106d575878960fb6\",\n  \"pt-br:browser.BrowserSetupCard.8\": \"e7d91391c151982552241e802cf3bf1cf34efee5f0e37141a371a5a91e99e2b8\",\n  \"pt-br:browser.server.browser-open-chrome.1\": \"0e99a87ff0da91abb8bac4c145822c1043b1bea361d8df9987782cd564d738d8\",\n  \"pt-br:chatLinks.github.commit\": \"82a9c46ffa4789945d9f2359d75891558ef6faa8dee09e4b25e4e0597704f5bd\",\n  \"pt-br:chatLinks.github.issue\": \"48dc76dfa23ae03fea1372c5ed6c0e1bd62eaeca7bba6d804eb0afa87972f031\",\n  \"pt-br:chatLinks.github.pull\": \"f3dba6629c69d91bd65527f178591b6ab2ac3843cfbf76943801e8dd45bcb7d6\",\n  \"pt-br:engines.local\": \"8c31e6e7223097e2e4847773c47a4efab6aaf79deeecc92a7759891c74976dde\",\n  \"pt-br:filesWorkspace.filter.bot\": \"9e3fb291086b39e660660f2bf2810760ee764bd1ea596c4277494665c2eeca67\",\n  \"pt-br:mcp.row.sourceLink\": \"90d326db726070816add45bb709d2a75db4731a4e9038b7014366f8603356247\",\n  \"pt-br:nav.apps\": \"89dd748442c194857825848e1500abbbc5f52fb067ad27fb05dc9fb23eebba3b\",\n  \"pt-br:noLimits.v1.source.git\": \"9a881b9b9f23849475296a8cd768ea1965bc3152df7118e60c145975af6aa58a\",\n  \"pt-br:notificationSettings.timeZonePlaceholder\": \"e8def32656206d2574e163cff4330221cbca79a584c6debd922546da0bb0ff74\",\n  \"pt-br:notifyChooser.os.windows\": \"d598026a9cbc60505f138ce53ac78088d582100c196d0f70c7e2538d4a8d7e10\",\n  \"pt-br:picker.effort.default\": \"a7248eeb45eb1ce247f81693283e22e8b39e8a50890cecd22d02e75025547d90\",\n  \"pt-br:projects.board.bot\": \"41e35ba1a1fd8b4cdc7f899b3b8f9442a7542f445170e8782e219732cc25c10f\",\n  \"pt-br:projects.budget.tokens\": \"b92bd9c11e8f4e9d1a9fa2e7acf5d789f427eea1d3d09f6f4de37fca77efa9a3\",\n  \"pt-br:projects.common.tokens\": \"a039dfb9628b53ddaebcfe8ef0793e3fdf19867601295f00d192acef59050869\",\n  \"pt-br:projects.face.tokens\": \"bc17ff48c05229eb1e7470573c5c85a0334cb3ea42c1672c50064261e387ead2\",\n  \"pt-br:projects.request.wake\": \"adc719587244723baf63cc93777b53f02f6cf19dd16ed3323daa34c80e9e126c\",\n  \"pt-br:projects.tabs.chat\": \"460b3a7da007b7af9d35bca54181dc91382263b2bf133ca214871ca1fed1fc1c\",\n  \"pt-br:projects.time.days\": \"3f2e9c59984c0b941ec09da664cdc7ce175b29200487805f6c9dd7f03f9097dd\",\n  \"pt-br:projects.time.hours\": \"068deca46a360c34fb4de3abc11555221ddb4440f5f2a1f1dfaa602d9a56ebce\",\n  \"pt-br:projects.time.hoursMin\": \"99422830232cdc3aeea013ffed15fc46da14d5271535388eac5b9ce40c1bdc63\",\n  \"pt-br:projects.time.min\": \"913185ba21fbe409494debb11eaeaad2fea9ccc97bc227f813f3884faf0d317d\",\n  \"pt-br:projects.work.budgetLine\": \"af16f559cd6fdedab2e760526b75427cc3a618363f58a2e11251d73257239bf1\",\n  \"pt-br:projects.work.budgetLineTokens\": \"af041f18902a49a7cd34a41cc7fd52c386d64056422e68ecdd5880ff8778ac5b\",\n  \"pt-br:settings.bot.computer.cloud\": \"b977b950c1ae31e5aeb9ef778cc20a66fc034eb81e738e0206104b677962c465\",\n  \"pt-br:settings.botsToggle\": \"fc1da572d3f0b2c7e2cdfa7f85a2c1f6b2aceb1969b9cac6ec4391422887a64b\",\n  \"pt-br:settings.l6.usage.colBot\": \"41e35ba1a1fd8b4cdc7f899b3b8f9442a7542f445170e8782e219732cc25c10f\",\n  \"pt-br:settings.l6.usage.plan.dh\": \"64a6ac2a25ab8f5577894d09a2f06d15e887cde3ccb65415a86a03258fe4b3a0\",\n  \"pt-br:settings.l6.usage.plan.hm\": \"cf8484035b7fa8c13811a16b0f926ad7f56b4161501e105431231873eae43156\",\n  \"pt-br:settings.l6.usage.plan.m\": \"e1bded87ee24b702d6c1baf5edf99fccfc0d2e1d5bca603aef4937fb6c282fe2\",\n  \"pt-br:settings.menu.allBots\": \"f17c0acbd8e50c780760bb7c6493264736305603acae6f076b1eecb0e26f5118\",\n  \"pt-br:settings.menu.bots\": \"f17c0acbd8e50c780760bb7c6493264736305603acae6f076b1eecb0e26f5118\",\n  \"pt-br:settings.section.backups\": \"3334fee2c77fef827371cc6c0e618fad0717a345db95b74f74a0facf51eaa647\",\n  \"pt-br:task.link\": \"a6a32dbc5618ea39f6df5b0f9808e3588b19e00d5f6f96c69492e40386e5aeab\",\n  \"pt-br:ux.l2a.door.chats\": \"ef5b4049bb367b05531fa2c2982dbc5b710c3dde724d9a2683747c1da9b61eac\",\n  \"pt-br:ux.l2a.health.area.backups\": \"3334fee2c77fef827371cc6c0e618fad0717a345db95b74f74a0facf51eaa647\",\n  \"pt-br:ux.l2a.health.botsMany\": \"38ccee81b2654ed9ecad68227e6229e27a486f59e5c6c717d0c66569fff9411f\",\n  \"pt-br:ux.l2a.health.botsOne\": \"ba521a424af39db3760405fe7d15f30a2639067b0d8b8049be65cddbeba65140\",\n  \"pt-br:ux.l4a.feedback.chatWord\": \"460b3a7da007b7af9d35bca54181dc91382263b2bf133ca214871ca1fed1fc1c\",\n  \"pt-br:ux.l4a.mod.mac\": \"1695b48bccfe51266dd35bb43ee32680b77986c98a3f69a9db1f0dbf0e158557\",\n  \"pt-br:ux.l4a.mod.other\": \"e2ee2909fe279f5cbcfc09de8e6daf6c238a3af213840182b679ac4997c50eab\",\n  \"pt-br:ux.l4a.screen.bot.skills.title\": \"4697d1e6b8706dfda010bb1c06a0e0fb6c3c03d0c7e301fce33af996313cc5af\",\n  \"pt-br:ux.l4a.screen.chats.title\": \"ef5b4049bb367b05531fa2c2982dbc5b710c3dde724d9a2683747c1da9b61eac\",\n  \"pt-br:ux.l4a.screen.cloud.title\": \"b7ffc38fc386ea046ae7fdc44e115c5db2f26dfe767d3864877d635c74a68fa7\",\n  \"pt-br:ux.l5b.limit.minutes\": \"1829c58ba472520fd39e61f9e337a1b7da27e86299332dde5bfdea355c3895a8\",\n  \"pt-br:workspacePane.kind.pdf\": \"1d393b0081b632c54654eb08c345ff76b92ae4efe0768b4c0f64b9ebbe920492\",\n  \"stepup/de:line.bot\": \"294e91606a271fbbd426f1b4d71ba091072a00b9059de14028fdccfc1da81d5b\",\n  \"stepup/de:line.name\": \"8b9507f57685b27800e1967ad3e8255b09369a6994186f70f4aac4210cda672e\",\n  \"stepup/es:line.bot\": \"294e91606a271fbbd426f1b4d71ba091072a00b9059de14028fdccfc1da81d5b\",\n  \"stepup/pt-br:line.bot\": \"294e91606a271fbbd426f1b4d71ba091072a00b9059de14028fdccfc1da81d5b\",\n  \"zh:browser.BrowserSetupCard.6\": \"c4ef2ec214f90032f39dddfbfe51add7ef2c79da14fb2ccf14cb4c9ad15e5c9a\",\n  \"zh:browser.BrowserSetupCard.7\": \"0f82fe727756eb9a80e0e95581f2ef26aeaffb0bf903dcf8106d575878960fb6\",\n  \"zh:browser.BrowserSetupCard.8\": \"e7d91391c151982552241e802cf3bf1cf34efee5f0e37141a371a5a91e99e2b8\",\n  \"zh:browser.server.browser-open-chrome.1\": \"0e99a87ff0da91abb8bac4c145822c1043b1bea361d8df9987782cd564d738d8\",\n  \"zh:noLimits.v1.source.git\": \"9a881b9b9f23849475296a8cd768ea1965bc3152df7118e60c145975af6aa58a\",\n  \"zh:notificationSettings.timeZonePlaceholder\": \"e8def32656206d2574e163cff4330221cbca79a584c6debd922546da0bb0ff74\",\n  \"zh:notifyChooser.os.windows\": \"d598026a9cbc60505f138ce53ac78088d582100c196d0f70c7e2538d4a8d7e10\",\n  \"zh:publish.sites.add.placeholder\": \"1b05d2efefda710401553058eee0ef78f8faeb699fa06e8234944b24a62903c6\",\n  \"zh:ux.l4a.mod.other\": \"e2ee2909fe279f5cbcfc09de8e6daf6c238a3af213840182b679ac4997c50eab\",\n  \"zh:ux.l4a.screen.cloud.title\": \"b7ffc38fc386ea046ae7fdc44e115c5db2f26dfe767d3864877d635c74a68fa7\",\n  \"zh:workspacePane.kind.pdf\": \"1d393b0081b632c54654eb08c345ff76b92ae4efe0768b4c0f64b9ebbe920492\",\n  \"de:emberStart.k9\": \"0072e6b934945d5ba08f9729e00847391922f2f6026a435e704634fb93bf4502\"\n}\n",
+      "verdict": "pass"
+    }
+  }
+}

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // nativecrash G3c (ACR): a session rpc (not the prompt) written after the revoke is refused at the write; the refusal is claimed at
 // "acp.rpc" before the rpc rejects, so the turn ends memory-refused and the claim has the driver as its closer (STAGE2 sec. 5).
-import { chmodSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -72,7 +72,7 @@ it('acp prompt write refused with no lease refusal claims acp.prompt, kind submi
   const sent = await instance.adapter.sendTurn(fencedTurnInput({ cwd: fixtureBotFolder(), threadId: 'nc-sub', text: 'go', releaseBinding: f.binding,
     prompt: buildPrompt(f.turn, [promptPart('go', [noneRef('owner-turn')])]) } as never,
     { db: f.f.db, retained: f.turn, reader: checkedOpenTurns(f.turn)[0]!.reader! }));
-  await new Promise(r => setTimeout(r, 800));
+  await expect.poll(() => existsSync(`${gate}.waiting`), { timeout: 15_000, message: 'the engine holds session/new' }).toBe(true);
   f.replace();
   writeFileSync(gate, '');
   await expectDefinedRefusal(recorder, watch, sent.turnId);

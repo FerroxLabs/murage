@@ -6,7 +6,7 @@ import { DATA_DIR } from './config.ts';
 import { writeFileAtomic } from './atomic.ts';
 import type { ModelCatalog } from './contracts.ts';
 
-// Instance, command and environment all define the account whose catalog this is.
+// Instance, command, environment and account folder all define the account whose catalog this is.
 export function startupCatalogPath(identity: unknown): string {
   return join(DATA_DIR, 'model-catalogs', createHash('sha256').update(JSON.stringify(identity)).digest('hex') + '.json');
 }
@@ -24,7 +24,11 @@ export function readStartupModelCatalog(path: string, maxModels = ACP_OPTION_LIM
     return { ...value, source: 'static' };
   } catch { try { rmSync(path, { force: true }); } catch {} return; }
 }
-export function writeStartupModelCatalog(path: string, catalog: ModelCatalog): void {
+export function writeStartupModelCatalog(path: string, catalog: ModelCatalog, maxModels = ACP_OPTION_LIMIT): void {
+  // The merged list starts with the latest choices. Keep its saved default within the reader's bound.
+  const options = catalog.options.slice(0, maxModels + 1);
+  const preferred = catalog.options.find(row => row.id === catalog.default);
+  if (preferred && !options.includes(preferred)) options[maxModels] = preferred;
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-  writeFileAtomic(path, JSON.stringify(catalog), { mode: 0o600 });
+  writeFileAtomic(path, JSON.stringify({ ...catalog, options }), { mode: 0o600 });
 }

@@ -123,6 +123,7 @@ beforeAll(async () => {
     },
     stdio: ["ignore", "pipe", "pipe"],
   });
+  child.stdout!.resume(); // unread, a full pipe stops the server on Windows
   child.stderr!.on("data", (chunk) => (stderr += chunk));
 
   const deadline = Date.now() + 20_000;

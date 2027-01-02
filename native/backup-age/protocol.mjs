@@ -25,7 +25,7 @@ export function encodeRequest(request, identity = "") {
 export function createControlProtocol(nonce, operation, maxBytes = limits.bytes) {
   if (!noncePattern.test(nonce) || !["private-stage", "decrypt"].includes(operation) || !integer(maxBytes, limits.bytes)) fail();
   let state = "prepare", pending = Buffer.alloc(0), incoming = 0, outgoing = 0;
-  let received = 0, expected = null;
+  let received = 0, expected = null, hashed = 0;
   const guarded = fn => (...args) => {
     if (state === "failed") fail();
     try { return fn(...args); } catch (error) { state = "failed"; throw error; }
@@ -33,6 +33,7 @@ export function createControlProtocol(nonce, operation, maxBytes = limits.bytes)
   const command = event => {
     if (event === "CANCEL" && !["released", "cancelled", "closed"].includes(state)) state = "cancelled";
     else if (event === "START" && state === "prepared" && operation === "decrypt") state = "running";
+    else if (event === "PROGRESS" && operation === "decrypt" && state === "child-closed" && received === expected) { /* validation still holds the guards */ }
     else if (event === "RELEASE" && state === (operation === "decrypt" ? "child-closed" : "prepared") &&
         (operation !== "decrypt" || received === expected)) state = "releasing";
     else fail();
@@ -68,6 +69,8 @@ export function createControlProtocol(nonce, operation, maxBytes = limits.bytes)
             /^(?:0|[1-9][0-9]{0,10})$/.test(fields[1]) && Number(fields[1]) <= maxBytes && received <= Number(fields[1])) {
           expected = Number(fields[1]); state = "child-closed";
         }
+        else if (event === "HASH" && operation === "decrypt" && state === "releasing" && fields.length === 1 &&
+            /^[1-9]\d{0,10}$/.test(fields[0]) && Number(fields[0]) > hashed && Number(fields[0]) <= maxBytes) hashed = Number(fields[0]);
         else if (event === "RELEASED" && state === "releasing" && fields.length === 1 &&
             (operation === "decrypt" ? /^[a-f0-9]{64}$/.test(fields[0]) : fields[0] === "-")) state = "released";
         else fail();

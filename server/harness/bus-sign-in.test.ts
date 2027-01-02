@@ -1,6 +1,6 @@
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { SIGN_IN_REJECTED_REASON, instanceAuthFailed, resetKeyRejectionsForTests, withInstanceMark } from "../key-rejections.ts";
 import { EventBus } from "./bus.ts";
@@ -22,6 +22,47 @@ function fakeInstance(instanceId: string, extra: Partial<ProviderInstance> = {})
 }
 
 describe("a failed turn marks the engine signed out; a good one clears it (item 139)", () => {
+  it("logs each engine sign-in refusal without the message or account, including setup errors", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const bus = new EventBus(() => {});
+    const codex = fakeInstance("private-instance", { driverKind: "codex" });
+    const claude = fakeInstance("other-instance", { driverKind: "claudeAgent" });
+    bus.attach([codex.instance, claude.instance]);
+    try {
+      const failure = { type: "runtime.error", provider: "codex", message: "unexpected status 401 Unauthorized: Missing bearer authentication in header, private detail" } as const;
+      codex.emit({ ...failure, message: "MCP tool returned 401" });
+      codex.emit({ ...failure, message: "Quota exceeded" });
+      codex.emit({ ...failure, message: "Sign in to Codex to continue." });
+      claude.emit({ ...failure, provider: "claudeAgent", setup: true, message: "Sign in to Codex to continue." });
+      codex.emit({ ...failure, fluxDecision: { reason: "keyRefused", action: "STOP", wait: "-" } });
+      expect(warn).not.toHaveBeenCalled();
+      codex.emit({ ...failure, setup: true });
+      expect(instanceAuthFailed("private-instance")).toBe(false);
+      codex.emit(failure);
+      claude.emit({ type: "runtime.error", provider: "claudeAgent", setup: true, authRequired: true, message: "private detail" });
+      expect(warn.mock.calls).toEqual([
+        ["[engine] Codex refused the request: sign-in required (401)"],
+        ["[engine] Codex refused the request: sign-in required (401)"],
+        ["[engine] Claude refused the request: sign-in required"],
+      ]);
+      expect(instanceAuthFailed("private-instance")).toBe(true);
+    } finally { bus.detachAll(); warn.mockRestore(); }
+  });
+
+  it.each(["kimiAgent", "qwenAgent", "deepseekAgent", "ompAgent", "customAcp"])("%s clears a rejected sign-in on the next successful reply", kind => {
+    const bus = new EventBus(() => {});
+    const { instance, emit } = fakeInstance(kind, { driverKind: kind });
+    bus.attach([instance]);
+    const reading = () => withInstanceMark(kind, { state: "available", authenticated: true, version: null });
+    emit({ provider: kind, type: "runtime.error", message: "401 Unauthorized" });
+    expect(reading().authenticated).toBe(false);
+    emit({ provider: kind, type: "turn.completed", ok: true, stopReason: "cancelled" });
+    expect(reading().authenticated).toBe(false);
+    emit({ provider: kind, type: "turn.completed", ok: true, stopReason: "completed" });
+    expect(reading().authenticated).toBe(true);
+    bus.detachAll();
+  });
+
   it("OpenCode: an authentication failure then success", () => {
     const bus = new EventBus(() => {});
     const { instance, emit } = fakeInstance("opencode-1");

@@ -448,18 +448,38 @@ describe("bounded keyword fallback", () => {
     db.close();
   }, 180_000);
 
-  it("a time budget ends the scan between slices, and the slice size is the unit of work", async () => {
+  const keywordSlices = async (timed: boolean) => {
     const db = authority();
-    db.exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<5000)
-      INSERT INTO memory_records SELECT 'f-'||i,1,'s','fact','plain words '||i,'owner-statement','active',0,0,NULL,NULL,0 FROM n`);
-    const none = await keywordScan(db as never, "plain", ["s"], { budgetMs: 0 });
-    expect([none.visited, none.complete]).toEqual([0, false]);
-    const all = await keywordScan(db as never, "plain", ["s"]);
-    expect(all.slices).toBeGreaterThanOrEqual(Math.ceil(4000 / KEYWORD_FALLBACK_SLICE));
-    expect(all.hits).toHaveLength(50);
-    expect(db.prepare(`SELECT count(*) AS n FROM memory_records r WHERE ${CURRENT_MEMORY}`).get()!.n).toBe(5000);
-    db.close();
-  });
+    try {
+      db.exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<5000)
+        INSERT INTO memory_records SELECT 'f-'||i,1,'s','fact','plain words '||i,'owner-statement','active',0,0,NULL,NULL,0 FROM n`);
+      let now = 0;
+      const clock = timed ? undefined : vi.spyOn(performance, "now").mockImplementation(() => now);
+      try {
+        const none = await keywordScan(db as never, "plain", ["s"], { budgetMs: 0 });
+        expect([none.visited, none.complete]).toEqual([0, false]);
+        if (clock) {
+          const firstSlice = keywordScan(db as never, "plain", ["s"]);
+          now = KEYWORD_FALLBACK_BUDGET_MS;
+          const expired = await firstSlice;
+          expect([expired.slices, expired.visited, expired.complete]).toEqual([1, KEYWORD_FALLBACK_SLICE, false]);
+          expect(expired.hits).toHaveLength(50);
+          now = 0;
+        }
+        const start = performance.now(), cpuStart = process.threadCpuUsage();
+        const all = await keywordScan(db as never, "plain", ["s"]);
+        if (timed) {
+          const cpu = process.threadCpuUsage(cpuStart);
+          console.log(`GATE-MEASURE keyword fallback: slices=${all.slices} wall=${(performance.now() - start).toFixed(1)}ms cpu=${((cpu.user + cpu.system) / 1000).toFixed(1)}ms`);
+        }
+        expect(all.slices).toBe(Math.ceil(4000 / KEYWORD_FALLBACK_SLICE));
+        expect(all.hits).toHaveLength(50);
+        expect(db.prepare(`SELECT count(*) AS n FROM memory_records r WHERE ${CURRENT_MEMORY}`).get()!.n).toBe(5000);
+      } finally { clock?.mockRestore(); }
+    } finally { db.close(); }
+  };
+  it("a time budget ends the scan between slices, and the slice size is the unit of work", () => keywordSlices(false));
+  it("the keyword scan reaches its slice window within its wall budget", { tags: ["perf-budget"] }, () => keywordSlices(true));
 
   it("round 2 P2: the byte cap holds per row as it is read, never past 8 MiB, and a row that would pass it is not read", async () => {
     const db = authority(), text = `harbour lantern ${"x".repeat(4096 - 16)}`;
