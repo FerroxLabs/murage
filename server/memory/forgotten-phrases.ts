@@ -9,7 +9,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { inertMentions } from "../../shared/mention-boundary.ts";
-import { foldedView, maskSpans, matchesInsideLine, NO_SPACE, wholeAt } from "./forget-match.ts";
+import { foldedView, foundForForget, maskSpans, matchesInsideLine, readForForget, NO_SPACE, spansInNewText, wholeAt } from "./forget-match.ts";
 import { beginWrite, endWrite, undoWrite } from "../write-tx.ts";
 
 // Not memory_*: messages.db also holds the memory schema, whose check (memory/schema.ts validateMemorySchema) counts every memory_ object,
@@ -225,22 +225,17 @@ export function digestSpans(rows: ReadonlyArray<{ digest: string; units: number 
 
 /** Whether `text` holds one of these digests (each of its folded length) as a whole word: the matching above, for a given list of rows. */
 export function holdsDigest(rows: ReadonlyArray<{ digest: string; units: number }>, text: string): boolean {
-  const view = foldedView(text);
-  for (const { digest: want, units } of rows) for (let at = 0; at + units <= view.hay.length; at++) {
-    const window = view.hay.slice(at, at + units);
-    if (digest(window) === want && wholeAt(view.hay, at, window)) return true;
-  }
-  return false;
+  return rows.length > 0 && readForForget(text, value => digestSpans(rows, value)).erase.length > 0;
 }
 
 /** Whether `text` holds a phrase on `botId`'s forgotten list (`since` as forgottenPhraseSpans). */
-export const holdsForgottenPhrase = (db: DatabaseSync, botId: string | undefined, text: string, since = 0): boolean => forgottenPhraseSpans(db, botId, text, since).length > 0;
+export const holdsForgottenPhrase = (db: DatabaseSync, botId: string | undefined, text: string, since = 0): boolean => foundForForget(text, value => forgottenPhraseSpans(db, botId, value, since));
 
-/** The same of several texts, the list read once. */
+/** Whether one of several texts holds a phrase that would be masked in it (its caller drops the text for good), the list read once. */
 export function anyHoldsForgottenPhrase(db: DatabaseSync, botId: string | undefined, texts: readonly string[]): boolean {
   if (!botId) return false;
   const rows = forgottenRows(db, botId);
-  return rows.length > 0 && texts.some((text) => digestSpans(rows, text).length > 0);
+  return rows.length > 0 && texts.some((text) => readForForget(text, value => digestSpans(rows, value)).erase.length > 0);
 }
 
 /** Whether `text` holds a phrase on `botId`'s forgotten list anywhere, inside a word too: the set-aside place's test, as the live forget
@@ -256,7 +251,7 @@ export function inertMaskedLine(text: string, masked: string, peers: MentionPeer
 
 /** `text` with each forgotten phrase of `botId` masked as "[forgotten]". */
 export function maskForgottenPhrases(db: DatabaseSync, botId: string | undefined, text: string, peers?: MentionPeers): string {
-  const spans = forgottenPhraseSpans(db, botId, text);
+  const spans = spansInNewText(text, value => forgottenPhraseSpans(db, botId, value));
   if (!spans.length) return text;
   const masked = maskSpans(text, spans);
   return peers ? inertMaskedLine(text, masked, peers) : masked;
@@ -273,11 +268,14 @@ export function phraseDigest(phrase: string): PhraseDigest {
 /** Whether `text` holds the phrase of `phrase` where either side would find it: the door's match (every window hashed) or the folded row. */
 export function holdsPhraseDigest(text: string, phrase: PhraseDigest): boolean {
   for (let at = 0; at + phrase.exact.units <= text.length; at++) if (digest(text.slice(at, at + phrase.exact.units)) === phrase.exact.digest) return true;
-  return digestSpans(phrase.folded, text).length > 0;
+  return holdsDigests(text, phrase.folded);
 }
 
-/** `text` with each word of `rows` (digestSpans) masked as "[forgotten]". */
-export function maskDigests(text: string, rows: ReadonlyArray<{ digest: string; units: number }>): string {
-  const spans = digestSpans(rows, text);
-  return spans.length ? maskSpans(text, spans) : text;
+/** Whether `text` holds a word of `rows` (digestSpans) in any reading. */
+export const holdsDigests = (text: string, rows: ReadonlyArray<{ digest: string; units: number }>): boolean => foundForForget(text, value => digestSpans(rows, value));
+/** `text` with each word of `rows` (digestSpans) masked as "[forgotten]"; `left`: called when it holds one that cannot be masked. */
+export function maskDigests(text: string, rows: ReadonlyArray<{ digest: string; units: number }>, left?: () => void): string {
+  const read = readForForget(text, value => digestSpans(rows, value));
+  if (read.doubt.length) left?.();
+  return maskSpans(text, read.erase);
 }

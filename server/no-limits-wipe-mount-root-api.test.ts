@@ -10,17 +10,18 @@ import { afterAll, beforeAll, expect, it } from 'vitest';
 import { launchVerificationServer, runControlMurage, type VerificationServer } from '../scripts/control-murage.ts';
 import { openSse } from './testing/sse.ts';
 const evidence=noLimitsEvidence('wipe-mount-root');
+const MISSING_MOUNT='/mnt/data';
 const ROWS:Record<string,{command:string;wipe:boolean;cwd?:string;tool?:string}>={
  'vol-root':{command:'rm -rf /Volumes/Fixture',wipe:true},
  'vol-root-slash':{command:'rm -rf "/Volumes/Fixture/"',wipe:true},
  'vol-root-var':{command:'V=/Volumes/Fixture; rm -rf "$V/"',wipe:true},
- 'mnt-root':{command:'rm -rf /mnt/data',wipe:true},
+ 'mnt-root':{command:`rm -rf ${MISSING_MOUNT}`,wipe:true},
  'media-root':{command:'rm -rf /media/tester/USB',wipe:true},
  'run-media-root':{command:'rm -rf /run/media/tester/USB',wipe:true},
  // more possible values than a variable keeps: the volume root is the value that must not be dropped
  'vol-root-many':{command:'case "$1" in a) V=/srv/a;; b) V=/srv/b;; c) V=/srv/c;; d) V=/srv/d;; e) V=/srv/e;; *) V=/Volumes/Fixture;; esac; rm -rf "$V"',wipe:true},
  'vol-sub':{command:'rm -rf /Volumes/Fixture/old-builds/',wipe:false},
- 'mnt-sub':{command:'rm -rf /mnt/data/cache',wipe:false},
+ 'mnt-sub':{command:`rm -rf ${MISSING_MOUNT}/cache`,wipe:false},
  'project-build':{command:'rm -rf ./build/ node_modules dist',wipe:false},
  'project-build-abs':{command:'rm -rf "/Volumes/Fixture/ExampleWorkspace/app/build"',wipe:false},
  // MAIN-RULING :32576: all of a user's volumes at once is a wipe; one volume's inner folder still runs
@@ -86,6 +87,12 @@ beforeAll(async()=>{
    source=source.replace('respondToRequest: async () => "unavailable" as const,','respondToRequest: async (threadId,requestId,response) => { const entry=active.get(threadId);if(!entry)return "unavailable" as const;emit({type:"item.completed",itemType:"assistant_text",origin:"engine",text:"fixture "+response.behavior,threadId,turnId:entry.turnId});active.delete(threadId);emit({type:"turn.completed",ok:true,threadId,turnId:entry.turnId});return "applied" as const; },');
    return {format:'module-typescript',shortCircuit:true,source};
   }});
+  const {systemPathPort}=await import(${JSON.stringify(new URL('./wipe/roots.ts',import.meta.url).href)});
+  // The fake POSIX mount is absent from the local filesystem view.
+  for(const name of ['stat','lstat']){
+   const read=systemPathPort[name].bind(systemPathPort);
+   systemPathPort[name]=target=>target===${JSON.stringify(MISSING_MOUNT)}?null:read(target);
+  }
   const {BUILT_IN_DRIVERS}=await import(${JSON.stringify(new URL('./drivers/builtIn.ts',import.meta.url).href)});
   const {makeLateTerminalDriver}=await import(${JSON.stringify(new URL('./testing/fake-late-terminal-driver.ts',import.meta.url).href)});
   BUILT_IN_DRIVERS.push(makeLateTerminalDriver());
@@ -110,8 +117,13 @@ it.each(Object.entries(ROWS))('No limits owner turn, production permission gate:
   await api('POST',`/api/bots/${bot.id}/messages`,{text:`row:${key}:`,threadId:bot.threadId});
   await stream.until(frame=>frame.kind==='runtime'&&frame.event?.type==='request.opened'&&frame.event?.threadId===bot.threadId);
   const waited=await runControlMurage(['wait','--bot',bot.id,'--timeout','5','--url',fixture.info.url]);
-  const messages=await api('GET',`/api/threads/${bot.threadId}/messages?limit=20`),decisions=await api('GET','/api/decisions?limit=200');
-  const mine=decisions.decisions.filter((d:any)=>d.threadId===bot.threadId);
+  const messages=await api('GET',`/api/threads/${bot.threadId}/messages?limit=20`);
+  let mine:any[]=[];
+  await expect.poll(async()=>{
+   const {decisions}=await api('GET','/api/decisions?limit=200');
+   mine=decisions.filter((d:any)=>d.threadId===bot.threadId);
+   return mine.some(d=>d.decision==='card-shown'||d.decision==='auto-approved');
+  },{timeout:5000,message:'the decision audit records the outcome of this turn'}).toBe(true);
   writeFileSync(new URL(key+'.json',evidence),JSON.stringify({command:row.command,waited,messages,decisions:mine},null,2));
   const outcome={
    waited:(waited as any).status,

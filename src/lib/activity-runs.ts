@@ -1,9 +1,9 @@
 // Grouping a transcript's tool rows into steps (1.0.28 design lock, spec/STEPS.md).
 //
 // One turn of one bot has ONE steps item, whatever the bot said in between. It stands where the turn's newest step is, so a
-// longer text written mid-turn stays a normal bubble above it and the answer comes below it. A one-line note between two steps
-// moves into the item. Everything here reads the rows the transcript already has; the words and the drawing load with the
-// first steps line (components/StepsLine.tsx).
+// longer text written mid-turn stays a normal bubble above it and the answer comes below it. Text before the first step stays
+// a bubble too. A one-line note between two steps moves into the item. Everything here reads the rows the transcript already
+// has; the words and the drawing load with the first steps line (components/StepsLine.tsx).
 import type { Message } from "@/state/store";
 import { hostStoppedReason, isStoppedMidDesktopAction } from "../../shared/host-stop";
 import { folderTrustNotice } from "../../shared/folder-trust";
@@ -46,7 +46,7 @@ export interface GroupOptions {
 /** A notice the transcripts render as their own row: a stop, a folder-trust notice, a turn that ran without its browser or with
  * only some of its images, a routine marker, a call the engine never ran, a reply without remembered context. Never a step. */
 function isQuietNote(name: string, message: Message): boolean {
-  if (routineRunMarker(message) || message.folderPrompt || message.tool?.notRun) return true;
+  if (routineRunMarker(message) || message.folderPrompt || message.tool?.notRun || staleWrite(message.tool)) return true;
   if (message.memoryNote === "without-memory" || message.memoryNote === "resend") return true;
   if (hostStoppedReason(name) || name === TURN_STOPPED_NOTE || isStoppedMidDesktopAction(name)) return true;
   return Boolean(folderTrustNotice(name)) || Boolean(browserUnavailableReason(name)) || Boolean(readBrowserNote(message)) || imagesLeftOutCount(name) !== undefined || Boolean(imagesNotSent(name));
@@ -69,6 +69,10 @@ export function isStep(message: Message): boolean {
   if (message.delegationWait || message.delegationHeld || message.routineRunAgain) return false;
   if (Array.isArray(tool.steps) || tool.imageRecord || tool.handoff || tool.continuation || tool.notice || tool.busy || hasDoneWhenLine(tool.doneWhen)) return false;
   return !tool.name.startsWith("error:") && !HOST_LINE.test(tool.name) && !isQuietNote(tool.name, message);
+}
+
+export function staleWrite(tool: Message["tool"]): boolean {
+  return tool?.ok === false && !!tool.errorDetails?.trimEnd().endsWith(" changed since you last read or wrote it. Read it again before overwriting it.");
 }
 
 export const NOTE_MAX = 160;
@@ -120,8 +124,11 @@ function collect(rows: readonly Message[]): { groups: Map<string, Group>; ownerO
     }
     if (!isStep(row)) {
       if (!(row.kind === "activity" && row.tool?.name === FOLDER_TRUST_PROCESS_NAME)) loose = undefined;
-      if (isNote(row)) notes.set(speakerKey(row), [...(notes.get(speakerKey(row)) ?? []), row]);
-      else if (row.turnId && row.role === "bot" && row.kind === "text") notes.delete(speakerKey(row));
+      if (row.turnId && row.role === "bot" && row.kind === "text") {
+        const key = speakerKey(row);
+        if (groups.has(key) && isNote(row)) notes.set(key, [...(notes.get(key) ?? []), row]);
+        else notes.delete(key);
+      }
       return;
     }
     let group: Group;

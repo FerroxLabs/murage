@@ -4,7 +4,7 @@ import type { Stats } from "node:fs";
 import { z } from "zod";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, win32 as winPath } from "node:path";
-import { WINDOWS_DRIVER_CONTRACT_VERSION, WINDOWS_DRIVER_SHA256, WINDOWS_DRIVER_VERSION, WINDOWS_PREVIOUS } from "../shared/cua-driver-windows-pins.mjs";
+import { WINDOWS_DRIVER_CONTRACT_VERSION, WINDOWS_DRIVER_HAS_DRAG_FIX, WINDOWS_DRIVER_SHA256, WINDOWS_DRIVER_VERSION, WINDOWS_PREVIOUS } from "../shared/cua-driver-windows-pins.mjs";
 
 export const REQUIRED_LINUX_TOOLS = ["click", "get_window_state", "list_apps", "type_text"];
 // Keep this exact field set synchronized with DRIVER_FILE_IDENTITY_KEYS in
@@ -27,6 +27,7 @@ export type LocalComputerConnection = {
   platform: "darwin" | "linux" | "win32";
   generation?: string;
   driverVersion?: string;
+  daemonPid?: number;
   scope: "local-computer";
   /** macOS only: the app's descriptor says Accessibility/Screen Recording are not granted yet (no driver is running). */
   pendingGrant?: true;
@@ -206,10 +207,13 @@ export function decodeLinuxDescriptor(value: LinuxConnectionDescriptor): LocalCo
   ) {
     return null;
   }
+  const bundledX11 = x11 && driver.source === "bundled";
+  const current = bundledX11 && driver.version === WINDOWS_DRIVER_VERSION;
+  const previous = bundledX11 && driver.version === WINDOWS_PREVIOUS.version;
   if (
     typeof driver.path !== "string" ||
     !isAbsolute(driver.path) ||
-    driver.version !== CUA_DRIVER_VERSION ||
+    (!current && !previous && driver.version !== CUA_DRIVER_VERSION) ||
     !["bundled", "environment", "user-local", "path"].includes(String(driver.source)) ||
     driver.manifestSchema !== "1" ||
     !validDriverFileIdentity(driver.fileIdentity) ||
@@ -217,7 +221,7 @@ export function decodeLinuxDescriptor(value: LinuxConnectionDescriptor): LocalCo
     !isAbsolute(daemon.socketPath) ||
     !Number.isInteger(daemon.pid) ||
     (daemon.pid as number) <= 0 ||
-    daemon.contractVersion !== CUA_CONTRACT_VERSION ||
+    daemon.contractVersion !== (current ? WINDOWS_DRIVER_CONTRACT_VERSION : CUA_CONTRACT_VERSION) ||
     daemon.toolsListSchemaVersion !== "1" ||
     daemon.capabilityVersion !== "1" ||
     daemon.mcpProtocolVersion !== "2025-06-18" ||
@@ -276,6 +280,7 @@ export function decodeLinuxDescriptor(value: LinuxConnectionDescriptor): LocalCo
     args: [...(mcp.args as string[])],
     env: { ...(mcp.env as Record<string, string>) },
     platform: "linux",
+    ...(current || previous ? { driverVersion: current ? WINDOWS_DRIVER_VERSION : WINDOWS_PREVIOUS.version } : {}),
     generation: value.generation,
     scope: "local-computer",
   };
@@ -338,7 +343,7 @@ export function decodeWindowsDescriptor(
     driver.path !== (previous ? previousPath : windowsDriverPath(resourcesPath)) ||
     driver.version !== version ||
     driver.source !== "bundled" ||
-    typeof pin.sha256 !== "string" || driver.sha256 !== pin.sha256 ||
+    typeof pin.sha256 !== "string" || !pin.sha256 || driver.sha256 !== pin.sha256 ||
     !plain(identity) || !exactKeys(identity, WINDOWS_IDENTITY_KEYS) ||
     !WINDOWS_IDENTITY_KEYS.every((key) => typeof identity[key] === "string" && /^\d+$/.test(identity[key] as string)) ||
     typeof daemon.pipe !== "string" || !WINDOWS_PIPE.test(daemon.pipe) ||
@@ -363,6 +368,7 @@ export function decodeWindowsDescriptor(
     driverVersion: version,
     driverSha256: pin.sha256,
     pipe: daemon.pipe,
+    daemonPid: daemon.pid as number,
   };
 }
 
@@ -634,8 +640,7 @@ export function hostActionList(connection: LocalComputerConnection, tools: { nam
 export function bundledAction(name: string, args: Record<string, unknown>, platform: LocalComputerConnection["platform"]) {
   const schema = translatedInputs.get(name);
   if (schema && !schema.safeParse(args).success) return undefined;
-  // On Windows 0.87.0 can release a file partway through an Explorer drag.
-  if ((platform === "win32" && name === "drag") ||
+  if ((platform === "win32" && name === "drag" && !WINDOWS_DRIVER_HAS_DRAG_FIX) ||
       (name === "start_session" && (args.cursor_theme || args.cursor_motion)) ||
       (args.from_zoom && ["click", "double_click", "right_click", "drag"].includes(name))) return null;
   switch (name) {

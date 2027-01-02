@@ -11,7 +11,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, wr
 import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { NOT_ON_PLAN_LINE } from "../../../shared/flux-refusal-copy.ts";
 import { ensureDirs } from "../../config.ts";
 import type { RuntimeEvent, SendTurnInput } from "../../contracts.ts";
@@ -42,6 +42,7 @@ const turnCalls: string[] = [];
 const hits: string[] = [];
 /** Catalog fetches the stand-in answered: each new engine process on a cold home fetches once. */
 let catalogFetches = 0;
+const usedCurrentKey: boolean[] = [];
 
 function sse(res: import("node:http").ServerResponse, chunks: Array<Record<string, unknown>>): void {
   res.writeHead(200, { "content-type": "text/event-stream" });
@@ -83,7 +84,10 @@ beforeAll(async () => {
         try { parsed = JSON.parse(body || "{}"); } catch { /* not json */ }
         answered.push(String(parsed.model));
         const tools = Array.isArray(parsed.tools) ? parsed.tools.length : 0;
-        if (tools > 1) turnCalls.push(String(parsed.model));
+        if (tools > 1) {
+          turnCalls.push(String(parsed.model));
+          if (process.env.FLUX_API_KEY) usedCurrentKey.push(req.headers.authorization === `Bearer ${process.env.FLUX_API_KEY}`);
+        }
         hits.push(`responses model=${String(parsed.model)} tools=${tools} bytes=${body.length}`);
         const out = { id: "r1", object: "response", created_at: 1, status: "completed", model: parsed.model,
           output: [{ type: "message", id: "m1", role: "assistant", status: "completed", content: [{ type: "output_text", text: "COLDMODEL_OK", annotations: [] }] }],
@@ -102,7 +106,10 @@ beforeAll(async () => {
         try { parsed = JSON.parse(body || "{}"); } catch { /* not json */ }
         answered.push(String(parsed.model));
         const tools = Array.isArray(parsed.tools) ? parsed.tools.length : 0;
-        if (tools > 1) turnCalls.push(String(parsed.model));
+        if (tools > 1) {
+          turnCalls.push(String(parsed.model));
+          if (process.env.FLUX_API_KEY) usedCurrentKey.push(req.headers.authorization === `Bearer ${process.env.FLUX_API_KEY}`);
+        }
         hits.push(`chat model=${String(parsed.model)} stream=${parsed.stream === true} tools=${tools} bytes=${body.length}`);
         const msg = { id: "c1", object: "chat.completion.chunk", created: 1, model: parsed.model };
         const usage = { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 };
@@ -222,7 +229,7 @@ createInterface({ input: child.stdout }).on("line", (line) => {
 function signedInHome(name: string): string {
   const home = join(root, name);
   mkdirSync(join(home, ".fuigo"), { recursive: true });
-  execFileSync(binary!, ["login", "--provider", "flux"], { input: "fx-fixture-login-only\n", timeout: 30_000, stdio: ["pipe", "ignore", "ignore"],
+  execFileSync(binary!, ["login", "--provider", "flux"], { input: `${["sk", "flux", "F".repeat(43)].join("-")}\n`, timeout: 30_000, stdio: ["pipe", "ignore", "ignore"],
     env: { PATH: process.env.PATH, HOME: home, FUIGO_HOME: join(home, ".fuigo") } });
   expect(existsSync(join(home, ".fuigo", "auth.json"))).toBe(true);
   expect(existsSync(join(home, ".fuigo", "models_cache.json"))).toBe(false);
@@ -232,7 +239,7 @@ function signedInHome(name: string): string {
 /** Turns of one new Fuigo process on `home`, one per entry of `models`, in one conversation (the later ones reuse the warm
  *  process); folder trust is answered as the owner would. */
 async function turnsOn(home: string, models: string[], name: string, modelsBase = base, stopOnWait = false, lingerMs = 0, tapStdin = false, splitAnnouncement = "",
-  more: { resumeCursor?: string; env?: Record<string, string>; conversation?: string; tap?: [mode: "answer" | "hold" | "prior-list" | "catalog-first", value: string]; providerRoute?: ProviderTurnRoute; turn?: Partial<SendTurnInput>; sameSession?: true } = {}) {
+  more: { beforeTurn?: (index: number) => void; resumeCursor?: string; env?: Record<string, string>; conversation?: string; tap?: [mode: "answer" | "hold" | "prior-list" | "catalog-first", value: string]; providerRoute?: ProviderTurnRoute; turn?: Partial<SendTurnInput>; sameSession?: true } = {}) {
   const cwd = join(root, `${more.conversation ?? name}-work`);
   // tapStdin: the same engine behind a pass-through that copies what Murage writes to it, to count the requests it was sent
   const stdinLog = join(root, `${name}-stdin.log`);
@@ -271,6 +278,7 @@ async function turnsOn(home: string, models: string[], name: string, modelsBase 
   let open: string | undefined;
   try {
     for (const model of models) {
+      more.beforeTurn?.(results.length);
       const before = answered.length;
       const turnBefore = turnCalls.length;
       const fetchesBefore = catalogFetches;
@@ -299,9 +307,13 @@ async function turnsOn(home: string, models: string[], name: string, modelsBase 
       const waits = mine.filter((e) => e.type === "item.started" && String((e as { itemId?: string }).itemId).startsWith("models-wait-"));
       const sessionId = mine.flatMap((e) => e.type === "session.started" && e.sessionId ? [e.sessionId] : [])[0];
       open = sessionId ?? open;
-      const sentMethods = existsSync(stdinLog) ? readFileSync(stdinLog, "utf8").split("\n").flatMap((l) => /"method":"([^"]+)"/.exec(l)?.[1] ?? []) : [];
+      const lines = existsSync(stdinLog) ? readFileSync(stdinLog, "utf8").split("\n") : [];
+      const sentMethods = lines.flatMap((l) => /"method":"([^"]+)"/.exec(l)?.[1] ?? []);
+      const opened = lines.find(line => line.includes('"session/new"') || line.includes('"session/load"'));
+      const requested = opened && JSON.parse(opened).params._meta?.modelId;
+      const shown = mine.find(e => e.type === "session.started")?.model;
       const engineOut = existsSync(`${stdinLog}.out`) ? readFileSync(`${stdinLog}.out`, "utf8") : "";
-      results.push({ sessionId, engineOut, sentMethods, visible, setModelsSent: sentSetModel(), completed, late, text, errors, waits, ms, answeredNow: answered.slice(before), turnNow: turnCalls.slice(turnBefore), fetches: catalogFetches - fetchesBefore, seen: hits.join(", ") });
+      results.push({ sessionId, requested, shown, errorKind: mine.find(e => e.type === "runtime.error")?.errorKind, engineOut, sentMethods, visible, setModelsSent: sentSetModel(), completed, late, text, errors, waits, ms, answeredNow: answered.slice(before), turnNow: turnCalls.slice(turnBefore), fetches: catalogFetches - fetchesBefore, seen: hits.join(", ") });
     }
     return results;
   } finally {
@@ -332,6 +344,34 @@ describe.skipIf(process.platform !== "linux" || !binary)("H99 Fuigo cold home, p
     expect(warm.answeredNow, warm.seen).not.toContain("flux-auto");
     expect(warm.text).toContain("COLDMODEL_OK");
   }, 200_000);
+
+  it("pins the saved model on new and resumed chats and shows the model that answered", async () => {
+    const conversation = "saved-choice";
+    const home = signedInHome(conversation);
+    const model = "standin-model";
+    const [first] = await turnsOn(home, [model], "saved-new", base, false, 0, true, "", { conversation });
+    expect(first.sessionId, first.errors).toBeTruthy();
+    const [next] = await turnsOn(home, [model], "saved-load", base, false, 0, true, "", { conversation, resumeCursor: first.sessionId });
+    expect(first.sentMethods).toContain("session/new");
+    expect(next.sentMethods).toContain("session/load");
+    for (const turn of [first, next]) {
+      expect(turn.completed.ok, turn.errors).toBe(true);
+      expect([...new Set(turn.turnNow)]).toEqual([model]);
+      expect(turn.shown).toBe(model);
+    }
+    expect([first.requested, next.requested]).toEqual([model, model]);
+  }, 90_000);
+
+  it("an open conversation follows the replaced Flux key on its next reply", async () => {
+    usedCurrentKey.length = 0;
+    try {
+      const turns = await turnsOn(signedInHome("replacement"), ["standin-model", "standin-model"], "replacement", base, false, 0, false, "", {
+        beforeTurn: n => vi.stubEnv("FLUX_API_KEY", ["sk", "flux", String(n).repeat(40)].join("-")),
+      });
+      expect(turns.map(t => t.completed.ok)).toEqual([true, true]);
+      expect(usedCurrentKey).toEqual([true, true]);
+    } finally { vi.unstubAllEnvs(); }
+  }, 90_000);
 
   it("W6 (H99 HOLD case B) cold home, the owner picks flux-fast: the first turn is not refused and the turn's own model call is flux-fast", async () => {
     const [r] = await turnsOn(signedInHome("fast"), ["flux-fast"], "fast");
@@ -372,6 +412,7 @@ describe.skipIf(process.platform !== "linux" || !binary)("H99 Fuigo cold home, p
     expect(r.completed.ok).toBe(false);
     expect(r.errors).toContain("Fuigo could not switch to the model \"absent-model\"");
     expect(r.answeredNow, r.seen).toEqual([]);
+    expect(r.errorKind).toBe("model_unavailable");
     // the catalog that landed does not name the pick, so the wait passes over it and ends at its bound (ASTRA pass 2: wait for one that names it)
     expect(r.waits).toHaveLength(1);
     expect(r.ms).toBeGreaterThanOrEqual(FUIGO_MODELS_WAIT_MS);
@@ -490,11 +531,33 @@ describe.skipIf(process.platform !== "linux" || !binary)("H99 Fuigo cold home, p
 
   it("FLUXLISTDOWN: later messages of the chat are answered on flux-auto too while the router catalog is unavailable", async () => {
     const { endpoint, env } = outage();
-    const rows = await turnsOn(signedInHome("later-auto-outage"), ["flux-auto", "flux-auto"], "later-auto-outage", endpoint, false, 0, true, "", { env, sameSession: true });
-    for (const r of rows) {
-      expect(r.completed.ok, r.errors || r.seen).toBe(true);
-      expect(r.turnNow, r.seen).toEqual(["flux-auto"]);
-    }
+    vi.stubEnv("MURAGE_ACP_POOL", "1");
+    try {
+      const rows = await turnsOn(signedInHome("later-auto-outage"), ["flux-auto", "flux-auto", "flux-auto"], "later-auto-outage", endpoint, false, 0, true, "", { env, sameSession: true });
+      for (const r of rows) {
+        expect(r.completed.ok, r.errors || r.seen).toBe(true);
+        expect(r.turnNow, r.seen).toEqual(["flux-auto"]);
+        expect(r.sessionId).toBe(rows[0].sessionId);
+        expect(r.waits).toHaveLength(0);
+      }
+      expect(rows[0].sessionId).toBeTruthy();
+      expect(rows[1].engineOut).toContain('"code":-32602');
+      const third = rows[2].sentMethods.slice(rows[1].sentMethods.length);
+      expect(third.filter(method => method.startsWith("session/") || method === "initialize")).toEqual(["session/prompt"]);
+    } finally { vi.unstubAllEnvs(); }
+  }, 150_000);
+
+  it("FLUXLISTDOWN: a refused named pick sends nothing and returning to Flux Auto answers on it", async () => {
+    const { endpoint, env } = outage();
+    const [first, named, back] = await turnsOn(signedInHome("switch-outage"), ["flux-auto", "standin-model", "flux-auto"], "switch-outage", endpoint, false, 0, true, "", { env, sameSession: true });
+    expect(first.turnNow).toEqual(["flux-auto"]);
+    expect(named.completed.ok, named.errors || named.seen).toBe(false);
+    expect(named.errors).toContain('Fuigo could not switch to the model "standin-model"');
+    expect(named.turnNow).toEqual([]);
+    expect(named.sentMethods.slice(first.sentMethods.length)).not.toContain("session/prompt");
+    expect(back.completed.ok, back.errors || back.seen).toBe(true);
+    expect(back.turnNow).toEqual(["flux-auto"]);
+    expect(back.sessionId).toBe(first.sessionId);
   }, 150_000);
 
   it("FLUXLISTDOWN: a chat opened again in a new process is answered on flux-auto while the router catalog is unavailable", async () => {

@@ -178,7 +178,7 @@ describe("applyFluxSurface — the gate", () => {
 });
 
 describe("applyFluxSurface — anthropic (claude)", () => {
-  it("writes the four vars, both auth headers pinned to the Flux key", () => {
+  it("uses the pick without a catalog, both auth headers pinned to the Flux key", () => {
     const env: Record<string, string | undefined> = {};
     const result = applyFluxSurface("claudeAgent", env, "flux-reasoning", KEY);
     expect(result.surface).toBe("anthropic");
@@ -189,8 +189,35 @@ describe("applyFluxSurface — anthropic (claude)", () => {
       ANTHROPIC_AUTH_TOKEN: KEY,
       ANTHROPIC_API_KEY: KEY,
       ANTHROPIC_MODEL: "flux-reasoning",
+      CLAUDE_CODE_MAX_CONTEXT_TOKENS: "129024",
+      ANTHROPIC_DEFAULT_HAIKU_MODEL: "flux-reasoning",
+      ANTHROPIC_DEFAULT_SONNET_MODEL: "flux-reasoning",
+      ANTHROPIC_DEFAULT_OPUS_MODEL: "flux-reasoning",
+      ANTHROPIC_DEFAULT_FABLE_MODEL: "flux-reasoning",
     });
     expect(result.env).toEqual(env);
+  });
+
+  it("uses the Flux context floor for a tier and respects a configured window", () => {
+    const env: NodeJS.ProcessEnv = {};
+    applyFluxSurface("claudeAgent", env, "flux-auto", KEY);
+    expect(env.CLAUDE_CODE_MAX_CONTEXT_TOKENS).toBe("129024");
+    stripRoutingEnv(env);
+    expect(env.CLAUDE_CODE_MAX_CONTEXT_TOKENS).toBeUndefined();
+    env.CLAUDE_CODE_MAX_CONTEXT_TOKENS = "110000";
+    applyFluxSurface("claudeAgent", env, "flux-auto", KEY);
+    expect(env.CLAUDE_CODE_MAX_CONTEXT_TOKENS).toBe("110000");
+  });
+
+  it("strips the background model on Flux without stripping native mappings", () => {
+    const env = { ANTHROPIC_BASE_URL: FLUX_ANTHROPIC_BASE, ANTHROPIC_MODEL: "flux-auto",
+      ANTHROPIC_DEFAULT_HAIKU_MODEL: "flux-fast", ANTHROPIC_DEFAULT_SONNET_MODEL: "flux-auto",
+      ANTHROPIC_DEFAULT_OPUS_MODEL: "flux-auto", ANTHROPIC_DEFAULT_FABLE_MODEL: "flux-auto" };
+    stripRoutingEnv(env);
+    expect(env).toEqual({});
+    const native = { ANTHROPIC_DEFAULT_HAIKU_MODEL: "owner-small" };
+    stripRoutingEnv(native);
+    expect(native.ANTHROPIC_DEFAULT_HAIKU_MODEL).toBe("owner-small");
   });
 
   it("drops a native Anthropic identity first — mutual exclusivity", () => {

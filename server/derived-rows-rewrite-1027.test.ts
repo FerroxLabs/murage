@@ -3,9 +3,10 @@
 //
 // The line and turn indexes name messages by their row number (branch-index.ts). What a rewrite of the file does to those numbers, and what is
 // proven afterwards: every line of every chat, not a sample; and a proof that did not come about (an error, a stop) is never taken as good.
-import { mkdirSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { Worker } from "node:worker_threads";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { removeTempDirSync } from "./testing/cleanup.ts";
 
@@ -17,7 +18,8 @@ const { dropThread, LINE_TEXT } = await import("./branch-index.ts");
 const { lineageBackfillSlice, lineageCertProgress, resetLineageBackfillForTest, setLineageSeedCommitForTest } = await import("./memory/lineage-backfill.ts");
 const { buildLegacyHistory, markUpgraded } = await import("./memory/testing/legacy-history-fixture.ts");
 const { reclaimRootSetsWhenIdle, setReadTimeJudgeRetired } = await import("./memory/root-set-reclaim.ts");
-const { clearFreedPages } = await import("./memory/root-set-compaction.ts");
+const { clearFreedPages, forgetVacuumOwed } = await import("./memory/root-set-compaction.ts");
+const { foldLogWithin } = await import("./sqlite-checkpoint.ts");
 
 let seeds = 0;
 setLineageSeedCommitForTest(() => ++seeds);
@@ -84,6 +86,44 @@ it("the same after the forget's rewrite", async () => {
   db.exec("DELETE FROM transcript_index_state WHERE name LIKE '%vacuum%'");
   expect(await clearFreedPages(db, { freeDiskBytes: () => Number.MAX_SAFE_INTEGER })).toBe(true);
   expect(wrong(db)).toBe(0);
+}, 120_000);
+
+it("the forget's rewrite is in the file, and out of the log, when it reports, also with the server's copier busy on that log", async () => {
+  const db = owing(["here", "there"], 400), file = join(DATA_DIR, "messages.db"), words = "cobalt spindles";
+  // enough to copy that a pass of the copier is still running when the rewrite is through, then words on freed pages at the end of the file
+  db.exec("CREATE TABLE fixture_filler(b BLOB); CREATE TABLE fixture_freed(b TEXT)");
+  const fill = db.prepare("INSERT INTO fixture_filler VALUES(randomblob(1048576))"); for (let n = 0; n < 96; n++) fill.run();
+  db.prepare("INSERT INTO fixture_freed VALUES(?)").run(`${words} `.repeat(4_000));
+  db.exec("PRAGMA secure_delete=OFF; DELETE FROM fixture_freed; PRAGMA secure_delete=ON; DELETE FROM transcript_index_state WHERE name LIKE '%vacuum%'");
+  expect(foldLogWithin(db, 30_000), "setup: folded").toBe(true);
+  expect(readFileSync(file).includes(words), "setup: the words are on freed pages").toBe(true);
+  // the server's copier (wal-maintenance.ts) as SQLite sees it: passive passes on a connection of its own, in a thread of its own
+  const flags = new Int32Array(new SharedArrayBuffer(8));
+  const copier = new Worker(`const { workerData: { file, flags } } = require("node:worker_threads"), { DatabaseSync } = require("node:sqlite");
+    const db = new DatabaseSync(file), pass = db.prepare("PRAGMA wal_checkpoint(PASSIVE)");
+    while (!Atomics.load(flags, 0)) { pass.get(); Atomics.store(flags, 1, 1); Atomics.wait(flags, 0, 0, 1); }
+    db.close();`, { eval: true, workerData: { file, flags } });
+  const ended = new Promise(resolve => copier.once("exit", resolve));
+  try {
+    await expect.poll(() => Atomics.load(flags, 1), { timeout: 10_000 }).toBe(1);
+    const cleared = await clearFreedPages(db, { freeDiskBytes: () => Number.MAX_SAFE_INTEGER });
+    const log = existsSync(`${file}-wal`) ? statSync(`${file}-wal`).size : 0;
+    // (the mark that the rewrite is done is written after it: a few pages, never the rewrite's own 96 MB)
+    expect({ cleared, rewriteInLog: log > 1_048_576, words: readFileSync(file).includes(words) }).toEqual({ cleared: true, rewriteInLog: false, words: false });
+  } finally { Atomics.store(flags, 0, 1); Atomics.notify(flags, 0); await ended; }
+}, 120_000);
+
+it("a write lock that passes just after the forget's rewrite is waited out: the rewrite counts as done", async () => {
+  const db = owing(["here", "there"], 12);
+  db.exec("DELETE FROM transcript_index_state WHERE name LIKE '%vacuum%'");
+  const other = new DatabaseSync(join(DATA_DIR, "messages.db"), { timeout: 5_000 });
+  let freed: Promise<void> | undefined;
+  try {
+    const cleared = await clearFreedPages(db, { freeDiskBytes: () => Number.MAX_SAFE_INTEGER, hold: on => {
+      if (!on) { other.exec("BEGIN IMMEDIATE"); freed = new Promise(resolve => setTimeout(() => { other.exec("COMMIT"); resolve(); }, 1_500)); }
+    } });
+    expect({ lockMet: freed !== undefined, cleared, owed: forgetVacuumOwed(db) }).toEqual({ lockMet: true, cleared: true, owed: false });
+  } finally { await freed; other.close(); }
 }, 120_000);
 
 it("a check that fails is not a check that passed: the next start fills the index again", async () => {

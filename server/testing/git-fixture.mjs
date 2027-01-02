@@ -9,6 +9,27 @@ import { safeWipeSync } from './safe-wipe.mjs';
 
 const sourceRoot = fileURLToPath(new URL('../../', import.meta.url));
 const generated = new Set(['.git', '.v101-ref', '.v102-ref', '.vrel-ref', '.v120-ref', '.v125-ref', 'node_modules', 'dist', 'dist-server', 'dist-native', 'dist-companion', '.test-tmp', 'test-results', 'playwright-report', '.vite', '.cache']);
+const checkedPath = path => {
+  if (!path || /^[\\/]|^[A-Za-z]:/.test(path) || path.split(/[\\/]/).includes('..')) throw new Error('Invalid fixture inventory path');
+  return path;
+};
+
+export function archiveFixtureFiles(source) {
+  const manifest = join(source, 'server/testing/.git-ls-files.fixture');
+  if (existsSync(manifest)) return [...new Set(readFileSync(manifest, 'utf8').split('\0').filter(Boolean).map(checkedPath))];
+  const files = [];
+  const walk = (path = '') => {
+    for (const entry of readdirSync(join(source, path), { withFileTypes: true })) {
+      if (generated.has(entry.name)) continue;
+      const next = path ? `${path}/${entry.name}` : entry.name;
+      if (next === 'release') continue; // Top-level packaging output, never apps/mobile source sets.
+      if (entry.isDirectory()) walk(next);
+      else if (entry.isSymbolicLink() || entry.isFile()) files.push(next);
+    }
+  };
+  walk();
+  return files;
+}
 
 // contents: false records every file's name and mode but stores no copy of its text in Git. For an audit that asks Git only for the
 // list of files and reads them from disk; `git show` and `git diff` have nothing to compare with there.
@@ -22,7 +43,7 @@ export function gitFixture(files, { sourceRoot: source = sourceRoot, contents = 
   const git = (...args) => execFileSync('git', args, { cwd: root, env, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
   const made = new Set();
   const copy = path => {
-    if (!path || path.startsWith('/') || path.split(/[\\/]/).includes('..') || /^[A-Za-z]:/.test(path)) throw new Error('Invalid fixture inventory path');
+    checkedPath(path);
     const folder = dirname(join(root, path));
     if (!made.has(folder)) { mkdirSync(folder, { recursive: true }); made.add(folder); }
     const stat = lstatSync(join(source, path));
@@ -30,28 +51,13 @@ export function gitFixture(files, { sourceRoot: source = sourceRoot, contents = 
     else if (stat.isDirectory()) mkdirSync(join(root, path), { recursive: true });
     else copyFileSync(join(source, path), join(root, path));
   };
-  const walk = (path = '') => {
-    for (const entry of readdirSync(join(source, path), { withFileTypes: true })) {
-      if (generated.has(entry.name)) continue;
-      const next = path ? `${path}/${entry.name}` : entry.name;
-      if (next === 'release') continue; // Top-level packaging output, never apps/mobile source sets.
-      if (entry.isDirectory()) walk(next);
-      else if (entry.isSymbolicLink()) {
-        mkdirSync(dirname(join(root, next)), { recursive: true });
-        symlinkSync(readlinkSync(join(source, next)), join(root, next));
-      } else if (entry.isFile()) copy(next);
-    }
-  };
   try {
-    const manifest = join(source, 'server/testing/.git-ls-files.fixture');
     let tracked = files;
     if (tracked === undefined) {
       try { tracked = execFileSync('git', ['ls-files', '-z', '--cached'], { cwd: source, env, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 }).split('\0').filter(Boolean); }
       catch { /* An archive has no Git index; use its captured inventory below. */ }
     }
-    if (tracked !== undefined) tracked.forEach(copy);
-    else if (existsSync(manifest)) readFileSync(manifest, 'utf8').split('\0').filter(Boolean).forEach(copy);
-    else walk();
+    (tracked ?? archiveFixtureFiles(source)).forEach(copy);
     git('init', '--quiet');
     const privateConfig = join(root, '.git', 'fixture-config');
     renameSync(config, privateConfig);

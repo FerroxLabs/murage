@@ -90,8 +90,8 @@ async function scheduledWorkflow(noLimits: boolean) {
       expect(probes).toBe(0); expect(failedCalls).toBe(0); expect(completedCalls).toBe(0);
       const messages = await waitFixtureToolReply(() => api("GET", `/api/threads/${failed.threadId}/messages?limit=100`));
       // MAIN RULING INT-CONFLICT-DEFAULT 0122d6cc014 4bf46fd662f: a known lapsed account names its alias and the reconnect path.
-      expect(JSON.stringify(messages.body)).toContain("Reconnect Buffer (work) in App Settings → Connections → Connected apps.");
-      expect(messages.body.messages.filter((m: any) => m.role === "bot" && m.kind === "text").map((m: any) => m.text)).toContain("custom tool said: Reconnect Buffer (work) in App Settings → Connections → Connected apps.");
+      expect(JSON.stringify(messages.body)).toContain("Reconnect Buffer (work) in Settings → Connected apps.");
+      expect(messages.body.messages.filter((m: any) => m.role === "bot" && m.kind === "text").map((m: any) => m.text)).toContain("custom tool said: Reconnect Buffer (work) in Settings → Connected apps.");
       expect(messages.body.messages.filter((m: any) => m.card || m.secret || m.connector)).toHaveLength(0);
       expect(failed.error).toBeUndefined();
       evidence.push({ noLimitsRun: failed, messages: messages.body, probes, failedCalls, completedCalls });

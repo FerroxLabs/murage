@@ -1,7 +1,7 @@
 import { removeTempDirSync } from "../testing/cleanup.ts";
 import { afterEach, describe, expect, it } from "vitest";
 import { compileDenySpec, testTools } from "./test-support.ts";
-import { mkdtempSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, statSync, symlinkSync, unlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import net from "node:net";
@@ -15,14 +15,17 @@ function fixture() {
   const dir = mkdtempSync(join(tmpdir(), "native-deny-socket-"));
   cleanups.push(async () => { removeTempDirSync(dir); });
   const session = createNativeDenySession({ turnId: "t", engine: "codex", onTamper: () => {}, log: () => {}, tools: testTools, generation: 1, policyHash: sha256("p"), spec: compileDenySpec({ selfPaths: [dir] }), cwd: dir, home: dir, shell: { path: "/bin/bash", mode: "command" }, envSha256: sha256("env") });
-  return { session, path: nativeDenySocketPath(dir), envFile: join(dir, "gate.env") };
+  return { dir, session, path: nativeDenySocketPath(dir), envFile: join(dir, "gate.env") };
 }
 
 describe("native deny isolated transport fixture", () => {
   it("binds a full roundtrip, denies wipe and retires on close; socket down is deny (M3)", async () => {
     const f = fixture(); const server = await startNativeDenySocket(f.session, f); cleanups.push(server.close);
-    expect(statSync(f.envFile).mode & 0o777).toBe(0o600);
-    expect(statSync(f.path).mode & 0o777).toBe(0o600);
+    expect(existsSync(f.envFile)).toBe(true);
+    if (process.platform !== "win32") {
+      expect(statSync(f.envFile).mode & 0o777).toBe(0o600);
+      expect(statSync(f.path).mode & 0o777).toBe(0o600);
+    }
     const req = makeNativeDenyRequest(f.session, "exec_command", { cmd: "echo ok" });
     expect((await requestNativeDeny(f.path, req)).allow).toBe(true);
     expect((await requestNativeDeny(f.path, req)).allow).toBe(false);
@@ -30,6 +33,23 @@ describe("native deny isolated transport fixture", () => {
     await server.close();
     expect((await requestNativeDeny(f.path, makeNativeDenyRequest(f.session, "exec_command", { cmd: "echo ok" }))).allow).toBe(false);
     expect(f.session.retired).toBe(true);
+  });
+  it("refuses to create the environment file outside the reserved directory", async () => {
+    const f = fixture(), { envFile } = fixture();
+    const opening = startNativeDenySocket(f.session, { path: f.path, envFile }).then(server => { cleanups.push(server.close); });
+    await expect(opening).rejects.toThrow("transport path absent from deny spec");
+    expect(existsSync(envFile)).toBe(false);
+  });
+  it("refuses an environment file whose physical directory is outside the reservation", async () => {
+    const f = fixture(), outside = fixture();
+    const link = join(f.dir, "linked");
+    mkdirSync(join(outside.dir, "private"), { mode: 0o700 });
+    symlinkSync(outside.dir, link, process.platform === "win32" ? "junction" : "dir");
+    cleanups.push(async () => { unlinkSync(link); });
+    const envFile = join(link, "private", "gate.env");
+    const opening = startNativeDenySocket(f.session, { path: f.path, envFile }).then(server => { cleanups.push(server.close); });
+    await expect(opening).rejects.toThrow("transport path absent from deny spec");
+    expect(existsSync(join(outside.dir, "private", "gate.env"))).toBe(false);
   });
   it("fails closed on truncated or malformed JSON, multiple frames and disconnected clients", async () => {
     const f = fixture(); const server = await startNativeDenySocket(f.session, f); cleanups.push(server.close);

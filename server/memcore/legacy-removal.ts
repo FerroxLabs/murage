@@ -4,6 +4,7 @@
 // Owners: this step and its callers = q1026-memhold-build; design = q1026-memhold-redesign; approval and fold = laptop MAIN.
 import type { DatabaseSync } from "node:sqlite";
 import { forgetRowsInTransaction } from "./index.ts";
+import { WHOLE_RECORD_TOMB } from "../memory/line-keys.ts";
 import { markLegacyPurgeOwed } from "./legacy-v14.ts";
 import { DENIED_PLACE } from "../memory/deny.ts";
 import { withSecureDelete } from "../secure-delete.ts";
@@ -36,7 +37,7 @@ export function removeCoveredLegacyNotes(core:DatabaseSync,legacy:DatabaseSync):
   if(!archived.length&&!keys.length)return {notes:0,records:0};
   if(!has(legacy,"memory_tombstones")||!has(legacy,"memory_sources")||!has(legacy,"memory_deny"))throw Object.assign(new Error("MEMORY_LEGACY_REMOVAL_LEDGER_UNREADABLE"),{status:503});
   const covered=new Set<string>();
-  const recordGone=legacy.prepare("SELECT 1 FROM memory_tombstones WHERE target_type='record' AND target_id=? AND (revision IS NULL OR revision=?) LIMIT 1");
+  const recordGone=legacy.prepare(`SELECT 1 FROM memory_tombstones WHERE target_type='record' AND target_id=? AND (revision IS NULL OR revision=?) AND ${WHOLE_RECORD_TOMB} LIMIT 1`);
   for(const record of archived){const key=legacyKey(record);if(key&&recordGone.get(key.id,key.version))covered.add(record);}
   const sourceGone=legacy.prepare(`SELECT CASE WHEN s.id IS NULL OR s.state='deleted' OR ${DENIED_PLACE("s")} THEN 1
     WHEN EXISTS (SELECT 1 FROM memory_tombstones t WHERE t.target_type='source' AND t.target_id=k.id AND (t.revision IS NULL OR t.revision=k.rev)) THEN 1 ELSE 0 END AS gone

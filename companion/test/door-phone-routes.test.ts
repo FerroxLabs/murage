@@ -245,22 +245,27 @@ describe("SC01/SC02 through the real doors", () => {
     expect((await fetch(base + "/api/phones/offered", { headers })).status).toBe(404);
   });
   for (const door of ["device", "browser"] as const) {
-    it.each(["GET", "POST"])(`Check and continue through the ${door} door preserves the thread and sender on %s`, async method => {
+    it.each([
+      ["Check and continue", "GET", "earlier-run"],
+      ["Check and continue", "POST", "earlier-run"],
+      ["Read the starting account", "GET", "start-route"],
+    ] as const)(`%s through the ${door} door preserves the thread and sender on %s`, async (_label, method, route) => {
       const base = `http://127.0.0.1:${door === "device" ? devicePort : browserPort}`;
-      const path = "/api/bots/bot_1/earlier-run";
+      const path = `/api/bots/bot_1/${route}`;
       const url = method === "GET" ? path + "?threadId=t1" : path;
       const body = method === "GET" ? undefined : JSON.stringify({ threadId: "t1" });
       const paired: Record<string, string> = door === "device" ? { authorization: `Bearer ${BEARER}` } : { cookie };
       const demo: Record<string, string> = door === "device" ? { authorization: `Bearer ${BEARER}_demo` } : { cookie: demoCookie };
       const headers: Record<string, string> = { "content-type": "application/json" };
       if (door === "browser") Object.assign(headers, { origin: base, "sec-fetch-site": "same-origin" });
-      const request = (auth: Record<string, string>, target = url, verb = method) => fetch(base + target, {
+      const request = (auth: Record<string, string>, target = url, verb: string = method) => fetch(base + target, {
         method: verb, body, headers: { ...headers, ...auth },
       });
       expect((await request({})).status).toBe(401);
       expect((await request(demo)).status).toBe(404);
       expect((await request(paired, path + "/extra")).status).toBe(404);
       expect((await request(paired, path, "PUT")).status).toBe(404);
+      if (route === "start-route") expect((await request(paired, url, "POST")).status).toBe(404);
       expect(seen).toEqual([]);
       expect((await request(paired)).status).toBe(200);
       expect(seen.map(s => [s.method, s.url, s.body])).toEqual([[method, url, body ?? ""]]);

@@ -520,7 +520,7 @@ it('room Stop names the speaker turn and reports a withheld engine close', async
     expect.soft(world.rpc().some(r => r.method === 'session/cancel')).toBe(false);
     expect(await stop(lane.startedAt)).toMatchObject({ status: 409, body: { code: 'provider_stop_unconfirmed' } });
     expect(world.rpc().some(r => r.method === 'session/cancel')).toBe(true);
-    const presses = readFileSync(world.fixture.info.logPath, 'utf8').split('\n').filter(line => line.includes('[stop]'));
-    expect(presses).toEqual(['stale', 'unconfirmed'].map(result => `[stop] actor=desktop group=${group.id} thread=${threadId} result=${result}`));
+    await expect.poll(() => readFileSync(world.fixture.info.logPath, 'utf8').split('\n').filter(line => line.includes('[stop]')))
+      .toEqual(['stale', 'unconfirmed'].map(result => `[stop] actor=desktop group=${group.id} thread=${threadId} result=${result}`));
   } finally { await world.fixture.close(); }
 }, 120_000);

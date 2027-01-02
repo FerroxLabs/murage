@@ -61,12 +61,14 @@ const shotDir = (fallback: string) => { const dir = process.env.NAV_SHOTS_DIR ||
 const settings = (page: Page) => page.getByRole("dialog", { name: "Settings", exact: true });
 const noSideScroll = (page: Page) => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth);
 
-async function start(page: Page, width: number, height: number, skin = "dark") {
+async function start(page: Page, width: number, height: number, skin = "dark", floating = true) {
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.setViewportSize({ width, height });
   // The email gate key makes this an install that has run before, which keeps
   // the density it showed; the 0.1.62 default (Names and last message at 280px) is set here.
   await page.addInitScript((value) => { localStorage.setItem("murage-email-gate", "skipped"); localStorage.setItem("help.seen.chat.level-chip", "1"); localStorage.setItem("murage-flux-invite-dismissed", "1"); localStorage.setItem("murage-skin", value); localStorage.setItem("murage.settings.mode", "advanced"); if (!localStorage.getItem("murage.sidebarDensity")) localStorage.setItem("murage.sidebarDensity", "compact"); }, skin);
+  // The dialog has its own grouped bot rows and scrolling. Fresh desktops now open Settings as a page.
+  if (floating) await page.addInitScript(() => localStorage.setItem("murage.settings.frame", "off"));
   await page.goto(origin);
   await expect(page.getByRole("complementary", { name: "Bots and navigation" })).toBeAttached({ timeout: 60_000 });
   // Juno is in no team, so every layout shows this bot (on Pictures only a team is behind Groups)
@@ -77,8 +79,9 @@ async function start(page: Page, width: number, height: number, skin = "dark") {
 async function scrollShape(page: Page) {
   const dialog = settings(page);
   return dialog.evaluate((element) => {
-    const nav = element.querySelector("nav")!;
-    const page = element.querySelector(".overflow-y-auto:not(nav)") as HTMLElement;
+    const nav = element.querySelector<HTMLElement>('nav:has([data-settings-section])')!;
+    const selector = element.querySelector<HTMLSelectElement>('nav select');
+    const page = element.querySelector<HTMLElement>(".overflow-y-auto:not(nav)")!;
     const style = getComputedStyle(element);
     return {
       dialogClips: style.overflowX === "clip" && style.overflowY === "clip",
@@ -87,7 +90,7 @@ async function scrollShape(page: Page) {
       // The Bots group stays closed until asked, so the app's own list (title, search, groups and pages) does not grow with the bots.
       botRows: nav.querySelectorAll("[data-settings-bot]").length,
       navOverflowY: getComputedStyle(nav).overflowY,
-      navOverflowX: getComputedStyle(nav).overflowX,
+      selectorFits: !!selector && selector.scrollWidth <= selector.clientWidth + 1,
       pageOverflowY: getComputedStyle(page).overflowY,
     };
   });
@@ -108,6 +111,7 @@ for (const [width, height] of [[1440, 900], [1280, 720], [1280, 560]] as const) 
   expect(places.map((place) => place.left)).toEqual([...places.map((place) => place.left)].sort((a, b) => a - b));
   await expect(sidebar.locator("[data-sidebar-place]")).toHaveCount(0);
   await expect(sidebar).toHaveCSS("width", "280px");
+  await expect(sidebarDoor(sidebar, "routines")).toHaveAttribute("title", "What your bots do on a schedule");
   await expect(sidebar.getByRole("button", { name: "Tools", exact: true })).toHaveCount(0);
   await page.screenshot({ path: join(dir, `sidebar-${width}x${height}.png`) });
 
@@ -115,7 +119,7 @@ for (const [width, height] of [[1440, 900], [1280, 720], [1280, 560]] as const) 
   await accountMenuTrigger(sidebar).click();
   const menu = page.getByRole("menu", { name: "Your menu" });
   await expect(menu).toBeVisible();
-  await expect(menu.getByRole("menuitem")).toHaveText([/Health/, /About me/, /Phone/, /Files/, /Connected apps/, /Team map/, ...(HAS_WHATS_NEW ? [/What's new/] : []), /^Murage \d/, /Keyboard shortcuts/, /Get set up/, /Settings/]);
+  await expect(menu.getByRole("menuitem")).toHaveText([/Health/, /About me/, /Files/, /Connected apps/, /Team map/, /Phone/, /^More$/, /^Murage settings/]);
   await expect(menu.getByRole("menuitem").first()).toBeFocused();
   await page.keyboard.press("ArrowDown");
   await expect(menu.getByRole("menuitem").nth(1)).toBeFocused();
@@ -123,19 +127,26 @@ for (const [width, height] of [[1440, 900], [1280, 720], [1280, 560]] as const) 
   await page.keyboard.press("Escape");
   await expect(menu).toHaveCount(0);
   await expect(accountMenuTrigger(sidebar)).toBeFocused();
+  await accountMenuTrigger(sidebar).click();
+  await menu.getByRole("menuitem", { name: "More", exact: true }).click();
+  const more = menu.getByRole("menu", { name: "More", exact: true });
+  await expect(more.getByRole("menuitem")).toHaveText([...(HAS_WHATS_NEW ? [/What's new/] : []), /Keyboard shortcuts/, /Get set up/, /^Murage \d/]);
+  await page.keyboard.press("Escape");
+  await expect(more).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await expect(menu).toHaveCount(0);
 
   // Settings: grouped, the list and the page scroll apart, the dialog never
   await page.keyboard.press("ControlOrMeta+,");
   await expect(settings(page)).toBeVisible();
   const nav = settings(page).getByRole("navigation", { name: "Settings sections" });
-  // Cross the heading between Keys & engines and Tools & access.
-  await nav.getByRole("button", { name: "Usage", exact: true }).focus();
+  // Cross the heading between What bots can use and Reach your bots.
+  await nav.getByRole("button", { name: "MCP servers", exact: true }).focus();
   await page.keyboard.press("ArrowDown");
-  await expect(nav.getByRole("button", { name: "Tools", exact: true })).toBeFocused();
-  // 1.0.26 H17: Overview on its own, then the five approved headings (v10 rail); Advanced mode is on here
-  await expect(nav.getByRole("group")).toHaveCount(6);
-  await expect(nav.getByRole("group", { name: "Keys & engines" }).getByRole("button")).toHaveText(["Models & engines", "Search, images and dictation", "Usage"]);
-  await expect(nav.getByRole("group", { name: "Tools & access" }).getByRole("button")).toHaveText(["Tools", "Connected apps", "Computer & browser"]);
+  await expect(nav.getByRole("button", { name: "Your phone", exact: true })).toBeFocused();
+  await expect(nav.getByRole("group")).toHaveCount(7);
+  await expect(nav.getByRole("group", { name: "AI", exact: true }).getByRole("button")).toHaveText(["Flux Router", "AI subscriptions", "Usage and cost", "Who pays", "API keys", "Engines", "Local models"]);
+  await expect(nav.getByRole("group", { name: "What bots can use" }).getByRole("button")).toHaveText(["Connected apps", "Skills", "Browser", "Computer", "Web, images and built-in tools", "MCP servers"]);
   const shape = await scrollShape(page);
   expect(shape).toMatchObject({ dialogClips: true, dialogFits: true, navOverflowY: "auto", pageOverflowY: "auto" });
   // the ten fixture bots plus the one starter bot every fresh data dir gets (Store.seedIfEmpty, server/index.ts): five rows under
@@ -153,22 +164,21 @@ for (const [width, height] of [[1440, 900], [1280, 720], [1280, 560]] as const) 
   // Up/Down move between sections; headings are not stops
   await nav.getByRole("button", { name: "General", exact: true }).focus();
   await page.keyboard.press("ArrowDown");
-  await expect(nav.getByRole("button", { name: "Backups", exact: true })).toBeFocused();
-  await nav.getByRole("button", { name: "Phone and other devices", exact: true }).focus();
+  await expect(nav.getByRole("button", { name: "Backups and storage", exact: true })).toBeFocused();
+  await nav.getByRole("button", { name: "Your phone", exact: true }).focus();
   await page.keyboard.press("ArrowDown");
-  await expect(nav.getByRole("button", { name: "Calls", exact: true })).toBeFocused();
+  await expect(nav.getByRole("button", { name: "Your other computers", exact: true })).toBeFocused();
 
   // the last section is reachable at every height, the header stays put
-  const experimental = nav.getByRole("button", { name: "About & help", exact: true });
-  await experimental.scrollIntoViewIfNeeded();
-  await experimental.click();
-  await expect(experimental).toHaveAttribute("aria-current", "page");
+  const repair = nav.getByRole("button", { name: "Health and repair", exact: true });
+  await repair.scrollIntoViewIfNeeded();
+  await repair.click();
+  await expect(repair).toHaveAttribute("aria-current", "page");
   await expect(settings(page).getByRole("button", { name: "Close settings" })).toBeInViewport();
   await page.screenshot({ path: join(dir, `settings-bottom-${width}x${height}.png`) });
 
-  // Images: two levels deep, Setup and Library tabs; its page scrolls alone. The page is named Search, images and dictation
-  // (settings.page.webSearch, since 584db7c3a, settings shell B: 14 pages under six headings).
-  await nav.getByRole("button", { name: "Search, images and dictation", exact: true }).click();
+  // Images has Setup and Library tabs in Web, images and built-in tools.
+  await nav.getByRole("button", { name: "Web, images and built-in tools", exact: true }).click();
   await expect(settings(page).getByRole("tab", { name: "Setup" })).toHaveAttribute("aria-selected", "true");
   await expect(settings(page).locator('#image-settings-heading').getByRole('region', { name: 'Image generation', exact: true })).toBeVisible();
   await page.screenshot({ path: join(dir, `settings-images-${width}x${height}.png`) });
@@ -179,29 +189,30 @@ for (const [width, height] of [[1440, 900], [1280, 720], [1280, 560]] as const) 
   const search = settings(page).getByRole("textbox", { name: "Search settings" });
   // (1.0.3: search lists cards and rows, each with the page it lives on)
   await search.fill("tavily");
-  await expect(settings(page).locator('[data-settings-result="webSearch.search"]')).toContainText("Search, images and dictation");
+  await expect(settings(page).locator('[data-settings-result="webSearch.search"]')).toContainText("Web, images and built-in tools");
   await search.fill("vps");
-  await expect(settings(page).locator('[data-settings-result="companion.vps"]')).toContainText("Computer & browser");
+  await expect(settings(page).locator('[data-settings-result="companion.vps"]')).toContainText("Computer");
   await search.fill("");
   expect(await noSideScroll(page)).toBe(true);
 });
 
 test("Settings > General > Appearance picks the sidebar density", async ({ page }, info) => {
   const dir = shotDir(info.outputPath("shots"));
-  await start(page, 1440, 900);
+  await start(page, 1440, 900, "dark", false);
+  const frame = page.locator("[data-settings-frame]");
   const sidebar = await openSidebar(page);
   await sidebar.getByRole("button", { name: "App settings", exact: true }).click();
-  await settings(page).getByRole("navigation").getByRole("button", { name: "General", exact: true }).click();
+  await frame.getByRole("navigation").getByRole("button", { name: "General", exact: true }).click();
   // The composed General page keeps density with Appearance, including in Simple mode.
-  await expect(settings(page).locator("#sidebar-density-heading")).toBeVisible();
-  const density = settings(page).getByRole("radiogroup", { name: "Sidebar" });
-  await expect(density.getByRole("radio", { name: "Names and last message" })).toHaveAttribute("aria-checked", "true");
-  await density.getByRole("radio", { name: "Pictures only" }).click();
+  await expect(frame.locator("#sidebar-density-heading")).toBeVisible();
+  const density = frame.getByRole("radiogroup", { name: "Sidebar shows", exact: true });
+  await expect(density.getByRole("radio", { name: "Two lines", exact: true })).toHaveAttribute("aria-checked", "true");
+  await density.getByRole("radio", { name: "Pictures", exact: true }).click();
   await expect(sidebar).toHaveCSS("width", "72px");
   await density.getByRole("radio", { name: "Names", exact: true }).click();
   await expect(sidebar).toHaveCSS("width", "280px");
   await page.screenshot({ path: join(dir, "settings-appearance-1440x900.png") });
-  await density.getByRole("radio", { name: "Names and last message" }).click();
+  await density.getByRole("radio", { name: "Two lines", exact: true }).click();
   await expect(sidebar).toHaveCSS("width", "280px");
 });
 
@@ -212,7 +223,7 @@ test("a narrow desktop window folds the sidebar to the rail, and one click opens
   await expect(sidebar).toHaveCSS("width", "72px");
   // the doors stay on the rail as icons, named and with their tooltip
   for (const [door] of DOORS) await expect(sidebarDoor(sidebar, door)).toBeVisible();
-  await expect(sidebarDoor(sidebar, "routines")).toHaveAttribute("title", "What your bots do on a schedule");
+  await expect(sidebarDoor(sidebar, "routines")).toHaveAttribute("title", "Routines");
   await expect(sidebarDoor(sidebar, "routines")).toHaveAccessibleName("Routines");
   expect(await noSideScroll(page)).toBe(true);
   await page.screenshot({ path: join(dir, "sidebar-rail-900x600.png") });
@@ -247,30 +258,30 @@ for (const skin of ["dark", "light"]) test(`phone: drawer, strip and Settings sh
   const menuBox = (await menu.boundingBox())!;
   expect(menuBox.x + menuBox.width).toBeLessThanOrEqual(390);
   await page.screenshot({ path: join(dir, `you-menu-390x844-${skin}.png`) });
-  await menu.getByRole("menuitem", { name: /^Settings/ }).click();
+  await menu.getByRole("menuitem", { name: /^Murage settings/ }).click();
 
   const dialog = settings(page);
   await expect(dialog).toBeVisible();
   const sheet = (await dialog.boundingBox())!;
   expect(sheet.width).toBe(390);
   const shape = await scrollShape(page);
-  expect(shape).toMatchObject({ dialogClips: true, dialogFits: true, navOverflowX: "auto", pageOverflowY: "auto" });
-  // the phone keeps Search and one page selector side by side (the locked mockup); the chips of the desktop list are hidden
+  expect(shape).toMatchObject({ dialogClips: true, dialogFits: true, selectorFits: true, pageOverflowY: "auto" });
+  // the phone keeps Search in the header and one page selector; the chips of the desktop list are hidden
   const nav = dialog.getByRole("navigation", { name: "Settings sections" });
   const select = nav.getByRole("combobox", { name: "Settings page", exact: true });
   await expect(select).toBeVisible();
-  await expect(nav.getByRole("searchbox").or(nav.locator("#settings-search"))).toBeInViewport();
-  await expect(nav.getByRole("button", { name: "Usage", exact: true })).toBeHidden();
+  await expect(dialog.locator("header #settings-search")).toBeInViewport();
+  await expect(nav.getByRole("button", { name: "Usage and cost", exact: true })).toBeHidden();
   expect((await select.boundingBox())!.height).toBeGreaterThanOrEqual(44);
   await page.screenshot({ path: join(dir, `settings-390x844-${skin}.png`) });
-  await select.selectOption({ label: "Usage" });
+  await select.selectOption({ label: "Usage and cost" });
   await expect(select).toHaveValue("usage");
   expect(await noSideScroll(page)).toBe(true);
   await page.screenshot({ path: join(dir, `settings-usage-390x844-${skin}.png`) });
   // A long name is shortened at a word boundary in the selector, so pick by value and read the full name from the option.
-  await select.selectOption("webSearch");
-  await expect(select).toHaveValue("webSearch");
-  await expect(select.locator('option[value="webSearch"]')).toHaveAttribute("aria-label", "Search, images and dictation");
+  await select.selectOption("tools");
+  await expect(select).toHaveValue("tools");
+  await expect(select.locator('option[value="tools"]')).toHaveAttribute("aria-label", "Web, images and built-in tools");
   await page.screenshot({ path: join(dir, `settings-images-390x844-${skin}.png`) });
   expect(await noSideScroll(page)).toBe(true);
 });

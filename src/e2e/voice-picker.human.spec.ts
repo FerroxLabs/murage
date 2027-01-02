@@ -46,12 +46,12 @@ test.beforeAll(async () => {
       resolveId(id) { if (id === "/__voices.js") return "\0voice-picker-fixture"; },
       load(id) {
         if (id !== "\0voice-picker-fixture") return;
-        return `import React from 'react';import {createRoot} from 'react-dom/client';import {VoiceSettings} from '/src/components/VoiceSettings.tsx';import {speaker} from '/src/lib/tts/index.ts';import '/src/styles.css';
+        return `import React from 'react';import {createRoot} from 'react-dom/client';import {VoiceSettings} from '/src/components/VoiceSettings.tsx';import {speaker} from '/src/lib/tts/index.ts';import '/src/styles.css';import '/src/components/bot-pages/bot-look.css';
 const skin=new URLSearchParams(location.search).get('skin')||'light';
 document.documentElement.setAttribute('data-skin',skin);
 window.__patches=[];window.__speaker=speaker;
 function Surface(){const [bot,setBot]=React.useState({id:'voice-proof-bot',name:'Nova',voice:'nova',voiceProvider:'flux',speakReplies:false});
-return React.createElement('main',{style:{maxWidth:640,margin:'0 auto',padding:16}},React.createElement(VoiceSettings,{bot,onPatch:(patch)=>{window.__patches.push(patch);setBot(b=>({...b,...patch}));}}));}
+return React.createElement('main',{style:{height:'100%',overflowY:'auto',maxWidth:640,margin:'0 auto',padding:16}},React.createElement(VoiceSettings,{bot,onPatch:(patch)=>{window.__patches.push(patch);setBot(b=>({...b,...patch}));}}));}
 createRoot(document.getElementById('root')).render(React.createElement(Surface));`;
       },
       configureServer(server) {
@@ -111,17 +111,25 @@ async function open(page: Page, skin = "light") {
 }
 
 const option = (page: Page, name: string) => page.getByRole("option", { name: new RegExp(`^${name}\\b`) });
+const playOnRow = (page: Page, name: string) =>
+  page.getByRole("button", { name: `Play ${name}`, exact: true }).and(page.locator("button[data-preview]"));
+
+async function expectCurrentVoice(page: Page, name: string) {
+  const card = page.locator(".bot-voice-current");
+  await expect(card.getByText("Nova speaks as", { exact: true })).toBeInViewport({ ratio: 1 });
+  await expect(card.getByText(name, { exact: true })).toBeInViewport({ ratio: 1 });
+  await expect(card.getByRole("button", { name: `Play ${name}`, exact: true })).toBeInViewport({ ratio: 1 });
+  await expect(option(page, name)).toHaveAttribute("aria-selected", "true");
+  await expect(page.locator('[role="option"][aria-selected="true"]')).toHaveCount(1);
+}
 
 test("the chosen voice is marked and in view, and nothing is fetched to play until a play button is pressed", async ({ page }) => {
-  await page.setViewportSize({ width: 1440, height: 900 });
   await open(page);
+  await expectCurrentVoice(page, "Kira");
   const kira = option(page, "Kira");
-  await expect(kira).toHaveAttribute("aria-selected", "true");
-  await expect(page.locator('[role="option"][aria-selected="true"]')).toHaveCount(1);
-  await expect(kira).toBeInViewport();
   // 44px targets: every row and every play button
   const rowBox = (await kira.boundingBox())!;
-  const playBox = (await page.getByRole("button", { name: "Play Kira", exact: true }).boundingBox())!;
+  const playBox = (await playOnRow(page, "Kira").boundingBox())!;
   expect(rowBox.height).toBeGreaterThanOrEqual(44);
   expect(playBox.height).toBeGreaterThanOrEqual(44);
   expect(playBox.width).toBeGreaterThanOrEqual(44);
@@ -135,22 +143,25 @@ test("the chosen voice is marked and in view, and nothing is fetched to play unt
 });
 
 test("choosing by keyboard: arrows, Home, End, typing a name, Enter", async ({ page }) => {
-  await page.setViewportSize({ width: 1440, height: 900 });
   await open(page);
   await page.getByRole("searchbox", { name: "Search voices" }).focus();
   await page.keyboard.press("ArrowDown");
   await expect(option(page, "Kira")).toBeFocused();
+  await expect(option(page, "Kira")).toBeInViewport({ ratio: 1 });
   // Grok voices are listed first (c82ceb200), so the row after Kira is
   // Marcus, the next of the other voices.
   await page.keyboard.press("ArrowDown");
   await expect(option(page, "Marcus")).toBeFocused();
+  await expect(option(page, "Marcus")).toBeInViewport({ ratio: 1 });
   await page.keyboard.press("ArrowUp");
   await expect(option(page, "Kira")).toBeFocused();
+  await expect(option(page, "Kira")).toBeInViewport({ ratio: 1 });
   await page.keyboard.press("End");
   await expect(option(page, "Zoe")).toBeFocused();
-  await expect(option(page, "Zoe")).toBeInViewport();
+  await expect(option(page, "Zoe")).toBeInViewport({ ratio: 1 });
   await page.keyboard.press("Home");
   await expect(option(page, "Adrian")).toBeFocused();
+  await expect(option(page, "Adrian")).toBeInViewport({ ratio: 1 });
   await page.keyboard.type("ru");
   await expect(option(page, "Rupert")).toBeFocused();
   // moving is not choosing
@@ -165,7 +176,7 @@ test("choosing by keyboard: arrows, Home, End, typing a name, Enter", async ({ p
   await page.keyboard.press(" ");
   await expect(option(page, "Ryan")).toHaveAttribute("aria-selected", "true");
   await page.keyboard.press("Tab");
-  await expect(page.getByRole("button", { name: "Play Ryan", exact: true })).toBeFocused();
+  await expect(playOnRow(page, "Ryan")).toBeFocused();
   expect(seen.speak).toEqual([]);
 });
 
@@ -204,7 +215,6 @@ test("a preview that fails says so on its own row", async ({ page }) => {
 });
 
 test("search and filters narrow the list, and clear back", async ({ page }) => {
-  await page.setViewportSize({ width: 1440, height: 900 });
   const list = await open(page);
   await page.getByRole("searchbox", { name: "Search voices" }).fill("british");
   await expect(list.getByRole("option")).toHaveCount(4);
@@ -218,7 +228,10 @@ test("search and filters narrow the list, and clear back", async ({ page }) => {
   await expect(page.getByText("No voices match.", { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Clear filters", exact: true }).click();
   await expect(list.getByRole("option")).toHaveCount(41);
-  await expect(option(page, "Kira")).toBeInViewport();
+  await expect(option(page, "Kira")).toHaveAttribute("aria-selected", "true");
+  await page.getByRole("searchbox", { name: "Search voices" }).press("ArrowDown");
+  await expect(option(page, "Kira")).toBeFocused();
+  await expect(option(page, "Kira")).toBeInViewport({ ratio: 1 });
   await filters.getByRole("button", { name: "British", exact: true }).click();
   await expect(list.getByRole("option")).toHaveCount(4);
 });
@@ -228,11 +241,11 @@ for (const skin of ["light", "dark"] as const) {
     for (const width of [1440, 390]) {
       await page.setViewportSize({ width, height: 900 });
       await open(page, skin);
-      await expect(option(page, "Kira")).toBeInViewport();
+      await expectCurrentVoice(page, "Kira");
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
       // the play button stays inside the list's box at every width
       const list = (await page.getByRole("listbox", { name: "Nova's voice" }).boundingBox())!;
-      const play = (await page.getByRole("button", { name: "Play Kira", exact: true }).boundingBox())!;
+      const play = (await playOnRow(page, "Kira").boundingBox())!;
       expect(play.x + play.width).toBeLessThanOrEqual(list.x + list.width + 1);
       await page.screenshot({ path: testInfo.outputPath(`voice-picker-${width}-${skin}.png`), fullPage: true });
       await page.addScriptTag({ path: axeScriptPath });

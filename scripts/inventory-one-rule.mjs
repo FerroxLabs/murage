@@ -5,7 +5,7 @@
 // listed separately; they are not authority to render a permission card.
 import ts from 'typescript';
 import {readdirSync,readFileSync,writeFileSync} from 'node:fs';
-import {resolve,relative} from 'node:path';
+import {resolve,relative,sep} from 'node:path';
 import {pathToFileURL} from 'node:url';
 // The decision core: waitForProducerApproval (narrow-denials.ts) opens every producer wait through ProducerApprovalQueue.open
 // -> decide(), so No limits runs the owner's request with no card. Six of the 27 R15G edges wait behind it, each one line:
@@ -44,9 +44,11 @@ const gateNames=new Set(['finalDecision','approvalDecision','finalizeNoLimits','
 export function inventory(root,reviewed=REVIEWED_EDGES) {
  const sites=[],errors=[],functions=[];
  const walkFiles=(dir)=>readdirSync(dir,{withFileTypes:true}).flatMap(e=>e.isDirectory()?walkFiles(resolve(dir,e.name)):/\.(ts|tsx|mjs|js)$/.test(e.name)&&!/(?:\.test\.|\.spec\.)/.test(e.name)?[resolve(dir,e.name)]:[]);
- const files=['server','shared'].flatMap(dir=>walkFiles(resolve(root,dir))).filter(file=>!file.includes('/testing/'));
- for(const file of files) {
-  const source=ts.createSourceFile(file,readFileSync(file,'utf8'),ts.ScriptTarget.Latest,true);
+ const files=['server','shared'].flatMap(dir=>walkFiles(resolve(root,dir)))
+  .map(path=>({path,file:relative(root,path).split(sep).join('/')}))
+  .filter(({file})=>!file.includes('/testing/'));
+ for(const {path,file} of files) {
+  const source=ts.createSourceFile(path,readFileSync(path,'utf8'),ts.ScriptTarget.Latest,true);
   const name=node=>node.name?.getText(source)??(ts.isVariableDeclaration(node.parent)?node.parent.name.getText(source):'<callback>');
   const local=[],declarations=[];
   function expanded(node,scope,seen=new Set()) {
@@ -63,10 +65,10 @@ export function inventory(root,reviewed=REVIEWED_EDGES) {
    references(node);return result;
   }
   function visit(node,scope) {
-   if(ts.isFunctionLike(node)&&node.body) {scope={node,name:name(node),parent:scope,calls:[],file:relative(root,file)};local.push(scope);functions.push(scope);}
+   if(ts.isFunctionLike(node)&&node.body) {scope={node,name:name(node),parent:scope,calls:[],file};local.push(scope);functions.push(scope);}
    if(ts.isVariableDeclaration(node)&&ts.isIdentifier(node.name))declarations.push({name:node.name.text,node,scope});
    if(ts.isCallExpression(node)&&scope)scope.calls.push(node);
-   if(ts.isNewExpression(node)&&node.expression.getText(source)==='Promise'&&node.typeArguments?.some(t=>/^(?:ApprovalState|PeerApprovalOutcome|HostConsentOutcome|BotOutcome)$/.test(t.getText(source))))sites.push({file:relative(root,file),line:source.getLineAndCharacterOfPosition(node.getStart()).line+1,kind:'wait',callee:'new Promise<approval>',node,scope});
+   if(ts.isNewExpression(node)&&node.expression.getText(source)==='Promise'&&node.typeArguments?.some(t=>/^(?:ApprovalState|PeerApprovalOutcome|HostConsentOutcome|BotOutcome)$/.test(t.getText(source))))sites.push({file,line:source.getLineAndCharacterOfPosition(node.getStart()).line+1,kind:'wait',callee:'new Promise<approval>',node,scope});
    if(ts.isCallExpression(node)) {
     const callee=node.expression.getText(source);
     const append=/\b(?:appendMessage|pushMessage|appendCard)$/.test(callee);
@@ -80,7 +82,7 @@ export function inventory(root,reviewed=REVIEWED_EDGES) {
       || /\.move$/.test(callee)&&/state\s*:\s*["']awaiting_owner["']/.test(args)
       || /\.patchBot$/.test(callee)&&/connectedAppAccess/.test(args)&&/requests\s*:\s*\[\.\.\./.test(args)
       || /\.run$/.test(callee)&&/INSERT INTO room_shares/.test(callee);
-    if(card||wait||queue)sites.push({file:relative(root,file),line:source.getLineAndCharacterOfPosition(node.getStart()).line+1,kind:card?'card':wait?'wait':'queue',callee,node,scope});
+    if(card||wait||queue)sites.push({file,line:source.getLineAndCharacterOfPosition(node.getStart()).line+1,kind:card?'card':wait?'wait':'queue',callee,node,scope});
    }
    ts.forEachChild(node,child=>visit(child,scope));
   }
@@ -149,7 +151,7 @@ export function inventory(root,reviewed=REVIEWED_EDGES) {
   else if(!gate)errors.push(`${row.file}:${row.line} ${row.function}: ungated ${row.kind} [${key}]`);
   return row;
  });
- const scanned=new Set(files.map(file=>relative(root,file)));
+ const scanned=new Set(files.map(({file})=>file));
  for(const key of reviewed.keys())if(scanned.has(key.split('|')[0])&&!seenReviews.has(key))errors.push(`stale reviewed edge: ${key}`);
  return {files:files.length,sites:rows,errors};
 }

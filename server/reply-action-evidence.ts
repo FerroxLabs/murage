@@ -22,9 +22,10 @@ import type { Message, Store } from "./store.ts";
 type Reply = Pick<Message, "id" | "text" | "turnId" | "from">;
 
 type Positioned = { message: Message; position: number; after: (other: number) => boolean };
-/** The owner's last row on the branch: the newest of their text lines and their rows without words, read newest first. */
-export function ownerLine(store: Store, threadId: string): Positioned | undefined {
-  const text = store.newestRowOfClass(threadId, LINE_TEXT, isOwnerLine);
+/** The owner's last row on the branch: the newest of their text lines and their rows without words, read newest first.
+ * `accept`: which text lines count as theirs. */
+export function ownerLine(store: Store, threadId: string, accept: (message: Message) => boolean = isOwnerLine): Positioned | undefined {
+  const text = store.newestRowOfClass(threadId, LINE_TEXT, accept);
   const wordless = store.newestRowOfClass(threadId, LINE_OWNER);
   if (text && wordless) return text.after(wordless.position) ? text : wordless;
   return text ?? wordless;

@@ -8,7 +8,7 @@ import { DatabaseSync } from "node:sqlite";
 import { queuedDelegationsByThread } from "../../server/pending-delegations-schema.ts";
 import { openSidebar } from "./fixtures.ts";
 import { evidenceRoot } from "./evidence.ts";
-import { B35_CHILD_NAME, B35_CHILD_TASK, B35_CREATE_MARKER, B35_DELEGATE_MARKER, B35_LOG_NAME, readB35Log, writeB35DelegationCli, type B35LogEntry } from "./b35-delegation-engine.ts";
+import { B35_ACTION, B35_CHILD_NAME, B35_CHILD_TASK, B35_CREATE_MARKER, B35_DELEGATE_MARKER, B35_LOG_NAME, readB35Log, writeB35DelegationCli, type B35LogEntry } from "./b35-delegation-engine.ts";
 import { createHarness, promoteFixtureChief, ROOT, waitFor, type Harness } from "../../scripts/channel-live-harness.ts";
 
 // B35 genuine delegated-subagent approval in the full isolated app: the real
@@ -246,7 +246,8 @@ async function delegatedApproval(page: Page, testInfo: TestInfo, behavior: "allo
   await openNeedsRow(page, item.id);
   const entry = page.locator(`[data-needs-row="${item.id}"]`);
   await expect(entry).toContainText(CHILD);
-  await expect(entry).toContainText("Approval requested");
+  await expect(entry).toContainText(`${CHILD} wants to run a command`);
+  await expect(entry).toContainText(B35_ACTION);
   await entry.getByRole("button", { name: "Open request", exact: true }).click();
   // A request that waits is held by the box over the message field, not by a row of the chat: this one, by its own id.
   await expect(page.locator(`[data-request-actions="${requestHandle}"]`)).toBeVisible({ timeout: 15_000 });

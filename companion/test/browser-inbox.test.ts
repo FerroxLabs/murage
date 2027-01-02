@@ -4,7 +4,7 @@
 // these two routes — its own, never one a browser sent — and on no others.
 import { createServer, request, type IncomingHttpHeaders, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { cookieName, createBrowserHandler, type BrowserDeviceStore } from "../src/browser.ts";
 
 const PRIVATE_TOKEN = "c".repeat(64);
@@ -189,16 +189,20 @@ describe("an upload through the door", () => {
   const TIMEOUT = 300;
   /** A door with short clocks in front of a harness that answers once the
    * whole body is in, after `answerAfterMs`. */
-  const rig = async (answerAfterMs = 0) => {
+  const rig = async (answerAfterMs = 0, onProgress?: (bytes: number) => void) => {
     const received: number[] = [];
     const harness = createServer((req, res) => {
       let bytes = 0;
-      req.on("data", (chunk: Buffer) => { bytes += chunk.length; });
-      req.on("end", () => setTimeout(() => {
+      req.on("data", (chunk: Buffer) => {
+        bytes += chunk.length;
+        onProgress?.(bytes);
+      });
+      const answer = () => {
         received.push(bytes);
         res.writeHead(201, { "content-type": "application/json" });
         res.end(JSON.stringify({ bytes }));
-      }, answerAfterMs));
+      };
+      req.on("end", () => { if (answerAfterMs) setTimeout(answer, answerAfterMs); else answer(); });
     });
     const harnessPort = await listen(harness);
     const door = createServer(createBrowserHandler({
@@ -208,38 +212,62 @@ describe("an upload through the door", () => {
     const port = await listen(door);
     return { port, received, done: async () => { await close(door); await close(harness); } };
   };
-  /** Send `chunks` of 1 KiB, `gapMs` apart, then optionally stop without ending. */
-  const upload = (port: number, chunks: number, gapMs: number, end = true) =>
-    new Promise<{ status: number; body: string }>((resolve, reject) => {
-      const req = request({
-        host: "127.0.0.1", port, method: "POST", path: "/api/attachments?threadId=thread_1",
-        headers: { "content-type": "image/png", origin: `http://127.0.0.1:${port}`, cookie: `${cookieName("http")}=paired-session` },
-      }, (res) => {
+  const startUpload = (port: number) => {
+    const req = request({
+      host: "127.0.0.1", port, method: "POST", path: "/api/attachments?threadId=thread_1",
+      headers: { "content-type": "image/png", origin: `http://127.0.0.1:${port}`, cookie: `${cookieName("http")}=paired-session` },
+    });
+    const answer = new Promise<{ status: number; body: string }>((resolve, reject) => {
+      req.once("response", res => {
         let body = "";
         res.on("data", (c) => { body += c; });
-        res.on("end", () => { resolve({ status: res.statusCode ?? 0, body }); req.destroy(); });
+        res.once("end", () => { resolve({ status: res.statusCode ?? 0, body }); req.destroy(); });
+        res.once("error", reject);
       });
-      req.on("error", reject);
-      let sent = 0;
-      const next = () => {
-        if (sent === chunks) { if (end) req.end(); return; }
-        sent += 1;
-        req.write(Buffer.alloc(1024, 7));
-        setTimeout(next, gapMs);
-      };
-      next();
+      req.once("error", reject);
     });
+    return { req, answer };
+  };
+  /** Send `chunks` of 1 KiB, `gapMs` apart, then optionally stop without ending. */
+  const upload = (port: number, chunks: number, gapMs: number, end = true) => {
+    const { req, answer } = startUpload(port);
+    let sent = 0;
+    const next = () => {
+      if (sent === chunks) { if (end) req.end(); return; }
+      sent += 1;
+      req.write(Buffer.alloc(1024, 7));
+      setTimeout(next, gapMs);
+    };
+    next();
+    return answer;
+  };
 
-  it("lets a slow upload take far longer than the harness wait, as long as bytes keep arriving", async () => {
-    const { port, received, done } = await rig();
-    try {
-      const started = Date.now();
-      const answer = await upload(port, 8, 200);
-      expect(Date.now() - started).toBeGreaterThan(TIMEOUT * 4);
-      expect(answer.status).toBe(201);
-      expect(JSON.parse(answer.body)).toEqual({ bytes: 8 * 1024 });
-      expect(received).toEqual([8 * 1024]);
-    } finally { await done(); }
+  it("lets a slow upload take far longer than the harness wait, as long as bytes keep arriving", async ({ onTestFinished }) => {
+    let onProgress: (bytes: number) => void = () => {};
+    const { port, received, done } = await rig(0, bytes => onProgress(bytes));
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    const { req, answer } = startUpload(port);
+    onTestFinished(async () => {
+      req.destroy();
+      vi.useRealTimers();
+      await done();
+    });
+    const started = Date.now();
+    for (let chunk = 1; chunk <= 8; chunk++) {
+      const forwarded = new Promise<null>(resolve => {
+        onProgress = bytes => { if (bytes >= chunk * 1024) resolve(null); };
+      });
+      req.write(Buffer.alloc(1024, 7));
+      // The socket has to deliver these bytes before the idle clock moves again.
+      expect(await Promise.race([forwarded, answer]), "response before all chunks arrived").toBeNull();
+      vi.advanceTimersByTime(200);
+    }
+    req.end();
+    const response = await answer;
+    expect(Date.now() - started).toBeGreaterThan(TIMEOUT * 4);
+    expect(response.status).toBe(201);
+    expect(JSON.parse(response.body)).toEqual({ bytes: 8 * 1024 });
+    expect(received).toEqual([8 * 1024]);
   });
 
   it("gives up on an upload that stops sending bytes", async () => {

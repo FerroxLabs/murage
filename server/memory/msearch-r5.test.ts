@@ -16,7 +16,7 @@ import vm from "node:vm";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DATA_DIR } from "../config.ts";
 import { closeDatabase, database } from "../database.ts";
 import { InternalCapabilities } from "../internal-capabilities.ts";
@@ -83,8 +83,7 @@ async function world(records: IndexedMemory[], vectors: Record<string, number[]>
   for (const suffix of ["", "-wal", "-shm"]) rmSync(`${INDEX_PATH()}${suffix}`, { force: true });
   const index = await openTestIndex(INDEX_PATH());
   index.prepareModel("model");
-  await seedRows(index, records);
-  for (const record of records) if (vectors[record.id]) await index.vector(record, "model", 0, vectors[record.id]);
+  await seedRows(index, records, vectors);
   return index;
 }
 function helper(index: MemoryIndex, vector: number[] | null): MemorySearchBridge {
@@ -106,9 +105,10 @@ const threadCpuMs = () => { const usage = process.threadCpuUsage(); return (usag
  * collection on this thread included, still counts in full.
  */
 function loopHoldMonitor() {
-  let longest = 0, wall = performance.now(), cpu = threadCpuMs();
+  const wallNow = performance.now.bind(performance);
+  let longest = 0, wall = wallNow(), cpu = threadCpuMs();
   const sample = () => {
-    const nowWall = performance.now(), nowCpu = threadCpuMs();
+    const nowWall = wallNow(), nowCpu = threadCpuMs();
     longest = Math.max(longest, Math.min(nowWall - wall, nowCpu - cpu));
     wall = nowWall; cpu = nowCpu;
   };
@@ -158,10 +158,14 @@ describe("P1: authorization never holds the event loop", () => {
       collectGarbage();
       await new Promise<void>(resolve => setImmediate(resolve));
       const monitor = loopHoldMonitor();
+      // Deadline tests exercise wall time separately; this fixture measures the work done on this thread.
+      const start = performance.now(), cpu = threadCpuMs();
+      const workClock = vi.spyOn(performance, "now").mockImplementation(() => start + threadCpuMs() - cpu);
       let answer: Awaited<ReturnType<typeof searchMemory>>;
       try {
         answer = await searchMemory(QUERY, access, emptyBridge, { allowance, caller: "tool", limit: 20 });
       } finally {
+        workClock.mockRestore();
         longest.push(monitor.stop());
       }
       expect(answer.hits.map(hit => hit.id), `run ${run + 1}`).toEqual(["kept"]);
@@ -347,14 +351,19 @@ describe("P1: coverage, paging and cursors do not depend on how many refused rec
     readable("0-kept", scope, "quiet quay notes about the boats");
     const records = [entry("0-kept", scope, "quiet quay notes about the boats")];
     const vector: Record<string, number[]> = { "0-kept": [0.6, 0.8] };
-    bulk(() => { for (let n = 0; n < 2500; n++) { const id = `a-denied-${String(n).padStart(4, "0")}`; deniedByRead(id, scope, "x"); records.push(entry(id, scope, "x")); vector[id] = [1, 0]; } });
-    readable("z-last", scope, "quiet quay notes about the boats"); records.push(entry("z-last", scope, "quiet quay notes about the boats")); vector["z-last"] = [0.6, 0.8];
+    // Leave the recent window too large to finish, but put the readable continuation on the first page after the helper's cut.
+    bulk(() => { for (let n = 0; n < 2500; n++) { const id = `${n < 64 ? "a" : "z"}-denied-${String(n).padStart(4, "0")}`; deniedByRead(id, scope, "x"); records.push(entry(id, scope, "x")); vector[id] = [1, 0]; } });
+    readable("kept-after-cut", scope, "quiet quay notes about the boats");
+    records.push(entry("kept-after-cut", scope, "quiet quay notes about the boats"));
+    vector["kept-after-cut"] = [0.6, 0.8];
     const index = await world(records, vector);
     blockMemoryIndexReader();
     const answer = await searchMemory(QUERY, accessOf(), helper(index, [1, 0]), { allowance: LineageAllowance.tool(1_000_000_000), caller: "tool", limit: 20 });
+    const { unvectored } = index.search("", records, [1, 0], "model");
     index.close();
     expect({ paged: answer.nextCursor !== undefined, coverage: answer.coverageComplete }, "setup: the helper paged").toEqual({ paged: true, coverage: false });
     expect({ partial: answer.partial ?? false, missed: answer.missed ?? false }).toEqual({ partial: true, missed: true });
+    expect(unvectored).toEqual([]);
   }, 120_000);
 
   it("1,500 refused pending projections add no word hit; one readable pending projection adds a hit without changing word coverage", async () => {
@@ -427,20 +436,28 @@ describe("P2: a merge a walk's deletion owes is written with the deletion", () =
     const root = mkdtempSync(join(tmpdir(), "memory-walk-owed-")), path = join(root, "index.db");
     try {
       const first = await openTestIndex(path);
-      await seed(first);
-      const step = await first.purgeRolledCheckpoints({ maxExamined: 2 });
-      expect(step.removed).toBe(2);
-      expect(step.done).toBe(false);
-      first.close(); // the app stops mid-walk, below the threshold: nothing had started merging
+      try {
+        await seed(first);
+        // Interrupt at the row limit even if the first deletion would consume the time slice.
+        const clock = vi.spyOn(performance, "now").mockReturnValue(performance.now());
+        try {
+          const step = await first.purgeRolledCheckpoints({ maxExamined: 2 });
+          expect(step.removed).toBe(2);
+          expect(step.examined).toBe(2);
+          expect(step.done).toBe(false);
+        } finally { clock.mockRestore(); }
+      } finally { first.close(); }
       const second = await openTestIndex(path);
-      expect(second.maintenanceOwed()).toBe(true);
-      let steps = 0;
-      while (!(await second.purgeRolledCheckpoints()).done) if (++steps > 10_000) throw new Error("the stepped maintenance did not finish");
-      expect(second.maintenanceOwed()).toBe(false);
-      second.close();
+      try {
+        expect(second.maintenanceOwed()).toBe(true);
+        let steps = 0;
+        while (!(await second.purgeRolledCheckpoints()).done) if (++steps > 10_000) throw new Error("the stepped maintenance did not finish");
+        expect(second.maintenanceOwed()).toBe(false);
+      } finally { second.close(); }
       const third = await openTestIndex(path);
-      expect(third.maintenanceOwed()).toBe(false);
-      third.close();
+      try {
+        expect(third.maintenanceOwed()).toBe(false);
+      } finally { third.close(); }
     } finally { removeTempDirSync(root); }
   });
 
@@ -493,7 +510,7 @@ describe("P2: the recent fallback visits every reachable scope, then authorizes 
 });
 
 /** Seed in small groups, servicing the checked writer before the next group. */
-async function seedRows(index: MemoryIndex, rows: Parameters<MemoryIndex["applyBatch"]>[0]) {
+async function seedRows(index: MemoryIndex, rows: Parameters<MemoryIndex["applyBatch"]>[0], vectors: Record<string, number[]>) {
   for (let at = 0; at < rows.length;) {
     await index.sealAndTruncate();
     for (let steps = 0; index.segmentCount() > 48; steps++) {
@@ -503,7 +520,11 @@ async function seedRows(index: MemoryIndex, rows: Parameters<MemoryIndex["applyB
     }
     // Each inserted row can flush a segment. Leave the next gate check between batches.
     const count = Math.min(16, 49 - index.segmentCount());
-    await put(index, rows.slice(at, at + count));
+    const batch = rows.slice(at, at + count);
+    await put(index, batch);
+    // The worker writes a batch's vectors in one checked transaction.
+    const embedded = batch.filter(row => vectors[row.id]);
+    if (embedded.length) await index.vectors(embedded, "model", embedded.map(row => vectors[row.id]!));
     at += count;
   }
 }

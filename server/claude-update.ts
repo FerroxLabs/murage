@@ -19,7 +19,7 @@ type ExecCli = (
 const FALLBACK = "Try again. If it keeps failing, run `claude update` in a terminal window (Command Prompt on Windows), then try again.";
 // Murage cannot start the executable at all: running the same command by hand
 // fails the same way, so the step is Murage's own install (SE19).
-const REINSTALL = "Open Settings, Models & engines and install Claude Code there, then try again.";
+const REINSTALL = "Open Settings, Engines and install Claude Code there, then try again.";
 /** The route's code for that case: the card then offers the install page, not the command (SE19). */
 export const CLAUDE_NOT_STARTABLE = "CLAUDE_NOT_STARTABLE";
 
@@ -69,6 +69,6 @@ export async function updateClaudeCli(cli: string, env: NodeJS.ProcessEnv, execu
     if (!version) throw new Error("Claude returned an empty version");
     return { version };
   } catch {
-    throw new Error("Claude finished updating, but Murage could not read the installed version. Open Settings, Models & engines to check it.");
+    throw new Error("Claude finished updating, but Murage could not read the installed version. Open Settings, Engines to check it.");
   }
 }

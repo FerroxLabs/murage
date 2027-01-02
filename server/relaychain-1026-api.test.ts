@@ -31,7 +31,11 @@ const post = async (path: string, body: unknown, headers: Record<string, string>
   const response = await fetch(`${fixture.info.url}${path}`, { method, headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body) });
   return { status: response.status, body: await response.json().catch(() => null) as any };
 };
-const newBot = async (name: string) => (await post("/api/bots", { name })).body.bot as { id: string; threadId: string };
+const newBot = async (name: string) => {
+  const made = await post("/api/bots", { name, modelSelection: { instanceId: "verification", model: "sonnet" } });
+  expect(made.status).toBe(201);
+  return made.body.bot as { id: string; threadId: string };
+};
 type Turn = { pid: number; mcpConfig?: { mcpServers?: Record<string, { env?: Record<string, string> }> } };
 const turnFor = async (tag: string, timeout = 40000): Promise<Turn> => {
   for (const started = Date.now(); Date.now() - started < timeout; await sleep(100)) {

@@ -45,7 +45,11 @@ const pad = (i: number) => String(i).padStart(4, "0");
 
 const listened: string[] = [];
 beforeEach(() => { closeDatabase(); removeTempDirSync(DATA_DIR); mkdirSync(DATA_DIR, { recursive: true }); _resetPending(); _resetOwnerMigration(); listened.splice(0); });
-afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); onDelegationReceipt(undefined); onOwedHandoffReply(undefined); _resetOwnerMigration(); _resetPending(); closeDatabase(); });
+afterEach(async () => {
+  vi.useRealTimers();
+  await until(() => _drainingCount() === 0);
+  vi.restoreAllMocks(); onDelegationReceipt(undefined); onOwedHandoffReply(undefined); _resetOwnerMigration(); _resetPending(); closeDatabase();
+});
 
 /** As the server's receipt listener (index.ts onDelegationReceipt): a held reply completes nothing; any other receipt ends a live request with its outcome. */
 function listen(refuse: (id: string) => boolean = () => false): void {
@@ -444,6 +448,7 @@ describe("row deferral and the owner's controls during the settling", () => {
     await settling;
     drainDelegations(w.bus, w.approvalBus, w.from.threadId);
     await until(() => w.turns.length >= 1);
+    await until(() => _drainingCount() === 0);
     expect(w.turns[0]!.id).toBe("q0000");
     const started = w.turns.map((turn) => turn.id);
     expect(started).toEqual([...started].sort());

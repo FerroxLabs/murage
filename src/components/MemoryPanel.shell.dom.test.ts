@@ -6,7 +6,7 @@
 // the top with one back arrow, no file tabs over it, and room for the chat beside it or under it.
 import { act } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { button, dispatched, host, key, open, press, reset, row, rowIds, rows, search, sent, server, settled, status, surface, text, type, unmount, wait } from "./memory-panel/panel-fixture";
+import { button, dispatched, host, key, open, owed, press, reset, row, rowIds, rows, search, sent, server, settled, status, surface, text, type, unmount, wait } from "./memory-panel/panel-fixture";
 
 vi.mock("@/state/store", () => (globalThis as any).panelStore);
 
@@ -198,4 +198,16 @@ it("R3 promoted detail disappears when its source is forgotten", async () => {
   expect(host.querySelector("[data-memory-record], [data-testid=memory-record-text]")?.textContent).toContain("dates text");
   await act(async () => finish()); await settled();
   expect([rowIds(), text().includes("dates text"), !!button("Change")]).toEqual([[], false, false]);
+});
+
+it("lets the owner finish engine cleanup from the bot's Memory panel and keeps the answer", async () => {
+  await owed([{ id: "owed:codex", text: "Codex is still open.", label: "Codex", code: "engine-open", tryAgain: true }]);
+  const kept = "Codex's private copy of this conversation";
+  server.on["deletions-retry"] = () => ({ notices: [], rev: 2, result: { leftovers: [{ what: kept, where: "Codex's history on this computer" }] } });
+  await open();
+  expect(button("Finish now")).toBeDefined();
+  await press("Finish now");
+  expect(sent("deletions-retry")).toHaveLength(1);
+  expect(button("Finish now")).toBeUndefined();
+  expect(text()).toContain(kept);
 });

@@ -133,6 +133,7 @@ describe("Approve all in the chat (thread scope), real apply", () => {
       },
       stdio: ["ignore", "pipe", "pipe", "ipc"],
     });
+    child.stdout!.resume(); // unread, a full pipe stops the server on Windows
     child.stderr!.on("data", (c) => (stderr += c));
     const deadline = Date.now() + 150_000; // generous: a loaded machine booted this in over 100 s
     for (;;) {

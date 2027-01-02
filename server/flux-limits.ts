@@ -12,6 +12,8 @@
 // current config read, so an old key's figure can never match. No push frame and
 // no client copy of a figure. The key never leaves this process.
 import { createHash } from "node:crypto";
+import type { FluxCreditAnswer } from "../shared/flux-credit.ts";
+import { FLUX_WEB_ORIGIN } from "../shared/flux-links.ts";
 import { fluxUsageHeaders } from "./flux-usage-tags.ts";
 
 export const FLUX_KEY_LIMITS_URL = "https://api.fluxrouter.ai/v1/key/limits";
@@ -97,6 +99,32 @@ export async function fetchFluxLimits(key: string, fetchImpl: typeof fetch = fet
   }
 }
 
+export const FLUX_CREDIT_URL = `${FLUX_WEB_ORIGIN}/api/v1/key`;
+
+/** The credit left in whole cents, as dollars. Null for anything not read, and for nothing above a cent: never a made-up or a bare $0. */
+export function parseFluxCredit(body: unknown): number | null {
+  const balance = (body as { data?: { account?: { credit_balance?: { value?: unknown; unit?: unknown } | null } | null } | null } | null)?.data?.account?.credit_balance;
+  const value = balance?.unit === "microcents" ? money(balance.value) : null;
+  return value === null ? null : Math.floor(value / 10_000) / 100 || null;
+}
+
+/** One read of the credit left with one key. `retryAfterMs` is Flux's Retry-After, honoured by the reader. */
+async function fetchFluxCredit(key: string, fetchImpl: typeof fetch = fetch): Promise<{ usd: number | null; retryAfterMs?: number }> {
+  try {
+    const response = await fetchImpl(FLUX_CREDIT_URL, {
+      headers: { authorization: `Bearer ${key}`, accept: "application/json", ...fluxUsageHeaders({ feature: "other" }) },
+      redirect: "error",
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (response.ok) return { usd: parseFluxCredit(await response.json().catch(() => null)) };
+    void response.body?.cancel().catch(() => {});
+    const seconds = Number(response.headers.get("retry-after"));
+    return { usd: null, ...(seconds > 0 ? { retryAfterMs: Math.min(seconds, 3600) * 1000 } : {}) };
+  } catch {
+    return { usd: null };
+  }
+}
+
 /** The Today total. `multiKey`: Flux answered, but the key's figure is not honestly the account's (a rotated key below
  *  its bot's carried-over figure). The desktop says "Account total arrives with the next Flux update". */
 export type SpendTotal =
@@ -127,8 +155,6 @@ export function fluxKeyFingerprint(key: string | null | undefined, epoch: number
 /** What GET /api/spend answers: the total and the fingerprint it belongs to. Figures and dates only, never a key. */
 export interface SpendAnswer { fingerprint: string | null; total: SpendTotal }
 
-const PENDING_TOTAL: SpendTotal = { state: "pending" };
-
 /**
  * The reader: one read in flight per fingerprint, a reading cached SPEND_CACHE_MS for that fingerprint only, a settled
  * turn marks it stale (a flag; nothing is pushed), a 503's Retry-After holds the next read off. The key and its
@@ -143,39 +169,60 @@ export function createFluxSpendReader(options: {
 }) {
   const now = options.now ?? Date.now;
   const current = () => { const key = options.key()?.trim() || null; return { key, fingerprint: fluxKeyFingerprint(key, options.epoch()) }; };
-  let cache: { fingerprint: string; total: SpendTotal; readAt: number } | null = null;
+  let cache: { fingerprint: string; reading: FluxLimitsReading; readAt: number } | null = null;
   let stale = false;
   let hold: { fingerprint: string; until: number } | null = null;
-  let inFlight: { fingerprint: string; promise: Promise<SpendTotal> } | null = null;
-  const start = (key: string, fingerprint: string): Promise<SpendTotal> => {
+  let inFlight: { fingerprint: string; promise: Promise<FluxLimitsReading> } | null = null;
+  let credit: { fingerprint: string; nextAt: number; left: Promise<FluxCreditAnswer["credit"]> } | null = null;
+  const start = (key: string, fingerprint: string): Promise<FluxLimitsReading> => {
     stale = false;
     const promise = (async () => {
-      const result = await fetchFluxLimits(key, options.fetchImpl);
-      const total = accountTotal(result.reading);
+      const { reading, retryAfterMs } = await fetchFluxLimits(key, options.fetchImpl);
       if (current().fingerprint === fingerprint) {
-        cache = { fingerprint, total, readAt: now() };
-        if (result.retryAfterMs) hold = { fingerprint, until: now() + result.retryAfterMs };
+        cache = { fingerprint, reading, readAt: now() };
+        if (retryAfterMs) hold = { fingerprint, until: now() + retryAfterMs };
       }
-      return total;
+      return reading;
     })().finally(() => { if (inFlight?.promise === promise) inFlight = null; });
     inFlight = { fingerprint, promise };
     return promise;
   };
+  const readCurrent = async <T>(answer: (reading: FluxLimitsReading, fingerprint: string | null) => T): Promise<T> => {
+    const { key, fingerprint } = current();
+    if (!key || !fingerprint) return answer(PENDING, null);
+    const cached = cache?.fingerprint === fingerprint ? cache : null;
+    let reading: FluxLimitsReading;
+    if (cached && !stale && now() - cached.readAt < SPEND_CACHE_MS) reading = cached.reading;
+    else if (hold?.fingerprint === fingerprint && now() < hold.until) reading = cached?.reading ?? PENDING;
+    else reading = await (inFlight?.fingerprint === fingerprint ? inFlight.promise : start(key, fingerprint));
+    // A key saved, rotated or removed while Flux was answering: never hand out the old key's figure.
+    const after = current().fingerprint;
+    return answer(after === fingerprint ? reading : PENDING, after);
+  };
   return {
     /** The current key's fingerprint, for the desktop config. */
     fingerprint: (): string | null => current().fingerprint,
+    /** Settings uses the monthly cap and spend of this key, even when the account total needs multiple keys. */
+    readLimits: () => readCurrent(reading => reading),
     /** GET /api/spend: the total for the current key, tagged with the fingerprint it was read under. */
-    read: async (): Promise<SpendAnswer> => {
+    read: (): Promise<SpendAnswer> => readCurrent((reading, fingerprint) => ({ fingerprint, total: accountTotal(reading) })),
+    /** GET /api/flux-credit: the credit left, read when the model picker asks and kept SPEND_CACHE_MS, a failed read too. A
+     *  settled turn never makes it stale. */
+    readCredit: async (): Promise<FluxCreditAnswer> => {
       const { key, fingerprint } = current();
-      if (!key || !fingerprint) return { fingerprint: null, total: PENDING_TOTAL };
-      const cached = cache?.fingerprint === fingerprint ? cache : null;
-      let total: SpendTotal;
-      if (cached && !stale && now() - cached.readAt < SPEND_CACHE_MS) total = cached.total;
-      else if (hold?.fingerprint === fingerprint && now() < hold.until) total = cached?.total ?? PENDING_TOTAL;
-      else total = await (inFlight?.fingerprint === fingerprint ? inFlight.promise : start(key, fingerprint));
-      // A key saved, rotated or removed while Flux was answering: never hand out the old key's figure.
+      if (!key || !fingerprint) return { fingerprint: null, credit: null };
+      if (credit?.fingerprint !== fingerprint || now() >= credit.nextAt) {
+        const entry: NonNullable<typeof credit> = { fingerprint, nextAt: Infinity, left: fetchFluxCredit(key, options.fetchImpl).then(({ usd, retryAfterMs = 0 }) => {
+          const checkedAt = now();
+          entry.nextAt = checkedAt + Math.max(SPEND_CACHE_MS, retryAfterMs);
+          return usd === null ? null : { usd, checkedAt };
+        }) };
+        credit = entry;
+      }
+      const left = await credit.left;
+      // A key saved, rotated or removed while Flux was answering: never the old key's figure.
       const after = current().fingerprint;
-      return after === fingerprint ? { fingerprint, total } : { fingerprint: after, total: PENDING_TOTAL };
+      return { fingerprint: after, credit: after === fingerprint ? left : null };
     },
     /** A turn settled: the next GET reads Flux again. */
     markStale: (): void => { stale = true; },

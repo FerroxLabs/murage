@@ -4,8 +4,18 @@ import { settingsGroupLabel, settingsGroupNote } from "./settings-sections";
 import type { AppSettingsGroup } from "./settings-sections";
 import { en, localeChoices, localeLoaders } from "@/locales";
 import { allLocalePacks } from "@/locales/testing";
+import "./settings-copy";
 
-const GROUPS: AppSettingsGroup[] = ["top", "keys", "access", "phone", "allBots", "bots", "app"];
+const GROUPS: AppSettingsGroup[] = ["top", "keys", "allBots", "access", "phone", "bots", "app", "help"];
+const LABEL_KEYS: Partial<Record<AppSettingsGroup, string>> = {
+  keys: "settings.ai.heading",
+  access: "settings.names.group.access",
+  phone: "settings.r5.group.reach",
+  help: "settings.help.help",
+};
+const groupKey = (kind: "menu" | "menuNote", group: AppSettingsGroup) =>
+  kind === "menu" ? LABEL_KEYS[group] ?? `settings.menu.${group}`
+    : group === "help" ? "settings.r5.note.repair" : `settings.menuNote.${group}`;
 
 afterEach(async () => {
   await setLocale("en");
@@ -20,7 +30,7 @@ describe("Settings menu headings and notes", () => {
       expect(await setLocale(code), code).toBe(code);
       for (const group of GROUPS) {
         for (const [kind, read] of [["menu", settingsGroupLabel], ["menuNote", settingsGroupNote]] as const) {
-          const key = `settings.${kind}.${group}`;
+          const key = groupKey(kind, group);
           const shown = read(group);
           expect(english[key], `en ${key}`).toBeTruthy();
           expect(pack[key], `${code} ${key}`).toBeTruthy();
@@ -40,7 +50,8 @@ describe("Settings menu headings and notes", () => {
     expect([...codes].sort()).toEqual(["de", "es", "fr", "hi", "ja", "pt-br", "zh"]);
     for (const code of codes) {
       const pack = packs[code] as Record<string, string>;
-      const without = Object.fromEntries(Object.entries(pack).filter(([k]) => !/^settings\.menu(Note)?\./.test(k)));
+      const groupKeys = new Set(GROUPS.flatMap(group => [groupKey("menu", group), groupKey("menuNote", group)]));
+      const without = Object.fromEntries(Object.entries(pack).filter(([key]) => !groupKeys.has(key)));
       const tag = `zz-foldl-${code}`;
       localeLoaders[tag] = async () => without;
       try {
@@ -50,7 +61,7 @@ describe("Settings menu headings and notes", () => {
         expect(pack["settings.title"], code).not.toBe(english["settings.title"]);
         for (const group of GROUPS) {
           for (const [kind, read] of [["menu", settingsGroupLabel], ["menuNote", settingsGroupNote]] as const) {
-            const key = `settings.${kind}.${group}`;
+            const key = groupKey(kind, group);
             expect(english[key], `en ${key}`).toBeTruthy();
             expect(read(group), `${code} ${key}`).toBe(english[key]);
           }

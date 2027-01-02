@@ -3,12 +3,12 @@
 // MEMW-OVERSIZE r4.1 Part A: E4 (geometry enforced at open), E5 (fresh geometry, loop guard), E6 (the closed index_meta key set and the
 // put helper). index-wal.ts only. Throwaway temp dirs; the charge transport is injected.
 import { mkdtempSync, readdirSync, readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { removeTempDirSync } from "../testing/cleanup.ts";
-import { IndexDamagedError } from "./index-quarantine.ts";
 import { AGE_META_KEYS, MEMW_META_KEYS } from "./age-index.ts";
 import { ALL_WAL_KINDS, IndexWalWriter, META_ENVELOPE_FRAMES, META_KEY_LIMIT, META_KEYS, META_VALUE_MAX_BYTES, MEMW_W_STEP_BYTES, openIndexWal, WalStop, walTestHooks, type ChargeTransport, type OpenedIndexWal } from "./index-wal.ts";
 import { walIndexReader } from "../io-written.ts";
@@ -115,17 +115,20 @@ it("E5: a fresh file reads 4,096 / 0; a rebuilt file that still fails geometry e
 
   const path = fresh();
   rawFile(path, "PRAGMA page_size=1024", [...known(3), "bogus_key"]);   // two independent faults: no single clause mutant changes this fixture
-  let calls = 0;
-  walTestHooks.geometry = (_db, rebuilt) => {
-    if (++calls > 4) throw new Error("runaway: the loop guard is missing");
-    if (rebuilt) throw new IndexDamagedError("geometry:forced");
-  };
-  let thrown: unknown;
-  try { openIndexWal(path, { charge: grant }); } catch (error) { thrown = error; }
-  expect(thrown).toBeInstanceOf(Exited);
-  expect((thrown as Exited).code).toBe(1);
+  const child = spawnSync(process.execPath, ["--input-type=module", "-e", `
+    import { openIndexWal, walTestHooks } from ${JSON.stringify(new URL("./index-wal.ts", import.meta.url).href)};
+    import { IndexDamagedError } from ${JSON.stringify(new URL("./index-quarantine.ts", import.meta.url).href)};
+    import { writeSync } from "node:fs";
+    walTestHooks.geometry = (_db, rebuilt) => {
+      writeSync(1, rebuilt ? "rebuilt\\n" : "original\\n");
+      if (rebuilt) throw new IndexDamagedError("geometry:forced");
+    };
+    openIndexWal(process.argv[1], { charge: async () => true });
+  `, path], { windowsHide: true, encoding: "utf8", timeout: 10_000 });
+  expect(child.error).toBeUndefined();
+  expect(child.status, child.stderr).toBe(1);
+  expect(child.stdout.trim().split("\n")).toEqual(["original", "rebuilt"]);
   expect(corrupt(path).length).toBe(1);
-  expect(calls).toBe(2);
 });
 
 it("E6: put of an unknown key or a 901 B value throws, rolls back, rises 0; META_KEYS holds at most 64 keys, every shipped key and value fits", async () => {

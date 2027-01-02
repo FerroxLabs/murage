@@ -4,8 +4,9 @@
 // 1.0.15 BIRTH-FUIGO-1014 P1 and P2 at the route, on a real server: the first-launch Chief and a POST /api/bots with no selection are
 // born by the birth rule (a usable Fuigo, else a desktop copy of the Chief, else empty), marked; an owner pick in the body is kept,
 // unmarked, live and on disk. Two servers: one with a Flux key (Fuigo's catalogue usable), one without (keyless Fuigo is not).
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { removeTempDir, waitForExit } from "./testing/cleanup.ts";
 import {
@@ -205,7 +206,8 @@ posixOnly("ENGINE-DEFAULT restart publication", () => {
       const gate = join(w.home, "auth-gate"), log = join(w.home, "auth-probes");
       const started = Date.now();
       w = await boot(true, "claude", { home: w.home, env: { FAKE_CLAUDE_AUTH_GATE: gate, FAKE_CLAUDE_PROBE_LOG: log } });
-      await until(() => existsSync(log) && readFileSync(log, "utf8").includes('"probe":"auth"'), "fresh held auth probe", 1500);
+      const healthyMs = Date.now() - started;
+      await until(() => existsSync(log) && readFileSync(log, "utf8").includes('"probe":"auth"'), `fresh held auth probe (health ${healthyMs} ms)`, 1500);
       expect(existsSync(gate)).toBe(false);
       await birth(w, "fuigo");
       writeFileSync(gate, "release");
@@ -214,7 +216,7 @@ posixOnly("ENGINE-DEFAULT restart publication", () => {
       await paidScan(w); await birth(w, "fuigo");
     } finally { await waitForExit(w.child, { signal: "SIGTERM" }); await removeTempDir(w.home); }
   }, 60000);
-  it("F13 boot: restart publishes its own completed scan without a scan endpoint", async () => {
+  it("F13 boot: restart publishes its own completed scan without a scan endpoint", async ({ signal }) => {
     // r169(3): no Flux key, so no FluxRouter Fuigo leads births and the boot's own paid scan is what the birth reads.
     let w = await boot(false, "claude");
     try {
@@ -224,11 +226,11 @@ posixOnly("ENGINE-DEFAULT restart publication", () => {
       writeFileSync(file, JSON.stringify({ ...remembered, fixturePendingRefresh: true }));
       const gate = join(w.home, "boot-auth-gate"), log = join(w.home, "boot-auth-probes");
       w = await boot(false, "claude", { home: w.home, env: { FAKE_CLAUDE_AUTH_GATE: gate, FAKE_CLAUDE_PROBE_LOG: log } });
-      await until(() => existsSync(log) && readFileSync(log, "utf8").includes('"probe":"auth"'), "boot auth entered", 1500);
+      while (!existsSync(log) || !readFileSync(log, "utf8").includes('"probe":"auth"')) await sleep(25, undefined, { signal });
       expect(JSON.parse(readFileSync(file, "utf8")).fixturePendingRefresh).toBe(true);
       writeFileSync(gate, "release");
       // rememberEngine rewrites this file only after the boot probe has completed.
-      await until(() => JSON.parse(readFileSync(file, "utf8")).fixturePendingRefresh === undefined, "boot scan completed", 5000);
+      while (JSON.parse(readFileSync(file, "utf8")).fixturePendingRefresh !== undefined) await sleep(25, undefined, { signal });
       await birth(w, "claude");
     } finally { await waitForExit(w.child, { signal: "SIGTERM" }); await removeTempDir(w.home); }
   }, 60000);
@@ -249,6 +251,37 @@ posixOnly("ENGINE-DEFAULT restart publication", () => {
       const rows = (await call(w, "GET", "/api/instances")).body.instances;
       expect(rows.find((row: any) => row.instanceId === id).snapshot.state).toBe("unavailable");
       await birth(w, "");
+    } finally { await waitForExit(w.child, { signal: "SIGTERM" }); await removeTempDir(w.home); }
+  }, 60000);
+});
+
+posixOnly("Claude subscription birth", () => {
+  it.each([
+    ["claude@opus", "claude@opus", "opus"],
+    ["unlisted", "claude@sonnet", "sonnet"],
+    ["sonnet", "sonnet", "sonnet"],
+  ])("keeps the Chief's payer at birth for %s", async (source, saved, cli) => {
+    const w = await boot(false, "claude", { env: {
+      FIXTURE_GATEWAY_MODEL: "sonnet", NODE_ENV: "test",
+      NODE_OPTIONS: "--import=data:text/javascript,globalThis[Symbol.for('murage.hostPower.testUnwrapped')]=true;",
+    }, configure(config, home) {
+      mkdirSync(join(home, ".claude"), { recursive: true });
+      writeFileSync(join(home, ".claude", "settings.json"), JSON.stringify({ model: "sonnet" }));
+      config.instances.claude.environment = { FAKE_CLAUDE_MODELS: "opus,sonnet", FAKE_CLAUDE_DUMP: join(home, "sent.json") };
+    } });
+    try {
+      await paidScan(w);
+      const engine = (await call(w, "GET", "/api/instances?fresh=1")).body.instances.find((row: any) => row.instanceId === "claude");
+      expect(engine.models.options.map((row: any) => row.selectionId)).toEqual(expect.arrayContaining(["claude@opus", "claude@sonnet"]));
+      const chief = await chiefOf(w);
+      expect((await call(w, "PATCH", `/api/bots/${chief.id}`, { chiefOfStaff: true, chiefScope: "workspace", modelSelection: { instanceId: "claude", model: source } })).status).toBe(200);
+      const created = await call(w, "POST", "/api/bots", { name: "New bot" });
+      expect(created.status).toBe(201);
+      const bot = created.body.bot;
+      await idleTurn(w, bot);
+      const { argv, env } = JSON.parse(readFileSync(join(w.home, "sent.json"), "utf8"));
+      expect([onDisk(w, bot.id).modelSelection.model, argv[argv.indexOf("--model") + 1], env.ANTHROPIC_BASE_URL])
+        .toEqual([saved, cli, source === "sonnet" ? "http://127.0.0.1:8888" : undefined]);
     } finally { await waitForExit(w.child, { signal: "SIGTERM" }); await removeTempDir(w.home); }
   }, 60000);
 });

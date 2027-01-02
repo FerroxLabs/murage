@@ -86,7 +86,7 @@ function walk(node: ts.Node, visit: (node: ts.Node) => void): void { visit(node)
 interface Analysis { violations: string[]; checker: ts.TypeChecker }
 const strip = (expression: ts.Expression): ts.Expression => (ts.isParenthesizedExpression(expression) || ts.isAsExpression(expression) || ts.isNonNullExpression(expression) || ts.isTypeAssertionExpression(expression) || ts.isSatisfiesExpression(expression) ? strip(expression.expression) : expression);
 
-function analyse(program: ts.Program, only?: string): Analysis {
+function analyse(program: ts.Program, only?: string, firstSpread = false): Analysis {
   const checker = program.getTypeChecker();
   const violations: string[] = [];
   const files = program.getSourceFiles().filter(isSource).filter((file) => !only || rel(file) === only);
@@ -152,7 +152,7 @@ function analyse(program: ts.Program, only?: string): Analysis {
   /** The names a start of the server's turn can be held under: startTurn itself, and whatever a const, property, binding or import renames it to (to a fixpoint, across files). */
   const finalName = (expression: ts.Expression): string | undefined => { const inner = strip(expression); return ts.isIdentifier(inner) ? inner.text : ts.isPropertyAccessExpression(inner) ? inner.name.text : ts.isElementAccessExpression(inner) ? constKey(inner.argumentExpression) : undefined; };
   const startNames = new Set(["startTurn", "startTurnAdmitting"]);
-  for (let pass = 0, before = -1; pass < 6 && before !== startNames.size; pass++) {
+  for (let pass = 0, before = -1; !firstSpread && pass < 6 && before !== startNames.size; pass++) {
     before = startNames.size;
     for (const file of program.getSourceFiles().filter(isSource)) walk(file, (node) => {
       if (ts.isVariableDeclaration(node) && node.initializer && ts.isIdentifier(node.name) && startNames.has(finalName(node.initializer) ?? "")) startNames.add(node.name.text);
@@ -223,7 +223,7 @@ function analyse(program: ts.Program, only?: string): Analysis {
       const symbol = checker.getShorthandAssignmentValueSymbol(p);
       return Boolean(symbol?.declarations?.some((d) => ts.isParameter(d) && d.name.getText() === "rebuildOf" && ts.isArrowFunction(d.parent)));
     };
-    // Literal flag spreads the rebuilds add, each `...(<condition> ? { <flag>: true as const } : {})` and never a run or a prompt: the pack suppression,
+    // Literal spreads the rebuilds add, never a run or a prompt: the wake initiator, pack suppression,
     // the message-only floor (076d139451), held recall and the one setup retry. Each comes after the prompt and `memoryRedispatch`, so none can put another prompt first.
     const lastCore = Math.max(literal.properties.indexOf(prompt), literal.properties.indexOf(flag));
     const flagSpread = (p: ts.ObjectLiteralElementLike): boolean => ts.isSpreadAssignment(p) && FLAG_SPREADS.has(p.getText()) && literal.properties.indexOf(p) > lastCore;
@@ -234,14 +234,32 @@ function analyse(program: ts.Program, only?: string): Analysis {
         || key === "threadId" || key === "userMessage" || key === "memoryRedispatch" || (key === "rebuildOf" && heldGeneration(p));
     });
   };
-  const FLAG_SPREADS = new Set(["...(packRefusedHere ? { packSuppressed: true as const } : {})", '...("floor" in rebuild ? { memoryFloor: true as const } : {})',
+  const FLAG_SPREADS = new Set(["...(wakeInitiator ? { wakeInitiator } : {})", "...(packRefusedHere ? { packSuppressed: true as const } : {})", '...("floor" in rebuild ? { memoryFloor: true as const } : {})',
     "...(heldRecall ? {recallHeld:true as const} : {})", '...("setupRetry" in rebuild ? { setupRetried: true as const } : {})']);
   /** Whether the node sits anywhere inside a function declaration with one of these names (an arrow or a closure nested in it counts: it is its code). */
   const insideFunction = (node: ts.Node, names: ReadonlySet<string>): boolean => { for (let at: ts.Node | undefined = node; at; at = at.parent) if (ts.isFunctionDeclaration(at) && at.name && names.has(at.name.text)) return true; return false; };
   const insideCall = (node: ts.Node, callee: string): boolean => { for (let at: ts.Node | undefined = node; at; at = at.parent) if (ts.isCallExpression(at) && ts.isIdentifier(at.expression) && at.expression.text === callee) return true; return false; };
+  const spreadDetail = "options that carry a hand-off's run are spread";
+  const forbiddenSpread = (node: ts.ObjectLiteralExpression, property: ts.SpreadAssignment, name: string): boolean => {
+    if (!typeHasRun(checker.getTypeAtLocation(property.expression))) return false;
+    // A copy clears the run only if the clear comes after the spread.
+    const at = node.properties.indexOf(property);
+    const cleared = node.properties.some((p, index) => index > at && ts.isPropertyAssignment(p) && keyOf(p.name) === "delegationRun" && ts.isIdentifier(p.initializer) && p.initializer.text === "undefined");
+    return !(cleared || name === "index.ts" && (updatesOwnRecallOptions(node, property) || redispatchOf(node, property) || lockRerunOf(node, property) || markArgumentOf(node, property)));
+  };
 
   for (const file of files) {
     const name = rel(file);
+    // A spread mutation needs one violation from the same predicate as the full lint.
+    if (firstSpread) {
+      if (name === DISPATCH) continue;
+      const find = (node: ts.Node): ts.SpreadAssignment | undefined =>
+        ts.isSpreadAssignment(node) && ts.isObjectLiteralExpression(node.parent) && forbiddenSpread(node.parent, node, name)
+          ? node : ts.forEachChild(node, find);
+      const spread = find(file);
+      if (spread) report(file, spread, "R2 spread", spreadDetail);
+      continue;
+    }
     // Who may read, declare, call or hold the hand-off's run: the dispatch itself, the test fakes, and in index.ts only the functions that own the start (never the whole file).
     const consumerFile = name === DISPATCH || inTesting(name);
     const consumerOf = (node: ts.Node): boolean => consumerFile || (name === "index.ts" && (insideFunction(node, INDEX_CONSUMERS) || insideCall(node, "configureHandoffDispatch")));
@@ -274,15 +292,7 @@ function analyse(program: ts.Program, only?: string): Analysis {
         if (ts.isObjectLiteralExpression(node)) {
           for (const property of node.properties) {
             if (ts.isSpreadAssignment(property)) {
-              if (typeHasRun(checker.getTypeAtLocation(property.expression))) {
-                // the two memory re-dispatches (index.ts) hand the SAME options on again with the turn's own prompt (`userMessage`): the dispatch's run is never started by them (see the proof below)
-                // a spread is also fine when the same literal clears the run (`delegationRun: undefined`): nothing downstream of that copy holds it
-                // (the clear only counts when it comes AFTER the spread: a spread that comes later puts the run back)
-                const at = node.properties.indexOf(property);
-                const cleared = node.properties.some((p, index) => index > at && ts.isPropertyAssignment(p) && keyOf(p.name) === "delegationRun" && ts.isIdentifier(p.initializer) && p.initializer.text === "undefined");
-                const sameTurn = cleared || name === "index.ts" && (updatesOwnRecallOptions(node, property) || redispatchOf(node, property) || lockRerunOf(node, property) || markArgumentOf(node, property));
-                if (!sameTurn) report(file, property, "R2 spread", "options that carry a hand-off's run are spread");
-              }
+              if (forbiddenSpread(node, property, name)) report(file, property, "R2 spread", spreadDetail);
               continue;
             }
             const key = keyOf(property.name);
@@ -554,15 +564,16 @@ export const probe = () => relay(host[key]);
   it("an option-forwarding startTurn helper added to index.ts, and a re-dispatch that clears the prompt (userMessage: undefined)", { tags: ["nightly"], timeout: 600_000 }, () => {
     const indexPath = join(serverDir, "index.ts");
     const real = readFileSync(indexPath, "utf8");
-    const analyseIndex = (text: string): string[] => analyse(buildProgram({ [indexPath]: text }, base), "index.ts").violations;
-    expect(analyseIndex(real)).toEqual([]);                                                   // (the real file is clean)
-    const helper = analyseIndex(`${real}\nexport function relayStart(botId: string, options: Parameters<typeof startTurn>[2]) { return startTurn(botId, "x", options); }\n`);
+    const analyseIndex = (text: string, firstSpread = true): string[] => analyse(buildProgram({ [indexPath]: text }, base), "index.ts", firstSpread).violations;
+    expect(analyseIndex(real, false)).toEqual([]);                                            // (the real file is clean)
+    const helper = analyseIndex(`${real}\nexport function relayStart(botId: string, options: Parameters<typeof startTurn>[2]) { return startTurn(botId, "x", options); }\n`, false);
     expect(helper.join("\n")).toMatch(/R8 forward/);
     // the real re-dispatch carries retrySteer (d9582218e8), the setup-retry flag (winfuigolink C02 10bb3c5042) and the floor flag (076d139451)
-    const redispatch = '{ ...opts, retrySteer, threadId, userMessage, memoryRedispatch: attempt, rebuildOf, ...("setupRetry" in rebuild ? { setupRetried: true as const } : {}), ...(packRefusedHere ? { packSuppressed: true as const } : {}), ...("floor" in rebuild ? { memoryFloor: true as const } : {}) }';
+    const redispatch = '{ ...opts, retrySteer, threadId, userMessage, memoryRedispatch: attempt, rebuildOf, ...(wakeInitiator ? { wakeInitiator } : {}), ...("setupRetry" in rebuild ? { setupRetried: true as const } : {}), ...(packRefusedHere ? { packSuppressed: true as const } : {}), ...("floor" in rebuild ? { memoryFloor: true as const } : {}) }';
     expect(real).toContain(redispatch);
     for (const [label, from, to] of [
       ["steering that is not the turn's own", redispatch, redispatch.replace("retrySteer,", "retrySteer: userMessage,")],
+      ["a wake initiator that smuggles a prompt", redispatch, redispatch.replace("{ wakeInitiator }", "{ wakeInitiator, userMessage: undefined }")],
       ["a floor flag that smuggles a prompt", redispatch, redispatch.replace("memoryFloor: true as const", "memoryFloor: true as const, userMessage: undefined")],
       ["a floor flag before the prompt", redispatch, redispatch.replace(', ...("floor" in rebuild ? { memoryFloor: true as const } : {})', "").replace("{ ...opts, retrySteer,", '{ ...opts, ...("floor" in rebuild ? { memoryFloor: true as const } : {}), retrySteer,')],
     ] as const) expect(analyseIndex(real.replace(from, to)).join("\n"), label).toMatch(/R2 spread/);
@@ -597,7 +608,7 @@ export const probe = () => relay(host[key]);
     const markPath = join(serverDir, "unattended-mark.ts");
     const markText = readFileSync(markPath, "utf8");
     expect(markText).toContain("  ownerHandoff?: boolean;\n}");
-    const runInMark = analyse(buildProgram({ [indexPath]: real, [markPath]: markText.replace("  ownerHandoff?: boolean;\n}", "  ownerHandoff?: boolean;\n  delegationRun?: unknown;\n}") }, base), "index.ts").violations;
+    const runInMark = analyse(buildProgram({ [indexPath]: real, [markPath]: markText.replace("  ownerHandoff?: boolean;\n}", "  ownerHandoff?: boolean;\n  delegationRun?: unknown;\n}") }, base), "index.ts", true).violations;
     expect(runInMark.join("\n"), "a mark verdict whose parameter type holds the run").toMatch(/R2 spread/);
   });
   for (const loose of ["any", "unknown", "object", "{ [key: string]: unknown }"]) it(`a mark verdict whose parameter type is ${loose} is reported where index.ts spreads the options into it (it could be read for the run)`, { tags: ["nightly"], timeout: 600_000 }, () => {

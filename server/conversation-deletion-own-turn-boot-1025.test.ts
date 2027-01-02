@@ -21,7 +21,8 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, expect, it } from "vitest";
-import { removeTempDir, waitForExit } from "./testing/cleanup.ts";
+import { removeTempDir } from "./testing/cleanup.ts";
+import { fixturePlatformEnv, stopFixtureServer } from "./testing/platform-fixtures.ts";
 import { freePortBlock } from "./testing/ports.ts";
 
 const SERVER_DIR = dirname(fileURLToPath(import.meta.url));
@@ -74,8 +75,8 @@ beforeAll(async () => {
   child = spawn(process.execPath, [join(SERVER_DIR, "index.ts")], {
     windowsHide: true,
     cwd: join(SERVER_DIR, ".."),
-    env: { ...(process.env.PATH ? { PATH: process.env.PATH } : {}), HOME: home, USERPROFILE: home, MURAGE_PORT: String(port), MURAGE_WEBHOOK_PORT: String(port + 1), MURAGE_DEV_DESKTOP_SECRET: DESKTOP_SECRET },
-    stdio: ["ignore", "pipe", "pipe"],
+    env: { ...fixturePlatformEnv(), ...(process.env.PATH ? { PATH: process.env.PATH } : {}), NODE_ENV: "test", HOME: home, USERPROFILE: home, MURAGE_PORT: String(port), MURAGE_WEBHOOK_PORT: String(port + 1), MURAGE_DEV_DESKTOP_SECRET: DESKTOP_SECRET },
+    stdio: process.platform === "win32" ? ["ignore", "pipe", "pipe", "ipc"] : ["ignore", "pipe", "pipe"],
   });
   child.stdout!.on("data", () => {});
   child.stderr!.on("data", (chunk) => (stderr += chunk));
@@ -89,7 +90,7 @@ beforeAll(async () => {
 }, 90_000);
 
 afterAll(async () => {
-  if (child) await waitForExit(child, { signal: "SIGTERM" });
+  await stopFixtureServer(child);
   if (home) await removeTempDir(home);
 });
 
@@ -124,7 +125,8 @@ it("a deletion Murage's own turn held stays owed when that turn ends and when th
   for (let press = 1; press <= 2; press++) {
     const pressed = await api("POST", "/api/deletions/retry");
     expect(pressed.status).toBe(200);
-    expect(owedOnClaude(), `press ${press} during the turn leaves it owed`).toEqual(owed);
+    expect(await busy(a.id)).toBe(true);
+    expect(owedOnClaude(), `press ${press} during the turn leaves it owed: ${stderr.slice(-2_000)}`).toEqual(owed);
   }
   // A's first turn ends
   writeFileSync(release(), "");

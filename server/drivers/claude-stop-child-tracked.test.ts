@@ -166,9 +166,13 @@ posix("a Stop during the version probe while the kept engine is up confirms only
   } finally { events.stop(); writeFileSync(join(root!, "sigterm-gate"), "cleanup"); }
 }, 60000);
 
-posix.each([true, false])("a Stop during relay creation requires cleanup evidence (closed=%s)", async confirmed => {
+/** A tool of the turn that says when it runs, and its pid. */
+const tool = (started: string) => ({ command: process.execPath, args: ["-e", `require("node:fs").writeFileSync(${JSON.stringify(started)}, String(process.pid)); process.stdin.resume(); setInterval(() => {}, 1000);`], env: {} });
+const unconfirmed = { closeConfirmed: false, reason: "stop-failed" };
+
+posix("a Stop before the relay starts a tool is confirmed, and no tool or engine starts after it", async () => {
   root = mkdtempSync(join(tmpdir(), "claude-stop-child-"));
-  const dump = join(root, "dump.json");
+  const dump = join(root, "dump.json"), started = join(root, "tool");
   let entered = () => {}, release = () => {};
   const creating = new Promise<void>(resolve => { entered = resolve; });
   const held = new Promise<void>(resolve => { release = resolve; });
@@ -176,29 +180,69 @@ posix.each([true, false])("a Stop during relay creation requires cleanup evidenc
   vi.spyOn(CliMountRelay, "create").mockImplementation(async (...args: Parameters<typeof CliMountRelay.create>) => {
     entered(); await held; return create(...args);
   });
-  let relay: CliMountRelay | undefined;
-  const finish = vi.spyOn(CliMountRelay.prototype, "finish");
-  if (!confirmed) finish.mockImplementationOnce(async function (this: CliMountRelay) { relay = this; return false; });
   const adapter = (await start({ FAKE_CLAUDE_MODE: "hang", FAKE_CLAUDE_DUMP: dump })).adapter;
   const events = recordEvents(adapter);
   try {
-    const sending = adapter.sendTurn({ cwd: fixtureBotFolder(), threadId: "relay", text: "hello" });
+    const sending = adapter.sendTurn({ cwd: fixtureBotFolder(), threadId: "relay", text: "hello", integrations: { agents: tool(started) } });
     await creating;
-    const stopping = adapter.interruptTurn("relay");
+    let answered = false;
+    const stopping = Promise.resolve(adapter.interruptTurn("relay")).then(result => { answered = true; return result; });
+    await new Promise(resolve => setTimeout(resolve, 200));
+    expect(answered, "the setup was still running").toBe(false);
+    const spawned = vi.spyOn(procs, "spawnCli");
     release();
     const { turnId } = await sending;
     await events.until(event => event.type === "turn.completed" && event.turnId === turnId, 30000);
-    expect(await stopping).toEqual({ closeConfirmed: false, reason: "stop-failed" });
+    expect(await stopping).toEqual({ closeConfirmed: true });
+    expect(spawned).not.toHaveBeenCalled();
+    expect([existsSync(started), existsSync(dump)]).toEqual([false, false]);
+    expect(await adapter.interruptTurn("relay", turnId)).toEqual({ closeConfirmed: true });
+    expect(await adapter.awaitTurnTeardown?.("relay", turnId)).toEqual({ closeConfirmed: true });
+    expect(await adapter.interruptTurn("another-thread", turnId)).toEqual(unconfirmed);
+  } finally { release(); events.stop(); }
+}, 60000);
+
+posix.each([true, false])("a Stop during relay creation requires cleanup evidence (closed=%s)", async confirmed => {
+  root = mkdtempSync(join(tmpdir(), "claude-stop-child-"));
+  const dump = join(root, "dump.json"), started = join(root, "tool");
+  let entered = () => {}, release = () => {};
+  const creating = new Promise<void>(resolve => { entered = resolve; });
+  const held = new Promise<void>(resolve => { release = resolve; });
+  const create = CliMountRelay.create.bind(CliMountRelay);
+  let relay: CliMountRelay | undefined;
+  // The relay's tool runs, and the setup has not been handed the relay yet.
+  vi.spyOn(CliMountRelay, "create").mockImplementation(async (...args: Parameters<typeof CliMountRelay.create>) => {
+    relay = await create(...args); entered(); await held; return relay;
+  });
+  const finish = vi.spyOn(CliMountRelay.prototype, "finish");
+  if (!confirmed) finish.mockResolvedValue(false);
+  const adapter = (await start({ FAKE_CLAUDE_MODE: "hang", FAKE_CLAUDE_DUMP: dump })).adapter;
+  const events = recordEvents(adapter);
+  try {
+    const sending = adapter.sendTurn({ cwd: fixtureBotFolder(), threadId: "relay", text: "hello", integrations: { agents: tool(started) } });
+    await creating;
+    await waitFor("the relay's tool to run", () => existsSync(started) && readFileSync(started, "utf8") !== "");
+    const pid = Number(readFileSync(started, "utf8"));
+    expect(alive(pid)).toBe(true);
+    // The answer comes from the tool, also while the setup itself is still held.
+    expect(await adapter.interruptTurn("relay")).toEqual(confirmed ? { closeConfirmed: true } : { closeConfirmed: false, reason: "timeout" });
+    expect(alive(pid), "the Stop's answer and the tool agree").toBe(!confirmed);
+    release();
+    const { turnId } = await sending;
+    await events.until(event => event.type === "turn.completed" && event.turnId === turnId, 30000);
     expect(existsSync(dump)).toBe(false);
     // The room checks this exact turn when a cancelled dispatch hands it back.
     if (!confirmed) {
-      expect(await adapter.interruptTurn("relay", turnId)).toEqual({ closeConfirmed: false, reason: "stop-failed" });
+      expect(await adapter.interruptTurn("relay", turnId)).toEqual({ closeConfirmed: false, reason: "timeout" });
+      finish.mockRestore();
       expect(await relay?.finish()).toBe(true);
+      expect(alive(pid)).toBe(false);
+      await adapter.awaitTurnClose?.("relay", turnId); // the turn's own record of that late close
     }
     expect(await adapter.interruptTurn("relay", turnId)).toEqual({ closeConfirmed: true });
     expect(await adapter.awaitTurnTeardown?.("relay", turnId)).toEqual({ closeConfirmed: true });
-    expect(await adapter.interruptTurn("another-thread", turnId)).toEqual({ closeConfirmed: false, reason: "stop-failed" });
-  } finally { release(); await relay?.finish(); events.stop(); }
+    expect(await adapter.interruptTurn("another-thread", turnId)).toEqual(unconfirmed);
+  } finally { finish.mockRestore(); release(); await relay?.finish(); events.stop(); }
 }, 60000);
 it("a probe released after Stop cannot spawn the stopped turn", async () => {
   const adapter = (await start({ FAKE_CLAUDE_MODE: "hang" })).adapter;

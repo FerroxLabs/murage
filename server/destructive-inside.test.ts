@@ -304,3 +304,42 @@ describe("a mktemp file made in the bot's own folder", () => {
     expect(deletesPlacedInside(split, own)).toBe(false);
   });
 });
+
+describe("PowerShell cleanup", () => {
+  const home = "C:\\Temp\\Profile";
+  const cwd = home + "\\Work Folder";
+  const windows = { ...place, home, cwd, roots: ["C:\\Temp", cwd] };
+  const outside = home + "\\Documents\\old file";
+  const ask = (command: string) => classifyStopLine("shell", { command }, command, windows, "pwsh");
+
+  it("does not grant scratch access to the profile below it", () => {
+    const command = "Remove-Item -Recurse -Force ~/Documents/old";
+    const stopLine = ask(command);
+    const verdict = autoVerdict({ autoApprove: true }, "PowerShell", command, { stopLine, commandText: command });
+    expect(verdict).toMatchObject({ source: "stop-line", note: "Delete 1 item outside its folder: ~\\Documents\\old" });
+    expect(ask("ri -r -fo C:\\Temp\\scratch")).toBeNull();
+  });
+
+  it.each(["Remove-Item", "ri", "rm", "del", "erase", "rd", "rmdir"])("places %s by its quoted operands", verb => {
+    const clean = `${verb} -Recurse -Force -LiteralPath '.\\build cache',"${cwd}\\logs"`;
+    expect(ask(clean)).toBeNull();
+    expect(deletesPlacedInside(clean, windows, true)).toBe(true);
+    const mixed = `${clean},'${outside}'`;
+    expect(ask(mixed)).toMatchObject({ place: "/C:/Temp/Profile/Documents/old file", what: "Delete 1 item outside its folder: ~\\Documents\\old file" });
+    expect(deletesPlacedInside(mixed, windows, true)).toBe(false);
+  });
+
+  it.each([
+    "ri -r -fo .", "ri -r -fo *", "ri -r -fo ..\\Documents\\old", "ri -r -fo C:old",
+    "ri -r -fo $target", "ri -r -fo .\\build; ri -r -fo ~\\Documents\\old",
+    "ri -r -fo .\\build | Out-File report", "ri -r -fo 'build", "echo 'ri -r -fo build'",
+    "ri -r -fo .\\build -Unknown:~\\Documents\\old", "rm -rf build",
+  ])("cannot prove an internal delete for %s", command => {
+    expect(deletesPlacedInside(command, windows, true)).toBe(false);
+  });
+  it("uses the resolved destination, including when a junction leaves the work folder", () => {
+    const linked = { ...windows, realpath: (path: string) => path === cwd + "\\build" ? outside : madeUpRealpath(path) };
+    expect(deletesPlacedInside("ri -r -fo build", linked, true)).toBe(false);
+    expect(deletesPlacedInside("ri -r -fo build", { ...windows, realpath: () => null }, true)).toBe(false);
+  });
+});

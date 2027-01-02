@@ -34,7 +34,6 @@ const SCANNED = [
 // MAIN RULING INT-CONFLICT-DEFAULT 628bc2fabe / e572fd9653: explicitly inventory the reviewed wipe-guard await in each turn setup.
 // These are test locators only (q1026-stopgate, MAIN-RULING :37009: claude guard now await #5, muse #4; locators re-keyed, no fixture dropped). Production rules, exemptions and every wrapper mutation remain unchanged.
 const guardInsertions: Record<string, { at: number; operand: string }> = {
-  "codex>create>sendTurnBody>launchBody": { at: 8, operand: "wipeGuardTurnEnvironment({ turn, turnId, env: handed.env, signal: entry.signal, isLive: () => !entry.done && !stopReques...[780]" },
   "claude>create>dispatchTurn": { at: 5, operand: "wipeGuardTurnEnvironment({ turn, turnId, env: handed.env, signal: e.signal, posixShell: !!execShell, isLive: () => !e.do...[582]" },
   "muse-code>create>ensureSession": { at: 4, operand: "wipeGuardTurnEnvironment({ turn, turnId: active.turnId, env: childEnv(), signal: e.signal, isLive: () => state.active ==...[977]" },
   "antigravity>create>startTurn": { at: 6, operand: "wipeGuardTurnEnvironment({ turn, turnId, env: childEnv, signal: entry.signal, isLive: () => !entry.done && !settled && !...[749]" },

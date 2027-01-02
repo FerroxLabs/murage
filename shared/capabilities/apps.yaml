@@ -67,11 +67,11 @@ entries:
     answer: >
       Yes. A bot can open and read pages in its own built-in browser tab, with its own sign-ins, and
       you can watch it and take over at any time. It is on by default. Switch it off for every bot
-      under Settings, Computer & browser, Built-in browser, or for one bot in its Bot settings.
+      under Settings, Browser, Built-in browser, or for one bot in its Bot settings.
     limits: >
       OpenAI-compatible engines can use it in chats and rooms where you're the only person.
       Draft-only bots and text-only models have no tools. OpenClaw, Pi and Antigravity do not get this browser.
-    settings_path: Settings → Computer & browser → Built-in browser
+    settings_path: Settings → Browser → Built-in browser
     platforms: [mac, windows, linux]
     engines: [fuigo, claude, codex, grok, cursor, kimi, droid, opencode, qwen, hermes, gemini, cline, openai-compatible]
     anchors:

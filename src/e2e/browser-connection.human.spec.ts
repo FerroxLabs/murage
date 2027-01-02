@@ -32,6 +32,8 @@ test.beforeAll(async () => {
             React.createElement('section',{'data-fixture-state':answered||'pending',style:{marginBottom:16}},React.createElement(ApprovalCard,{message:{id:answered||'pending',role:'bot',kind:'options',at:1,card:{title:'Approval',subtitle:'Synthetic web search',tool:'WebSearch',options:['Allow','Deny'],answered,held}}})))));`;
         if (id === "\0browser-display-store") return `
           export function useStoreIfAny(){return useStore();} export const useStore=()=>({state:{config:{browserProfiles:[]},bots:[],groups:[]},dispatch:()=>{}});
+          export const useStoreSnapshot=()=>()=>useStore().state;
+          export const useStoreSelector=select=>select(useStore().state);
           export const viewedTaskBot=bot=>bot;
           export async function api(url,options){
             const f=window.browserFixture;

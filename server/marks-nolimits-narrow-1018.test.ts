@@ -5,6 +5,7 @@
 // reached; every other thing the reader cannot follow stays a doubt, and the owner's own No limits turn runs it. The
 // owner here is `ownerOwnTurn` (owner origin, owner started it), No limits, cwd = the bot folder "/w".
 import { describe, expect, it } from "vitest";
+import { resolve } from "node:path";
 import { alwaysAskCommand } from "./always-ask.ts";
 import { autoVerdict, type AutoContext } from "./auto-approve.ts";
 import { nlh0, ownerMarks, provenInitiator, type CellSpec } from "./testing/marks-nlh0.ts";
@@ -300,10 +301,11 @@ describe("D4: an ambiguous interpreter flag is a could-not-read", () => {
     expect(owner("python3 -x ./tool.py").approve).toBeTruthy();
     expect(owner("perl -W ./tool.pl").approve).toBeTruthy();
   });
-  it("D4-WIPE a wipe word in the text still cards it (plainWipe)", () => {
+  it("D4-WIPE ordinary project Git cleanup runs after an unread script", () => {
     // MAIN RULING 1114-NOLIMITS-OLD-ORACLES: an unread script and
     // ordinary project Git cleanup are not a protected-root wipe.
-    expect(owner("python3 -x ./tool.py; git clean -fdx")).toMatchObject({ approve: expect.any(String), source: "no-limits" });
+    const cwd = resolve("fixture-project");
+    expect(owner("python3 -x ./tool.py; git clean -fdx", { commandCwd: cwd, workFolder: cwd })).toMatchObject({ approve: expect.any(String), source: "no-limits" });
   });
   it("D4-DENY a protected path named in the text is the deny rule", () => {
     const cmd = "python3 -x ./tool.py; touch /etc/cron.d/pwn";

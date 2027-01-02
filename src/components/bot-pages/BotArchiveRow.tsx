@@ -6,6 +6,7 @@
 import { useState } from "react";
 import { t } from "@/lib/i18n";
 import { newDeleteAttempt, useStore, type Bot, type DeleteOutcome } from "@/state/store";
+import { botSettingsWord } from "../settings/bot-settings-words";
 import { ConfirmDelete } from "../ConfirmDelete";
 import { archiveReviewed, openArchiveReview, readArchiveReviewBot } from "@/lib/archive-review";
 import type { ArchiveReviewBot, ArchiveReviewOutcome } from "../../../shared/settings-v10/archive-review";
@@ -44,7 +45,7 @@ export function ArchiveOrDeleteRow({ bot }: { bot: Pick<Bot, "id" | "name"> }) {
   };
   const remove = async (emailConfirm?: string) => {
     setConfirmingDelete(false);
-    const result = await new Promise<DeleteOutcome>((resolve) => dispatch({ type: "deleteBot", source: "local", botId: bot.id, attempt: newDeleteAttempt(), ...(emailConfirm !== undefined ? { emailConfirm } : {}), onSettled: resolve }));
+    const result = await new Promise<DeleteOutcome>((resolve) => dispatch({ type: "deleteBot", source: "local", botId: bot.id, attempt: newDeleteAttempt(), successNotice: botSettingsWord("deleted", { name: bot.name }), ...(emailConfirm !== undefined ? { emailConfirm } : {}), onSettled: resolve }));
     if (result.outcome !== "deleted") setNote(result.error ?? t("ux.botpages.delete.failed", { name: bot.name }));
   };
   return (
@@ -59,7 +60,7 @@ export function ArchiveOrDeleteRow({ bot }: { bot: Pick<Bot, "id" | "name"> }) {
         </div>
         <div className="mt-3 flex items-start justify-between gap-3">
           <p className="text-[12px] leading-relaxed text-ink-secondary">
-            <strong className="font-medium text-ink">{t("ux.botpages.delete.lead", { name: bot.name })}</strong> {t("ux.botpages.delete.body", { name: bot.name })}
+            <strong className="font-medium text-ink">{t("ux.botpages.delete.lead", { name: bot.name })}</strong> {botSettingsWord("deletePermanent", { name: bot.name })}
           </p>
           <button type="button" className="shrink-0 rounded-lg border border-hairline/40 px-3 py-1.5 text-[13px]" onClick={() => setConfirmingDelete(true)}>{t("ux.botpages.delete.button")}</button>
         </div>
@@ -70,7 +71,8 @@ export function ArchiveOrDeleteRow({ bot }: { bot: Pick<Bot, "id" | "name"> }) {
           name={bot.name}
           kind="bot"
           preview={{ botId: bot.id }}
-          detail={`${bot.name}, its chats, memory and routines are removed for good. A backup is the only way back.`}
+          lead={botSettingsWord("deletePermanent", { name: bot.name })}
+          canArchive
           onCancel={() => setConfirmingDelete(false)}
           onConfirm={(options) => void remove(options?.emailConfirm)}
         />

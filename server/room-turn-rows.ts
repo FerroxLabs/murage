@@ -53,8 +53,8 @@ export function readRoomTurnRows(store: RoomRowsStore, threadId: string, pinnedM
  * recall must not hand it back either: judged from the rows read, and for a
  * row older than them from the row itself, looked up by id when recall names
  * it. Exactly the rows the whole room would have held back. */
-export function roomHeldLookup(store: RoomRowsStore, threadId: string, read: RoomRowsRead, hasTools: boolean): { held: (messageId: string) => boolean; heldIds: Set<string> } {
-  const promptIds = new Set(promptRows(read.rows, hasTools).map((row) => row.id));
+export function roomHeldLookup(store: RoomRowsStore, threadId: string, read: RoomRowsRead, hasTools: boolean, recipient?: { botId: string; instanceId: string }): { held: (messageId: string) => boolean; heldIds: Set<string> } {
+  const promptIds = new Set(promptRows(read.rows, hasTools, [], recipient).map((row) => row.id));
   const readIds = new Set(read.rows.map((row) => row.id));
   const heldIds = new Set(read.rows.filter((row) => !promptIds.has(row.id)).map((row) => row.id));
   const older = new Map<string, boolean>();
@@ -64,7 +64,7 @@ export function roomHeldLookup(store: RoomRowsStore, threadId: string, read: Roo
     let verdict = older.get(messageId);
     if (verdict === undefined) {
       const row = store.messageById(threadId, messageId);
-      verdict = Boolean(row) && promptRows([row!], hasTools).length === 0;
+      verdict = Boolean(row) && promptRows([row!], hasTools, [], recipient).length === 0;
       older.set(messageId, verdict);
     }
     return verdict;

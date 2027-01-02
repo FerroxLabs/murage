@@ -14,7 +14,7 @@ export const DISMISS_FAILED_LINE = "Could not dismiss this. Try again.";
 
 export function DeletionNoteBanner({ note, onDismiss, onRetry }: { note: { title: string; items: string[]; retry?: boolean; cleanup?: "memory" | "search" | "both" }; onDismiss: () => void | Promise<void>; onRetry?: () => unknown | Promise<unknown> }) {
   // The retry shows that it is running, then what it did in one short line (the server's answer), or why it did not run.
-  const retry = useAction(async () => onRetry?.(), { idle: "Try again now", pending: "Trying again…", success: (result) => retryResultLine(result), successMs: 10_000, failure: "Could not try again right now. Check your connection and try again." });
+  const retry = useAction(async () => onRetry?.(), { idle: "Try again now", pending: "Trying again…", success: (result) => retryResultLine(result, t), successMs: 10_000, failure: "Could not try again right now. Check your connection and try again." });
   // Dismiss is saved by the server for a note from the owed list: the note goes once that is done, and stays with a line when it failed.
   const dismiss = useAction(async () => { await onDismiss(); }, { success: null, failure: DISMISS_FAILED_LINE, describeError: () => DISMISS_FAILED_LINE });
   return <Band priority="deletion" icon={note.cleanup ? Loader2 : Trash2} spin={!!note.cleanup}

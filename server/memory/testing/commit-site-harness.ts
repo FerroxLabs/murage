@@ -58,6 +58,8 @@ export interface MainDriver {
   rollbackSite?: string;
   /** Leave the timers real (the entry awaits a real timer); the bus's own timer count is still asserted. */
   realTimers?: boolean;
+  /** Mark the target UPDATE when an async driver performs other transactions before it. */
+  wakeOnUpdate?: { table: string; when: string };
 }
 export interface OwnDriver {
   conn: "own";
@@ -102,15 +104,17 @@ const quote = (name: string) => `"${name.replaceAll('"', '""')}"`;
 /** True only while the driver's entry runs: the background work database() starts (upgrade steps, reconcilers) commits on the same handle
  *  in its own turns, and those commits must not mark the witness's wake. */
 let driving = false;
-function installTriggers(db: Db, form: "mark" | "refuse"): number {
+function installTriggers(db: Db, form: "mark" | "refuse", wakeOnUpdate?: MainDriver["wakeOnUpdate"]): number {
   db.function("w_site_driving", () => (driving ? 1 : 0));
-  const tables = userTables(db);
+  const tables = userTables(db).filter(table => !wakeOnUpdate || table === wakeOnUpdate.table);
+  const events = wakeOnUpdate ? ["UPDATE"] : ["INSERT", "UPDATE", "DELETE"];
+  const when = wakeOnUpdate ? ` WHEN ${wakeOnUpdate.when}` : "";
   tables.forEach((table, i) => {
-    for (const event of ["INSERT", "UPDATE", "DELETE"]) {
+    for (const event of events) {
       // "refuse": the same mark, then the refusal, in one body (SQLite does not order two TEMP triggers of a table by creation)
       const body = "INSERT INTO mem_wake(topic) SELECT 'site' WHERE w_site_driving() AND NOT EXISTS(SELECT 1 FROM mem_wake WHERE topic='site'); SELECT murage_wake_mark() WHERE w_site_driving();"
         + (form === "refuse" ? " SELECT RAISE(ABORT,'w-site-refused') WHERE w_site_driving();" : "");
-      db.exec(`CREATE TEMP TRIGGER IF NOT EXISTS w_site_${form}_${i}_${event.toLowerCase()} AFTER ${event} ON main.${quote(table)} BEGIN ${body} END`);
+      db.exec(`CREATE TEMP TRIGGER IF NOT EXISTS w_site_${form}_${i}_${event.toLowerCase()} AFTER ${event} ON main.${quote(table)}${when} BEGIN ${body} END`);
     }
   });
   return tables.length;
@@ -171,7 +175,7 @@ export function siteSuite(title: string, drivers: Record<string, SiteDriver>): v
           expect({ label, open: db.isTransaction, ended: stacks.length > 0, runs: [...runs] }).toEqual({ label, open: false, ended: true, runs: ["site"] });
           return;
         }
-        expect(installTriggers(db, "mark")).toBeGreaterThan(0); // a noMark site is held to it: it must mark nothing
+        expect(installTriggers(db, "mark", driver.wakeOnUpdate)).toBeGreaterThan(0); // a noMark site is held to it: it must mark nothing
         await turns();
         const runs: string[] = [];
         onWake("site", () => { runs.push("site"); });
@@ -202,7 +206,7 @@ export function siteSuite(title: string, drivers: Record<string, SiteDriver>): v
         await turns();
         // each write marks the wake (the bus's mark flag set, the wake row written) and is then refused in the same trigger body, so the
         // statement is undone after the wake was really marked: the transaction rolls back with a marked wake that must deliver nothing
-        installTriggers(again, "refuse");
+        installTriggers(again, "refuse", driver.wakeOnUpdate);
         await turns();
         runs.length = 0; stacks.length = 0;
         onWake("site", () => { runs.push("site"); });

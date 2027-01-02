@@ -33,5 +33,5 @@ test("the seeded workspace is on screen", async ({ app }, testInfo) => {
 
   // Exactly the seeded set: a stray bot here means the rig is talking to a
   // workspace it did not create.
-  await expect(sidebar.getByText(/^E2E /)).toHaveCount(3);
+  await expect(sidebar.locator("[data-sidebar-select]").and(sidebar.getByRole("button", { name: /^E2E / }))).toHaveCount(3);
 });

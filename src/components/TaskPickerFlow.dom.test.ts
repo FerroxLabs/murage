@@ -1,7 +1,11 @@
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // @vitest-environment jsdom
-import { act, createElement as h } from "react";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { DeletionNoteBanner } from "./DeletionNoteBanner";
+import { chatDeletionNote } from "../lib/deletion-notes";
+import { act, Fragment, createElement as h } from "react";
 import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
 import { launchVerificationServer, type VerificationServer } from "../../scripts/control-murage.ts";
 import { cleanup, installDOMHarness, mount } from "../testing/dom-harness";
@@ -26,7 +30,7 @@ const until = async (check: () => boolean) => {
   }
 };
 
-it.each(["next", "previous"])("deleting the open chat selects the %s visible row through the picker, dispatch, HTTP and store", async direction => {
+it.each(["next", "previous", "previous with cleanup"])("deleting the open chat selects the %s visible row through the picker, dispatch, HTTP and store", async direction => {
   const proof = await (await transport(new URL("/api/desktop-secret", fixture.info.url))).json();
   const request = async (method: string, path: string, body?: unknown) => {
     const response = await transport(new URL(path, fixture.info.url), {
@@ -89,8 +93,10 @@ it.each(["next", "previous"])("deleting the open chat selects the %s visible row
   });
   vi.stubGlobal("EventSource", BrowserEvents);
   function Surface() {
-    current = useStore().state.bots.find(bot => bot.id === created.id);
-    return current ? h(TaskPicker, { bot: current }) : null;
+    const { state } = useStore();
+    current = state.bots.find(bot => bot.id === created.id);
+    const note = chatDeletionNote(state.deletionNote);
+    return h(Fragment, null, current && h(TaskPicker, { bot: current }), note && h(DeletionNoteBanner, { note, onDismiss: () => {} }));
   }
   try {
     const view = mount(h(StoreProvider, null, h(Surface)));
@@ -107,8 +113,17 @@ it.each(["next", "previous"])("deleting the open chat selects the %s visible row
     act(() => active.parentElement!.querySelector<HTMLButtonElement>('[aria-haspopup="menu"]')!.click());
     act(() => active.parentElement!.querySelector<HTMLButtonElement>('[aria-label="Delete chat"]')!.click());
     const confirm = view.container.querySelector('[aria-label^="Delete Visible"]')!;
-    act(() => Array.from(confirm.querySelectorAll("button")).find(button => button.textContent === "Delete")!.click());
-    await until(() => deletes.length === 1);
+    // A reader still has the old pages open when the DELETE answers.
+    const reader = direction === "previous with cleanup" ? new DatabaseSync(join(fixture.info.dataDir, "messages.db"), { readOnly: true }) : undefined;
+    try {
+      reader?.exec("BEGIN; SELECT count(*) FROM messages");
+      act(() => Array.from(confirm.querySelectorAll("button")).find(button => button.textContent === "Delete")!.click());
+      await until(() => deletes.length === 1);
+      if (reader) {
+        await until(() => !!view.container.textContent?.includes("still clearing it from memory"));
+        expect(deletes[0].body.leftovers).toContainEqual({ what: "Removed; finishing cleanup", where: "local memory; Murage retries automatically" });
+      }
+    } finally { reader?.close(); }
     expect(deletes[0].status).toBe(200);
     expect(deletes[0].body.bot.threadId).toBe(expected);
     expect(new URL(deletes[0].url).searchParams.get("nextThreadId")).toBe(expected);
@@ -117,6 +132,12 @@ it.each(["next", "previous"])("deleting the open chat selects the %s visible row
     const saved = (await request("GET", "/api/bots?messages=0")).bots.find((bot: Bot) => bot.id === created.id);
     expect(saved.threadId).toBe(expected);
     expect((await request("GET", `/api/deletion-preview?botId=${created.id}`)).messages).toBeGreaterThanOrEqual(0);
+    if (reader) {
+      await expect.poll(async () => {
+        await act(async () => { await new Promise(resolve => setTimeout(resolve, 100)); });
+        return view.container.textContent?.includes("still clearing it from memory");
+      }, { timeout: 40_000, interval: 400 }).toBe(false);
+    }
     console.log("CHAT_FLOW_EVIDENCE", JSON.stringify({ direction, open, hidden, expected, request: deletes[0].url, status: deletes[0].status, responseThread: deletes[0].body.bot.threadId, clientThread: current!.threadId, savedThread: saved.threadId }));
   } finally { cleanup(); sources.forEach(source => source.close()); }
 }, 60_000);

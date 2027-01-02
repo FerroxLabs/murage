@@ -26,6 +26,7 @@ import vm from "node:vm";
 import { safeWipeSync } from "../server/testing/safe-wipe.mjs";
 import { BackupCoordinator } from "../server/backup-coordinator.ts";
 import * as backupMode from "./backup-mode.mjs";
+import { backupRefusal } from "./backup-waiting.mjs";
 const { createBackupModeController, createBackupToolCapability } = backupMode;
 const BACKUP_TOOL_STUCK_AFTER = backupMode.BACKUP_TOOL_STUCK_AFTER ?? 3;
 import { createBackupScheduleHost } from "./backup-schedule-host.mjs";
@@ -207,6 +208,20 @@ test("an answered card stops being named on the Backups page at once", async () 
   });
 });
 
+test("the Backups page names the run that waits now, not an ended one in the same chat", async () => {
+  const waiting = turnStartedAt => ({ botId: "pebble", name: "Pebble", threadId: "thread-1", messageId: `m${turnStartedAt}`, turnStartedAt });
+  let waitingNow = [waiting(11)];
+  await relaunchedWindow("win32", async ({ host }) => {
+    await assert.rejects(host.runNow((await host.status()).revision), /BACKUP_WAITING_ON_YOU/);
+    assert.deepEqual((await host.status()).heldBy.bots, [waiting(11)]);
+    waitingNow = [waiting(22), { ...waiting(33), threadId: "thread-2" }];
+    assert.deepEqual((await host.status()).heldBy.bots, [waiting(22)]);
+  }, {
+    prepare: async () => { throw backupRefusal({ waitingOnYou: [waiting(11)] }); },
+    waitingNow: async () => waitingNow,
+  });
+});
+
 // The wiring in main.mjs itself.
 // A Windows checkout has CRLF line endings; the patterns below are written with \n.
 const main = readFileSync(new URL("./main.mjs", import.meta.url), "utf8").replace(/\r\n/g, "\n");
@@ -239,4 +254,36 @@ test("main.mjs: a backup restart whose close can't finish marks this window as u
   assert.equal(context.backupUnavailableReason(), null);
   context.desktopBackupTool.status = () => ({ checking: false });
   assert.equal(context.backupUnavailableReason(), "tool");
+});
+
+for (const platform of ["darwin", "win32", "linux"]) {
+  test(`${platform}: cold Backup mode uses the tool check before opening a dialog`, async () => {
+    const root = realpathSync(mkdtempSync(path.join(tmpdir(), "murage-cold-mode-")));
+    const tool = toolOn(platform, root, []);
+    try {
+      const { createInstallationRecoveryController } = await import("./installation-recovery-controller.mjs");
+      const calls = [];
+      const controller = createInstallationRecoveryController({
+        isTrustedSender: () => true, isAvailable: () => true,
+        encryptedAvailable: () => Boolean(tool.capability.currentTool()),
+        verifyEncrypted: async () => { calls.push("check"); return tool.capability.requireFresh(); },
+        chooseEncryptedDestination: () => { calls.push("save"); return null; },
+      });
+      const answer = await controller.handle({}, { action: "backup-encrypted" });
+      assert.deepEqual({ calls, error: answer.error }, platform === "linux"
+        ? { calls: ["check"], error: "BACKUP_UNAVAILABLE" } : { calls: ["check", "save"], error: null });
+    } finally { tool.restore(); safeWipeSync(root); }
+  });
+}
+
+for (const stage of ["before", "after"]) test(`Restart into Backup mode verifies a tool lost ${stage} confirmation`, async () => {
+  const calls = [];
+  let ready = stage === "after";
+  const mode = createBackupModeController({
+    supported: () => ready, verifyEncrypted: async () => { calls.push("check"); ready = true; },
+    readActivity: () => ({ bots: [], groups: [] }), confirm: () => { calls.push("confirm"); ready = false; return true; },
+    prepare: () => async () => {}, restart: () => calls.push("restart"),
+  });
+  const result = await mode.restart().catch(error => error.message);
+  assert.deepEqual({ result, calls }, { result: { restarting: true }, calls: [...(stage === "before" ? ["check"] : []), "confirm", "check", "restart"] });
 });

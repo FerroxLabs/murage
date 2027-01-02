@@ -96,7 +96,7 @@ export function engineRow(instance: EngineHealthInstance, usedBy = 0): EngineHea
   const state: EngineHealthState = instance.enabled === false
     ? "off"
     : instance.snapshot.state !== "available"
-      ? "missing"
+      ? instance.snapshot.authUnverified ? "checking" : "missing"
       : instance.snapshot.authenticated === false && instance.driverKind !== "fuigoAgent" ? "signed-out"
         : instance.snapshot.authUnverified === true ? "checking" : "ready";
   return { id: instance.instanceId, label: healthEngineLabel(instance), state, line: LINE[state], usedBy, ...(instance.driverKind === "fuigoAgent" ? { fuigo: true as const } : {}) };

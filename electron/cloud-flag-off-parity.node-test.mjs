@@ -26,9 +26,9 @@ const snapshot = JSON.parse(read("ipc-channels.flag-off.snapshot.json"));
 const localHandles = ["backup-closed:applyDefault", "backup-closed:undoDefault", "backup-schedule:changes", "backup-schedule:defer-first", "browser-popout:close", "browser-popout:open", "browser-popout:state-now", "companion:removal-status",
   // SWEEP-1210 SE04 (the stopped banner's Open log) and SE06 (the computer-limit list): local-only desktop handlers
   "update:get-early", "update:set-early", "desktop:post-question", "desktop:open-server-log", "companion-account:computers", "companion-account:remove-computer"];
-// The window follows a restarted engine (server-follow.mjs, 1.0.19 port fallback): two main-window-only listeners and two bridge members.
-const localOns = ["desktop:open-chat", "desktop:server-launch"];
-const localBridgeMembers = ["mcpServers.useOwnApp()", "updater.getUpdatesEarly()", "updater.setUpdatesEarly()", "postQuestion()", "reportOpenChat()", "serverLaunch", "browserPopout", "browserPopout.close()", "browserPopout.currentState()", "browserPopout.onState()", "browserPopout.open()", "backupClosed.applyDefault()", "backupClosed.undoDefault()", "backupSchedule.changes()", "backupSchedule.deferFirst()", "backupSchedule.onFirstNotice()", "companion.removalStatus()", "storeBuild", "openServerLog()", "companionAccount.computers()", "companionAccount.removeComputer()"];
+// Main-window reports for a replacement window, including whether it ended a call.
+const localOns = ["desktop:call-active", "desktop:open-chat", "desktop:server-launch"];
+const localBridgeMembers = ["mcpServers.useOwnApp()", "updater.getUpdatesEarly()", "updater.setUpdatesEarly()", "postQuestion()", "reportCallActive()", "reportOpenChat()", "serverLaunch", "browserPopout", "browserPopout.close()", "browserPopout.currentState()", "browserPopout.onState()", "browserPopout.open()", "backupClosed.applyDefault()", "backupClosed.undoDefault()", "backupSchedule.changes()", "backupSchedule.deferFirst()", "backupSchedule.onFirstNotice()", "companion.removalStatus()", "storeBuild", "openServerLog()", "companionAccount.computers()", "companionAccount.removeComputer()", "onWindowChromeChanged()", "onWindowCloseRequested()"];
 // Row 50 (star prompt): storeBuild tells the page it is a Mac App Store or Windows Store build (main passes --murage-store=1), so the star card stays hidden there.
 const MAIN_ORIGIN = "http://127.0.0.1:8799";
 
@@ -65,7 +65,7 @@ test("flag on adds only the Cloud pairing and engine sign-in members to the brid
   assert.deepEqual(off.filter((member) => !on.includes(member)), []);
   assert.deepEqual(on.filter((member) => !off.includes(member)), [
     "cloudEngineLogin", "cloudEngineLogin.input()", "cloudEngineLogin.onClosed()", "cloudEngineLogin.onData()", "cloudEngineLogin.openLink()", "cloudEngineLogin.start()", "cloudEngineLogin.stop()",
-    "cloudHome", "cloudHome.connectCancel()", "cloudHome.connectPaste()", "cloudHome.connectStart()", "cloudHome.connectStatus()", "cloudHome.disconnect()",
+    "cloudHome", "cloudHome.connectCancel()", "cloudHome.connectPaste()", "cloudHome.connectStart()", "cloudHome.connectStatus()", "cloudHome.disconnect()", "cloudHome.joinWaitlist()",
     // CONTRACT-REQ 3217 (cl-lend-a4): the main window's "Lend this computer" entry, flag on only; the flag-off test above keeps them out.
     "cloudHome.lendOpenApproval()", "cloudHome.lendState()",
     // MAIN RULING 5e20ce2770: Cloud sign-in offers now reach the existing Connect flow.

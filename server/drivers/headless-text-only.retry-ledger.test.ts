@@ -547,3 +547,35 @@ it.each([
     expect(billed).toBeLessThanOrEqual(ceiling.output);
   } finally { vi.unstubAllGlobals(); }
 });
+
+it.each(["retry first", "extraction first"].flatMap(order =>
+  [false, true].flatMap(known => [7000, 10000].map(output => ({ order, known, output })))))
+("concurrent learning: $order, reported=$known, ceiling=$output", async ({ order, known, output }) => {
+  updateMemoryLearning(database(), { ceiling: { input: 1_000_000, output } }, readMemoryLearning(database()).revision);
+  const extract = () => extractCandidates("tea", (source, max, signal, dispatch) =>
+    requestMemoryExtraction({ url: "https://fixture.invalid/v1", apiKey: "fixture", model: "m" }, source, max, signal, dispatch?.messages, dispatch?.fence),
+    controller.signal, undefined, undefined, { fence: openLearningGate() });
+  let release!: (response: Response) => void;
+  const heldReply = new Promise<Response>(resolve => { release = resolve; });
+  try {
+    vi.stubGlobal("fetch", async () => new Response(new ReadableStream({ pull(c) { c.error(new Error("connection lost")); } })));
+    expect((await extract()).status).toBe("deferred");
+    expect(row()).toMatchObject({ output: 2000, atReserve: 1 });
+    const send = vi.fn(() => heldReply);
+    vi.stubGlobal("fetch", send);
+    let peer = order === "extraction first" ? extract() : undefined;
+    stub([init + result(known ? { input_tokens: 11, output_tokens: 2700 } : undefined),
+      init + result({ input_tokens: 11, output_tokens: 2700 }, '{"ok":true}')], {
+      inspect: () => { if (roots.length === 1 && order === "retry first") peer = extract(); },
+    });
+    await turn();
+    release(Response.json({ choices: [{ finish_reason: "stop", message: { content: "[]" } }], usage: { prompt_tokens: 11, completion_tokens: 1800 } }));
+    const next = await peer;
+    const busy = order === "retry first" && output === 7000;
+    expect(send).toHaveBeenCalledTimes(busy ? 0 : 1);
+    expect(roots).toHaveLength(order === "extraction first" && output === 7000 ? 1 : 2);
+    expect(next).toMatchObject(busy ? { reason: "extractor-busy" } : { status: "complete" });
+    expect(roots.length * 2700 + send.mock.calls.length * 1800).toBeLessThanOrEqual(output);
+    expect(unseenExcessCalls(row()).inFlight).toBe(0);
+  } finally { vi.unstubAllGlobals(); }
+});

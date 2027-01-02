@@ -1,0 +1,185 @@
+{
+  "version": 1,
+  "reviewer": {
+    "kind": "agent",
+    "name": "settings-1029-copyrev-de",
+    "account": "claude-fable-5-2, independent read-only copy seat"
+  },
+  "author": "cl-1029-setlookd",
+  "date": "2026-12-31",
+  "base": "92a251652f012dd468382f6e40fa044b2df663e8",
+  "scope": "r2015 counts and navigation labels, r2016 exact server-supplied Pause scope",
+  "strings": {
+    "en:settings.channels.remoteAll": {
+      "text": "Remote control from {apps}",
+      "en": "Remote control from {apps}",
+      "verdict": "pass"
+    },
+    "en:settings.channels.pauseAll": {
+      "text": "Pause {apps}",
+      "en": "Pause {apps}",
+      "verdict": "pass"
+    },
+    "en:settings.channels.resumeAll": {
+      "text": "Resume {apps}",
+      "en": "Resume {apps}",
+      "verdict": "pass"
+    },
+    "en:settings.apps.accountTotal.one": {
+      "text": "Connected accounts: {accounts} in {apps} app",
+      "en": "Connected accounts: {accounts} in {apps} app",
+      "verdict": "pass"
+    },
+    "de:settings.calls.botVoiceBody": {
+      "text": "Wähle einen Bot und öffne dann „Stimme und Hinweise“.",
+      "en": "Choose a bot, then open Voice and alerts.",
+      "verdict": "pass"
+    },
+    "de:settings.channels.remoteAll": {
+      "text": "Fernsteuerung über {apps}",
+      "en": "Remote control from {apps}",
+      "verdict": "pass"
+    },
+    "de:settings.channels.pauseAll": {
+      "text": "{apps} pausieren",
+      "en": "Pause {apps}",
+      "verdict": "pass"
+    },
+    "de:settings.channels.resumeAll": {
+      "text": "{apps} fortsetzen",
+      "en": "Resume {apps}",
+      "verdict": "pass"
+    },
+    "de:settings.apps.accountTotal.one": {
+      "text": "Verbundene Konten: {accounts} in {apps} App",
+      "en": "Connected accounts: {accounts} in {apps} app",
+      "verdict": "pass"
+    },
+    "es:settings.calls.botVoiceBody": {
+      "text": "Elige un bot y abre Voz y avisos.",
+      "en": "Choose a bot, then open Voice and alerts.",
+      "verdict": "pass"
+    },
+    "es:settings.channels.remoteAll": {
+      "text": "Control remoto desde {apps}",
+      "en": "Remote control from {apps}",
+      "verdict": "pass"
+    },
+    "es:settings.channels.pauseAll": {
+      "text": "Pausar {apps}",
+      "en": "Pause {apps}",
+      "verdict": "pass"
+    },
+    "es:settings.channels.resumeAll": {
+      "text": "Reanudar {apps}",
+      "en": "Resume {apps}",
+      "verdict": "pass"
+    },
+    "es:settings.apps.accountTotal.one": {
+      "text": "Cuentas conectadas: {accounts} en {apps} aplicación",
+      "en": "Connected accounts: {accounts} in {apps} app",
+      "verdict": "pass"
+    },
+    "fr:settings.channels.remoteAll": {
+      "text": "Contrôle à distance depuis {apps}",
+      "en": "Remote control from {apps}",
+      "verdict": "pass"
+    },
+    "fr:settings.channels.pauseAll": {
+      "text": "Mettre {apps} en pause",
+      "en": "Pause {apps}",
+      "verdict": "pass"
+    },
+    "fr:settings.channels.resumeAll": {
+      "text": "Reprendre {apps}",
+      "en": "Resume {apps}",
+      "verdict": "pass"
+    },
+    "fr:settings.apps.accountTotal.one": {
+      "text": "Comptes connectés : {accounts} dans {apps} appli",
+      "en": "Connected accounts: {accounts} in {apps} app",
+      "verdict": "pass"
+    },
+    "hi:settings.channels.remoteAll": {
+      "text": "{apps} से रिमोट कंट्रोल",
+      "en": "Remote control from {apps}",
+      "verdict": "pass"
+    },
+    "hi:settings.channels.pauseAll": {
+      "text": "{apps} रोकें",
+      "en": "Pause {apps}",
+      "verdict": "pass"
+    },
+    "hi:settings.channels.resumeAll": {
+      "text": "{apps} फिर चालू करें",
+      "en": "Resume {apps}",
+      "verdict": "pass"
+    },
+    "hi:settings.apps.accountTotal.one": {
+      "text": "जुड़े खाते: {apps} ऐप में {accounts}",
+      "en": "Connected accounts: {accounts} in {apps} app",
+      "verdict": "pass"
+    },
+    "ja:settings.channels.remoteAll": {
+      "text": "{apps} からの遠隔操作",
+      "en": "Remote control from {apps}",
+      "verdict": "pass"
+    },
+    "ja:settings.channels.pauseAll": {
+      "text": "{apps} を一時停止",
+      "en": "Pause {apps}",
+      "verdict": "pass"
+    },
+    "ja:settings.channels.resumeAll": {
+      "text": "{apps} を再開",
+      "en": "Resume {apps}",
+      "verdict": "pass"
+    },
+    "ja:settings.apps.accountTotal.one": {
+      "text": "接続済みのアカウント：{apps} 個のアプリで {accounts} 件",
+      "en": "Connected accounts: {accounts} in {apps} app",
+      "verdict": "pass"
+    },
+    "pt-br:settings.channels.remoteAll": {
+      "text": "Controle remoto por {apps}",
+      "en": "Remote control from {apps}",
+      "verdict": "pass"
+    },
+    "pt-br:settings.channels.pauseAll": {
+      "text": "Pausar {apps}",
+      "en": "Pause {apps}",
+      "verdict": "pass"
+    },
+    "pt-br:settings.channels.resumeAll": {
+      "text": "Retomar {apps}",
+      "en": "Resume {apps}",
+      "verdict": "pass"
+    },
+    "pt-br:settings.apps.accountTotal.one": {
+      "text": "Contas conectadas: {accounts} em {apps} app",
+      "en": "Connected accounts: {accounts} in {apps} app",
+      "verdict": "pass"
+    },
+    "zh:settings.channels.remoteAll": {
+      "text": "通过 {apps} 远程控制",
+      "en": "Remote control from {apps}",
+      "verdict": "pass"
+    },
+    "zh:settings.channels.pauseAll": {
+      "text": "暂停 {apps}",
+      "en": "Pause {apps}",
+      "verdict": "pass"
+    },
+    "zh:settings.channels.resumeAll": {
+      "text": "恢复 {apps}",
+      "en": "Resume {apps}",
+      "verdict": "pass"
+    },
+    "zh:settings.apps.accountTotal.one": {
+      "text": "已连接的账号：{apps} 个应用中共有 {accounts} 个",
+      "en": "Connected accounts: {accounts} in {apps} app",
+      "verdict": "pass"
+    }
+  },
+  "files": {}
+}

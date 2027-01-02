@@ -32,6 +32,7 @@ import type { ProviderTurnRoute } from "../../provider-routing.ts";
 import type { ProviderInstance, SendTurnInput } from "../../contracts.ts";
 import { recordAdmittedEvents as recordEvents, type EventRecorder } from "../../testing/admitted-events.ts";
 import { fixtureCredentialFingerprint } from "../../testing/fixture-dump.ts";
+import { fixtureFileReceipt } from "../../testing/fixture-file-receipt.ts";
 import { buildRemoteMount } from "../../custom-mcp-mounts.ts";
 import { acpErrorDiagnostic, acpFailedPromptLine, acpIsFluxRefusal, acpEngineErrorText, acpEngineExitStderrText, acpEngineStderrCapture, acpPromptIdleTimeoutMs, acpRpcErrorDetails, acpRpcErrorMessage, createAcpDriver, LOCATORS, skipSubscriptionAuthForLocalInject, splitAcpCacheReads, type AcpSupport } from "./core.ts";
 import { redactSecretsInText } from "../../redact.ts";
@@ -47,6 +48,7 @@ import { KimiAgentDriver, KIMI_LOGIN_NOTE, kimiSignedIn } from "./kimi.ts";
 import { DroidAgentDriver } from "./droid.ts";
 import { CursorAgentDriver } from "./cursor.ts";
 import { removeTempDir } from "../../testing/cleanup.ts";
+import { holdWindowsStop } from "../../testing/hold-windows-stop.ts";
 import { QUESTION_TIMEOUT_MS } from "../../../shared/questions.ts";
 import { resolveCall, type GrantCall } from "../../../shared/app-action-grant.ts";
 import { isMountRecord } from "../../../shared/mount-identity.ts";
@@ -168,7 +170,7 @@ describe("ACP decodeConfig", () => {
     });
     expect(instance.models).toEqual({
       default: "dynamic-model",
-      options: [{ id: "dynamic-model", label: "Dynamic model" }],
+      options: [{ id: "dynamic-model", label: "Dynamic model" }, { id: "fallback", label: "Fallback" }],
     });
     await instance.dispose();
   });
@@ -556,12 +558,18 @@ describe("ACP turns (fake CLI)", () => {
         await create(driver(), `gated-result:${kind}`);
         const { turnId } = await instance.adapter.sendTurn({ cwd: fixtureBotFolder(), threadId: `t-ordering-${kind}-${alsoDispose}`, text: "hi" });
         await until(() => polled(rpcFile, "session/prompt"));
+        const release = holdWindowsStop();
         const stopping = instance.adapter.stopAll().catch(() => undefined);
         const disposing = alsoDispose ? instance.dispose().catch(() => undefined) : undefined;
-        writeFileSync(gate, "");
-        const done = await recorder.until((e) => e.type === "turn.completed" && e.turnId === turnId);
-        writeFileSync(exit, "");
-        await Promise.all([stopping, disposing]);
+        let done;
+        try {
+          writeFileSync(gate, "");
+          done = await recorder.until((e) => e.type === "turn.completed" && e.turnId === turnId);
+        } finally {
+          release();
+          writeFileSync(exit, "");
+          await Promise.all([stopping, disposing]);
+        }
         // whatever the engine answered after the Stop (a late reply is no longer read), the turn is the Stop
         expect(done).toMatchObject({ ok: true, stopReason: "cancelled" });
         expect(JSON.stringify(recorder.events.filter((e) => "turnId" in e && e.turnId === turnId))).not.toContain("late reply");
@@ -624,12 +632,17 @@ describe("ACP turns (fake CLI)", () => {
         await create(driver(), `gated-result:${kind}`);
         const { turnId } = await instance.adapter.sendTurn({ cwd: fixtureBotFolder(), threadId: `t-unasked-${kind}-${dispose}`, text: "hi" });
         await until(() => polled(rpcFile, "session/prompt"));
+        const release = dispose ? holdWindowsStop() : undefined;
         const disposing = dispose ? instance.dispose().catch(() => undefined) : undefined;
-        writeFileSync(gate, "");
-        const done = await recorder.until((e) => e.type === "turn.completed" && e.turnId === turnId);
-        writeFileSync(exit, "");
-        await disposing;
-        return { done, replied: JSON.stringify(recorder.events.filter((e) => "turnId" in e && e.turnId === turnId)).includes("late reply") };
+        try {
+          writeFileSync(gate, "");
+          const done = await recorder.until((e) => e.type === "turn.completed" && e.turnId === turnId);
+          return { done, replied: JSON.stringify(recorder.events.filter((e) => "turnId" in e && e.turnId === turnId)).includes("late reply") };
+        } finally {
+          release?.();
+          writeFileSync(exit, "");
+          await disposing;
+        }
       };
       it("an ordinary reply, no stop at all, is the completed turn", async () => {
         const { done, replied } = await ending("text", false);
@@ -1806,10 +1819,11 @@ createInterface({ input: process.stdin }).on("line", line => {
 
   it("a permission card waits past 15 minutes on every turn, direct chat included (Sean 10-29)", async () => {
     const dump = join(scratch, "hold-asks.json");
+    const release = join(scratch, "hold-asks-finish");
     const cli = join(scratch, "hold-asks-cli.mjs");
     writeFileSync(cli, `#!/usr/bin/env node
 import { createInterface } from "node:readline";
-import { writeFileSync } from "node:fs";
+import { existsSync, writeFileSync } from "node:fs";
 
 // The fixture mounts here are not real MCP servers, so they never write the
 // marker an engine without a readiness signal is waited for (core.ts
@@ -1822,7 +1836,11 @@ createInterface({ input: process.stdin }).on("line", line => {
   const message = JSON.parse(line);
   if (message.id === "permission" && message.result) {
     writeFileSync(${JSON.stringify(dump)}, JSON.stringify(message.result));
-    send({ jsonrpc: "2.0", id: promptId, result: { stopReason: "end_turn" } });
+    const finish = setInterval(() => {
+      if (!existsSync(${JSON.stringify(release)})) return;
+      clearInterval(finish);
+      send({ jsonrpc: "2.0", id: promptId, result: { stopReason: "end_turn" } });
+    }, 10);
   } else if (message.method === "initialize") send({ jsonrpc: "2.0", id: message.id, result: { protocolVersion: 1 } });
   else if (message.method === "session/new") send({ jsonrpc: "2.0", id: message.id, result: { sessionId: "synthetic" } });
   else if (message.method === "session/prompt") {
@@ -1853,9 +1871,12 @@ createInterface({ input: process.stdin }).on("line", line => {
       expect(recorder.events.some(event => event.type === "request.resolved")).toBe(false);
       await instance.adapter.respondToRequest("hold-wire", (opened as any).requestId, { behavior: "allow" });
       expect(await recorder.until(event => event.type === "request.resolved")).toMatchObject({ behavior: "allow", source: "user" });
-      await recorder.until(event => event.type === "turn.completed");
-      expect(JSON.parse(readFileSync(dump, "utf8"))).toEqual({ outcome: { outcome: "selected", optionId: "allow-once" } });
-    } finally { timerSpy.mockRestore(); }
+    } finally {
+      timerSpy.mockRestore();
+      writeFileSync(release, "finish");
+    }
+    await recorder.until(event => event.type === "turn.completed");
+    expect(JSON.parse(readFileSync(dump, "utf8"))).toEqual({ outcome: { outcome: "selected", optionId: "allow-once" } });
   });
 
   it("never lets fullAuto answer a question tool routed through request_permission (ASK1)", async () => {
@@ -3874,7 +3895,7 @@ createInterface({ input: process.stdin }).on("line", line => {
     expect(acpRpcErrorMessage({ message: "Internal error", data: { http_status: 500, message: "credit balance is exhausted fake-secret-canary" } })).toBe("Internal error");
     expect(acpRpcErrorMessage({ data: { http_status: 402, message: "unknown provider response fake-secret-canary" } })).toBe("Your AI service said payment or account access is needed. Check billing and access with your AI service, then try again.");
     expect(acpRpcErrorMessage({ message: "Authentication required", data: { token: "fake-secret-canary" } })).toBe("Authentication required");
-    expect(acpRpcErrorMessage({ message: "Internal error", data: { http_status: 402, message: "Your credit balance is exhausted. Top up at https://fluxrouter.ai/home/billing?token=fake-secret-canary" } })).toBe("Flux Router is out of credits. Add credits in Flux Router, then try again, or pick another AI in Models & engines.");
+    expect(acpRpcErrorMessage({ message: "Internal error", data: { http_status: 402, message: "Your credit balance is exhausted. Top up at https://fluxrouter.ai/home/billing?token=fake-secret-canary" } })).toBe("Flux Router is out of credits. Add credits in Flux Router, then try again, or pick another AI in Settings.");
     expect(acpRpcErrorMessage({ message: "Internal error", data: { http_status: 402, message: "Your credit balance is exhausted. https://fluxrouter.ai.evil.invalid/" } })).not.toContain("Flux Router is out of credits");
   });
 
@@ -5800,7 +5821,12 @@ describe("C11 bounded tool-budget recovery", () => {
       }
       if (options.stopAt) {
         const handshake = join(root, "handshake-gate");
-        await expect.poll(() => existsSync(handshake + ".waiting"), { timeout: 10000 }).toBe(true);
+        await Promise.race([
+          fixtureFileReceipt(handshake + ".waiting"),
+          recorder.until(e => e.type === "turn.completed" && e.turnId === started.turnId).then(() => {
+            throw new Error(`Turn completed before the ${options.stopAt} receipt`);
+          }),
+        ]);
         const stopping = instance.adapter.interruptTurn(key, started.turnId);
         writeFileSync(handshake, "release"); await stopping;
       }

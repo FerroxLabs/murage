@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "reviewer": {
+    "kind": "agent",
+    "name": "help-memory-intro-copy-reader",
+    "account": "claude-fable-5-2, independent read-only copy read, verdict relayed by MAIN in r2117a"
+  },
+  "author": "cl-1029-train",
+  "date": "2027-01-01",
+  "base": "69265125f177028851ba75ce138af100e16591b0",
+  "scope": "Japanese native browser connection confirmation matching the existing app action",
+  "strings": {
+    "stepup/ja:label.browserSetup": {
+      "text": "ブラウザを接続",
+      "en": "Connect my browser",
+      "verdict": "pass",
+      "note": "Read by claude-fable-5-2 (seat help-memory-intro-copy-reader-r3) at bb639be54dd6. Equals the app button browserExt.setup.step2.connect (src/locales/ja.json:2804, pressed at BrowserExtensionPanel.tsx:137) and the name the step text quotes (ja.json:2802). Writes ブラウザ like step-up/ja.json:39,41,42. Natural as the message line of the confirm dialog (cloud-home-client.mjs:229) above Confirm/Cancel; same meaning as the English \"Connect my browser\" (cloud-step-up-label.mjs:72), dropping \"my\" is normal Japanese. Covers this one text only."
+    }
+  },
+  "files": {}
+}

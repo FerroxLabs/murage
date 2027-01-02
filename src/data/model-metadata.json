@@ -8,7 +8,7 @@
   "fetchedAt": "2026-11-14",
   "etag": "W/\"021f44edf970945e9c4af45c732e0532\""
  },
- "digest": "88844f991a2ee28f6949d5a55cf13ab5aeb1eb4dfbb814f263182d95ae830bc6",
+ "digest": "24f5ee6eb9f7c46a4b8b614ec063028b6f011c0407c2f2e9bd5fd0f66050a862",
  "providers": {
   "302ai": {
    "name": "302.AI",
@@ -58034,8 +58034,8 @@
     },
     "gpt-5.6": {
      "name": "GPT-5.6",
-     "inputPerMillion": 4,
-     "outputPerMillion": 20,
+     "inputPerMillion": 5,
+     "outputPerMillion": 30,
      "contextWindow": 1050000,
      "vision": true,
      "tools": true,
@@ -58052,8 +58052,8 @@
     },
     "gpt-5.6-sol": {
      "name": "GPT-5.6 Sol",
-     "inputPerMillion": 4,
-     "outputPerMillion": 20,
+     "inputPerMillion": 5,
+     "outputPerMillion": 30,
      "contextWindow": 1050000,
      "vision": true,
      "tools": true,

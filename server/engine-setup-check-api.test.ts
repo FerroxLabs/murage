@@ -14,7 +14,12 @@ import { ENGINE_REPLY_PROMPT } from "./drivers/cli-memory-learning.ts";
 let fixture: VerificationServer;
 let headers: Record<string, string> = {};
 const scratch = mkdtempSync(join(tmpdir(), "setup-check-api-"));
-const seen = join(scratch, "stdin.txt");
+// One line per finished launch. Murage can ask the same CLI for its model list at any moment: that launch talks stream-json, is no
+// reply check, and is held to its one fixed request below.
+const seen = join(scratch, "launches.jsonl");
+const launches = () => (existsSync(seen) ? readFileSync(seen, "utf8").trim().split("\n") : []).map(line => JSON.parse(line) as { name: string; modelList: boolean; input: string });
+const captures = () => launches().filter(launch => !launch.modelList).map(({ name, input }) => ({ name, input }));
+const MODEL_LIST_REQUEST = JSON.stringify({ type: "control_request", request_id: "models", request: { subtype: "initialize" } }) + "\n";
 
 // The stand-in is a Node CLI on every OS. Its stdin is the exact prompt under test.
 const standIn = (name: string, result: string, isError: boolean) => {
@@ -23,9 +28,12 @@ const standIn = (name: string, result: string, isError: boolean) => {
   writeFileSync(file, `#!/usr/bin/env node
 const fs = require('node:fs');
 if (process.argv.includes('--version')) { console.log('2.1.316 (Claude Code)'); process.exit(0); }
-if (process.argv[2] === 'auth') { console.log('{"loggedIn":true}'); process.exit(0); }
-process.stdin.on('data', bytes => fs.appendFileSync(${JSON.stringify(seen)}, bytes));
+if (process.argv.includes('auth')) { console.log('{"loggedIn":true}'); process.exit(0); }
+let input = '';
+process.stdin.setEncoding('utf8').on('data', text => { input += text; });
 process.stdin.on('end', () => {
+  const at = process.argv.indexOf('--input-format');
+  fs.appendFileSync(${JSON.stringify(seen)}, JSON.stringify({ name: ${JSON.stringify(name)}, modelList: at > 0 && process.argv[at + 1] === 'stream-json', input }) + '\\n');
   console.log('{"type":"system","subtype":"init"}');
   console.log(${JSON.stringify(frame)});
   process.exitCode = ${isError ? 1 : 0};
@@ -49,6 +57,8 @@ const post = async (body: unknown, proven = true, type = "application/json") => 
 describe("POST /api/engine-setup-check, real server", () => {
   beforeAll(async () => {
     fixture = await launchVerificationServer(process.env, undefined, { instrumentationSource: `
+      const { engineCheckHost } = await import(${JSON.stringify(new URL("./engine-reply-check.ts", import.meta.url).href)});
+      engineCheckHost.systemRoot = () => ${JSON.stringify(scratch)};
       const fs=await import('node:fs');const path=await import('node:path');
       const file=path.join(process.env.MURAGE_DATA_DIR,'config.json');const cfg=JSON.parse(fs.readFileSync(file,'utf8'));
       for(const [id,cli] of Object.entries(${JSON.stringify(instances)}))cfg.instances[id]={driver:'claudeAgent',displayName:'Claude Code',config:{cli}};
@@ -65,13 +75,13 @@ describe("POST /api/engine-setup-check, real server", () => {
     expect((await post({})).status).toBe(400);
     expect((await post({ instanceId: "nobody" })).status).toBe(404);
     expect((await post({ instanceId: "good" }, true, "text/plain")).status).toBe(415);
-    expect(existsSync(seen)).toBe(false);
+    expect(captures()).toEqual([]);
   });
   it("runs one reply with the fixed prompt and adds no thread", async () => {
     const before = await (await fetch(`${fixture.info.url}/api/bots`, { headers })).text();
     expect((await post({ instanceId: "good" })).body).toEqual({ result: "ready" });
-    expect(readFileSync(seen, "utf8")).toContain(ENGINE_REPLY_PROMPT);
-    expect(readFileSync(seen, "utf8").length).toBe(ENGINE_REPLY_PROMPT.length);
+    expect(captures()).toEqual([{ name: "claude-good", input: ENGINE_REPLY_PROMPT }]);
+    for (const launch of launches().filter(launch => launch.modelList)) expect(launch.input).toBe(MODEL_LIST_REQUEST);
     expect(await (await fetch(`${fixture.info.url}/api/bots`, { headers })).text()).toBe(before);
   });
   it("maps a lost login, a plan limit and a policy refusal", async () => {

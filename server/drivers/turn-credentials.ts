@@ -13,6 +13,7 @@ import { mkdtempSync, renameSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import { ownMcpEntry } from "../../shared/mount-identity.ts";
 import { CRED_FILE_ENV, CRED_SERVER_ENV } from "../turn-credential.ts";
 import { cacheEnvFromProcess, clearMountIncomplete, mountHoldsStandIn, mountIncomplete, type MountRef } from "../connector-cache.ts";
 
@@ -38,6 +39,10 @@ export const TURN_SECRET_ENV = [
   "MURAGEBOX_BOX_TOKEN",
   // Not a secret: the provider turn this credential file belongs to (BOTADDED-DESIGN-V3 r6 §5). Per turn, so never in the stable key.
   "MURAGE_TURN_ID",
+  // Not secrets: what the browser may do in THIS message (index.ts mountUnifiedBrowser). Its server is started anew for every message with
+  // that message's own values, so a change (the first web page of a No limits chat, a card answer) says nothing about the engine.
+  "MURAGE_BROWSER_NO_LIMITS",
+  "MURAGE_BROWSER_OWNER_TURN",
 ] as const;
 
 /** Stands in for the real path inside the reuse key and the stable config. */
@@ -165,7 +170,7 @@ export function connectorMountRefsOf(stableServers: Record<string, unknown>, sec
   for (const name of Object.keys(secrets)) {
     const own = secrets[name] ?? {};
     if (!own.MURAGE_CONNECTOR_IDENTITY) continue;
-    const stable = ((stableServers[name] as { env?: Record<string, string> } | undefined)?.env) ?? {};
+    const stable = ((ownMcpEntry(stableServers, name) as { env?: Record<string, string> } | undefined)?.env) ?? {};
     const ref = connectorMountRefOfEnv({ ...stable, ...own }, thread);
     if (ref) refs.push(ref);
   }

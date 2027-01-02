@@ -211,7 +211,7 @@ it("T54 subset only; a line gone or changed drops out; all gone is unavailable; 
   expect(Number((database().prepare("SELECT COUNT(*) AS n FROM room_shares WHERE status='pending'").get() as { n: number }).n)).toBe(0);
   expect(index).toMatch(/dropRoomShares\(database\(\), \{ roomId: group\.id \}\)/);
   // a deleted bot's go with the rest of what it leaves, and the delete stays owed until they did
-  expect(index).toMatch(/forgetBots: \(botIds\) => everyStep\(botIds\.flatMap\(\(id\) => \[[^;]*\(\) => dropRoomShares\(database\(\), \{ botId: id \}\),/);
+  expect(index).toMatch(/forgetBots: \(botIds\) => everyStep\(botIds\.flatMap\(\(id\) => \[(?:(?!\n  \]\)).)*?\(\) => dropRoomShares\(database\(\), \{ botId: id \}\),/s);
 });
 
 it("T55 boot recovery: an interrupted Share with its line is shared, without it back to pending then discarded; no second line", () => {

@@ -87,7 +87,7 @@ posixOnly("reply habits reach the engine after House Rules, 1:1 and rooms (U24 S
     writeFileSync(join(home, ".murage", "config.json"), JSON.stringify({
       engineDiscovery: "explicit",
       instances: {
-        fuigo: { driver: "fuigoAgent", environment: { FAKE_ACP_PROMPT_DUMP: acpDump }, config: { cli: FAKE_ACP, fullAuto: false } },
+        fuigo: { driver: "fuigoAgent", environment: { FAKE_ACP_PROMPT_DUMP: acpDump, FAKE_ACP_MCP_LIST: "all:ready", FAKE_ACP_MCP_READY: "1" }, config: { cli: FAKE_ACP, fullAuto: false } },
         claude: { driver: "claudeAgent", environment: { FAKE_CLAUDE_MODE: "happy", FAKE_CLAUDE_DUMP: claudeDump, FAKE_CLAUDE_DUMP_EACH_TURN: "1", FAKE_CLAUDE_STATE: join(home, "fake-state") }, config: { cli: FAKE_CLAUDE } },
       },
     }));

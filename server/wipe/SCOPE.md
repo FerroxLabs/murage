@@ -31,6 +31,9 @@ Do not borrow the server process environment or earlier conversation text.
 Protected targets include filesystem and drive roots, homes and their parent,
 OS directories, app data, registered project roots and actual mounted roots,
 including removal of a whole root's contents and destructive disk operations.
+On Windows the check includes system folders on C:, the profile drive and
+the drives reported by SystemDrive, SystemRoot or windir. If a system name
+is missing, a project on either drive still gets the same protection.
 Initialize-Disk is ordinary initialization under MAIN 23:15Z(b), not destructive
 disk erasure; Remove-Partition is destructive.
 The existing root classifier defines identity and protected-root membership;

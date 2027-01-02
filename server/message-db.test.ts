@@ -323,3 +323,17 @@ describe("attachment adoption uses the visibility definition of a reference", ()
   });
 });
 
+
+it("adopts image paths and ignores attachment labels in stored messages", () => {
+  const seen: string[] = [];
+  setAttachmentAdoptionObserver(names => seen.push(...names));
+  try {
+    const text = [
+      '<attached-image name="old.png" path="/data/attachments/copy.png" />',
+      '<attached-file path="/notes/local.png" name="label.png.txt" />',
+      '<pasted-text index="3" name="paste.png.txt">', 'see body.png', '</pasted-text>',
+    ].join("\n");
+    insertMessage("t-labels", msg("labels", text));
+    expect(seen).toEqual(["copy.png", "body.png"]);
+  } finally { setAttachmentAdoptionObserver(null); }
+});

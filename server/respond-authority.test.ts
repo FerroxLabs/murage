@@ -85,16 +85,16 @@ async function waitIdle(botId: string, threadId: string, ms = 20_000) {
 }
 
 /** A Full access bot stopped at the stop line, waiting on its card. */
-async function stoppedBot(name: string) {
+async function stoppedBot(name: string, origin = desktopHeaders) {
   const created = await desktopApi("POST", "/api/bots", { name, modelSelection: { instanceId: "deleter", model: "fake-model" } });
   expect(created.status).toBe(201);
   const bot = created.body.bot as { id: string; threadId: string };
   expect((await desktopApi("PATCH", `/api/bots/${bot.id}`, { computer: "off", browser: false, composio: false })).status).toBe(200);
   expect((await desktopApi("PATCH", `/api/bots/${bot.id}/tasks/${bot.threadId}`, { fullAccess: true, acknowledgeFullAccess: true })).status).toBe(200);
-  expect((await desktopApi("POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: "tidy my documents" })).status).toBe(202);
+  expect((await request("POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: "tidy my documents" }, origin)).status).toBe(202);
   const card = await poll(() => liveCard(bot.threadId), 20_000);
   expect(card, `the stop line raised no card. stderr: ${stderr.slice(-1500)}`).not.toBeNull();
-  expect(card.card.taskAllowKey).toBeTruthy();
+  if (origin === desktopHeaders) expect(card.card.taskAllowKey).toBeTruthy();
   return { bot, requestId: card.card.requestId as string };
 }
 
@@ -152,6 +152,7 @@ describe.skipIf(process.platform === "win32")("answering a card needs the owner'
       },
       stdio: ["ignore", "pipe", "pipe"],
     });
+    child.stdout!.resume(); // unread, a full pipe stops the server on Windows
     child.stderr!.on("data", (c) => (stderr += c));
     const deadline = Date.now() + 20_000;
     for (;;) {
@@ -174,27 +175,29 @@ describe.skipIf(process.platform === "win32")("answering a card needs the owner'
   });
 
   it(
-    "a local caller with no desktop proof and no companion credential cannot approve a stop-line card, but may deny it",
+    "a local caller without owner proof cannot approve a stop-line card and may decline one it can see",
     async () => {
       const { bot, requestId } = await stoppedBot("Stopped deleter");
       for (const [label, headers] of unproven) {
         for (const route of [`/api/threads/${bot.threadId}/respond`, `/api/bots/${bot.id}/respond`]) {
           for (const answer of [{ behavior: "allow" }, { behavior: "allow", allowForTask: true }, { behavior: "answer", message: "go ahead" }]) {
-            // A permission card's display grammar has no typed answer (audience-collector.ts resolveDisplayAction, e972f2e4fb), so
-            // the display fixture would turn this one into a malformed action refused 400 before any authority check; send the
-            // legacy body as is, which reaches the owner gate on both routes.
-            const send = answer.behavior === "answer" ? rawRequest : request;
-            const tried = await send("POST", route, { threadId: bot.threadId, requestId, ...answer }, headers());
+            const tried = await rawRequest("POST", route, { threadId: bot.threadId, requestId, ...answer }, headers());
             expect(tried.status, `${label} answered ${JSON.stringify(answer)} on ${route}: ${JSON.stringify(tried.body)}`).toBe(403);
           }
         }
       }
       expect((await cardById(bot.threadId, requestId))?.answered).toBeUndefined();
-      // saying no is never a grant, so anyone may do it
-      const denied = await request("POST", `/api/threads/${bot.threadId}/respond`, { requestId, behavior: "deny" });
-      expect(denied.body).toMatchObject({ ok: true, outcome: "rejected" });
+      const desktopRoute = `/api/threads/${bot.threadId}/respond`;
+      for (const behavior of ["allow", "deny"]) {
+        expect(await request("POST", desktopRoute, { requestId, behavior })).toEqual({ status: 409, body: { error: "request_unavailable" } });
+      }
+      expect((await desktopApi("POST", desktopRoute, { requestId, behavior: "deny" })).status).toBe(200);
       expect(await waitIdle(bot.id, bot.threadId)).not.toBeNull();
-      expect((await cardById(bot.threadId, requestId))?.answered).toBe("deny");
+      const visible = await stoppedBot("Visible stop-line card", {});
+      const denied = await request("POST", `/api/threads/${visible.bot.threadId}/respond`, { requestId: visible.requestId, behavior: "deny" });
+      expect(denied.body).toMatchObject({ ok: true, outcome: "rejected" });
+      expect(await waitIdle(visible.bot.id, visible.bot.threadId)).not.toBeNull();
+      expect((await cardById(visible.bot.threadId, visible.requestId))?.answered).toBe("deny");
     },
     90_000,
   );
@@ -271,7 +274,7 @@ describe.skipIf(process.platform === "win32")("answering a card needs the owner'
   it(
     "the paired phone's companion, holding the launch credential but naming no device, cannot allow a stop-line card, and may deny it",
     async () => {
-      const { bot, requestId } = await stoppedBot("Phone nameless deleter");
+      const { bot, requestId } = await stoppedBot("Phone nameless deleter", pairedPhone);
       const route = `/api/threads/${bot.threadId}/respond`;
       expect(await request("POST", route, { requestId, behavior: "allow", allowForTask: true }, pairedPhone)).toMatchObject({ status: 403, body: { code: "fresh_auth_unavailable" } });
       expect((await cardById(bot.threadId, requestId))?.answered).toBeUndefined();
@@ -316,32 +319,40 @@ describe.skipIf(process.platform === "win32")("answering a card needs the owner'
     });
 
   it(
-    "only the owner's surfaces answer a question; anyone may skip it",
+    "only the owner's surfaces answer a question; any viewer may skip a visible one",
     async () => {
       const created = await desktopApi("POST", "/api/bots", { name: "Asker", modelSelection: { instanceId: "asker", model: "fake-model" } });
       expect(created.status).toBe(201);
       const bot = created.body.bot as { id: string; threadId: string };
       expect((await desktopApi("PATCH", `/api/bots/${bot.id}`, { computer: "off", browser: false, composio: false })).status).toBe(200);
-      const ask = async () => {
-        expect((await desktopApi("POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: "pick a branch" })).status).toBe(202);
+      const ask = async (origin = desktopHeaders) => {
+        expect((await request("POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: "pick a branch" }, origin)).status).toBe(202);
         const card = await poll(() => liveCard(bot.threadId), 20_000);
         expect(card, `no question card. stderr: ${stderr.slice(-1500)}`).not.toBeNull();
         return card.card.requestId as string;
       };
       const answers = [{ id: "environment", selected: ["production"] }, { id: "features", selected: ["cache"] }, { id: "confirm", selected: ["No"] }];
 
+      const route = `/api/threads/${bot.threadId}/respond`;
       const first = await ask();
       for (const [label, headers] of unproven) {
-        const tried = await request("POST", `/api/threads/${bot.threadId}/respond`, { requestId: first, behavior: "answer", answers }, headers());
+        const tried = await rawRequest("POST", route, { requestId: first, behavior: "answer", answers }, headers());
         expect(tried.status, `${label} answered a question: ${JSON.stringify(tried.body)}`).toBe(403);
       }
       expect((await cardById(bot.threadId, first))?.answered).toBeUndefined();
-      const skipped = await request("POST", `/api/threads/${bot.threadId}/respond`, { requestId: first, behavior: "skip" });
+      const skip = { requestId: first, behavior: "skip" };
+      expect(await request("POST", route, { requestId: first, behavior: "answer", answers })).toEqual({ status: 409, body: { error: "request_unavailable" } });
+      expect(await request("POST", route, skip)).toEqual({ status: 409, body: { error: "request_unavailable" } });
+      expect((await desktopApi("POST", route, skip)).status).toBe(200);
+      expect(await waitIdle(bot.id, bot.threadId)).not.toBeNull();
+
+      const visible = await ask({});
+      const skipped = await request("POST", route, { requestId: visible, behavior: "skip" });
       expect(skipped.status, JSON.stringify(skipped.body)).toBe(200);
       expect(await waitIdle(bot.id, bot.threadId)).not.toBeNull();
 
-      const second = await ask();
-      const answered = await request("POST", `/api/threads/${bot.threadId}/respond`, { requestId: second, behavior: "answer", answers }, pairedPhone);
+      const second = await ask(pairedPhone);
+      const answered = await request("POST", route, { requestId: second, behavior: "answer", answers }, pairedPhone);
       expect(answered.body).toEqual({ ok: true, outcome: "answered" });
       expect(await waitIdle(bot.id, bot.threadId)).not.toBeNull();
     },

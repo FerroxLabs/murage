@@ -14,6 +14,9 @@ export function sameNameBots<T extends NamedBot>(bots: readonly T[], bot: NamedB
   return name ? bots.filter((other) => other.id !== bot.id && !other.hidden && key(other.name) === name) : [];
 }
 
+/** Whether a list of names cannot say which of these bots is meant. The only rule for offering to change bots picked by name. */
+export const sharesName = (concerned: readonly NamedBot[], all: readonly NamedBot[]): boolean => concerned.some((bot) => sameNameBots(all, bot).length > 0);
+
 /** "<name> N" for the lowest N from 2 that no bot, visible or not, already holds. */
 export function distinctBotName(bots: readonly NamedBot[], name: string): string {
   const base = name.trim().replace(/\s+/g, " ");

@@ -8,7 +8,8 @@ import { Composer } from "../components/Composer";
 import { GroupCall } from "../components/GroupCallView";
 import HelpAsk from "../components/help/HelpAsk";
 import { currentCall, endCall, startCall } from "../lib/call";
-import { setComposerDraftText } from "../lib/drafts";
+import { setComposerDraftReply, setComposerDraftText } from "../lib/drafts";
+import { learnForgetStamp } from "../lib/forget-stamp";
 import { checkSession, resetSessionForTest } from "../lib/session-check";
 import { nativeHello, resetNativeShellForTest } from "../lib/native-shell";
 import { RemoteSignOutCard } from "../components/RemoteSignOut";
@@ -134,7 +135,7 @@ beforeEach(() => {
       return new Response(`data: ${frame}\n\n`, { headers: { "content-type": "text/event-stream" } });
     }
     if (path.endsWith("/session/device")) return new Response(null, { status: 204 });
-    if ((route.endsWith("/messages") || route.endsWith("/send-actions") || route.endsWith("/edit")) && init?.method === "POST") {
+    if ((route.endsWith("/messages") || route.endsWith("/send-actions") || route.endsWith("/edit") || route.endsWith("/interrupt")) && init?.method === "POST") {
       posts.push({ path, body: JSON.parse(String(init.body)) });
       return post();
     }
@@ -146,6 +147,7 @@ beforeEach(() => {
   };
 });
 afterEach(() => {
+  chat = false;
   cleanup();
   endCall();
   vi.clearAllTimers();
@@ -155,13 +157,15 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-type ViewOptions = { room?: boolean; settings?: boolean; composer?: boolean; call?: boolean };
-function Probe({ room = false, settings = false, composer = true, call = false }: ViewOptions) {
+type ViewOptions = { room?: boolean; settings?: boolean; composer?: boolean; call?: boolean; replyTo?: Bot["messages"][number] };
+/** The chat's own composer; without it, the compact one of the Today page. */
+let chat = false;
+function Probe({ room = false, settings = false, composer = true, call = false, replyTo }: ViewOptions) {
   ({ state, dispatch } = useStore());
   if (settings) return h(RemoteSignOutCard);
   if (call) return room ? h(GroupCall, { group, members: [bot], collapsed: true }) : h(Call, { bot, collapsed: true });
   return !composer ? null : room ? h(Composer, { group, members: [bot] }) :
-    h(Composer, { bot, compact: { placeholder: "Message", sendLabel: "Send" } });
+    h(Composer, { bot, ...(replyTo ? { replyTo } : {}), ...(chat ? {} : { compact: { placeholder: "Message", sendLabel: "Send" } }) });
 }
 
 async function start(options: Parameters<typeof Probe>[0] = {}) {
@@ -179,7 +183,7 @@ async function restart(options: Parameters<typeof Probe>[0] = {}) {
   vi.clearAllTimers();
   await start(options);
 }
-async function speak(options: ViewOptions = {}, spoken = WORDS) {
+async function speak(options: ViewOptions = {}, spoken = WORDS, beforeSpeech?: () => void) {
   let transcript: ((line: { text: string; partial: false }) => void) | undefined;
   vi.stubGlobal("muragebox", {
     speechStart: async () => {},
@@ -197,13 +201,14 @@ async function speak(options: ViewOptions = {}, spoken = WORDS) {
   await flush(100);
   expect(currentCall()).toBe(target);
   expect(transcript).toBeTypeOf("function");
+  if (beforeSpeech) await act(async () => beforeSpeech());
   await act(async () => { transcript!({ text: spoken, partial: false }); });
   await flush(1_250);
   await act(async () => { endCall(target); });
   view.rerender(h(StoreProvider, null, h(Probe, options)));
   await flush();
 }
-const button = (label: string) => [...view.container.querySelectorAll("button")].find(node => node.textContent?.trim() === label);
+const button = (label: string) => [...view.container.querySelectorAll("button")].find(node => node.textContent?.trim() === label || node.getAttribute("aria-label") === `${label} message`);
 const retries = () => [...view.container.querySelectorAll("button")].filter(node => node.textContent?.trim() === "Retry");
 const click = async (label: string) => {
   await act(async () => { button(label)?.click(); });
@@ -227,6 +232,19 @@ const send = (sendId = "spoken", through = dispatch) => act(() => through({
 } as Action));
 const setAccount = (email: string, through = dispatch) => through({ type: "configStatus", config: { profile: { email } } } as Action);
 
+it.each(["outbox", "direct"])("a venue pick reaches the message endpoint through %s delivery", async (delivery) => {
+  await start({ composer: false });
+  const botId = delivery === "outbox" ? bot.id : "unlisted-bot";
+  const threadId = delivery === "outbox" ? bot.threadId : undefined;
+  const pick = { postTo: { venueId: group.id }, quoteMessageId: "quoted-bot-reply" };
+  await act(() => dispatch({ type: "send", botId, threadId, sendId: "venue-send", text: WORDS, ...pick }));
+  await flush();
+  expect(posts).toEqual([{
+    path: expect.stringContaining(`/api/bots/${botId}/messages`),
+    body: expect.objectContaining({ text: WORDS, sendId: "venue-send", ...pick }),
+  }]);
+});
+
 async function secondTab(composer = true) {
   vi.resetModules();
   const [fresh, { Composer: FreshComposer }] = await Promise.all([import("./store"), import("../components/Composer")]);
@@ -238,7 +256,7 @@ async function secondTab(composer = true) {
     sendAction = store.dispatch;
     tabState = store.state;
     for (const row of store.state.pendingQueued[bot.threadId] ?? []) pending.add(row.text);
-    return show ? h(FreshComposer, { bot, compact: { placeholder: "Message", sendLabel: "Send" } }) : null;
+    return show ? h(FreshComposer, { bot, ...(chat ? {} : { compact: { placeholder: "Message", sendLabel: "Send" } }) }) : null;
   }
   const tree = (show: boolean) => h(fresh.StoreProvider, null, h(Reader, { show }));
   const tab = mount(tree(composer));
@@ -707,6 +725,36 @@ it("a failed typed send returns to its box, an accepted send makes no line, and 
     accepted: { visible: 0, outbox: 0 },
     spoken: ["spoken"],
   });
+});
+
+it.each([false, true])("a typed send after a busy reply follows its Forget stamp (changed = %s)", async changed => {
+  const typed = "Typed during storage maintenance.";
+  currentSubject = crypto.randomUUID();
+  surface = "desktop";
+  await start();
+  learnForgetStamp(FORGET_STAMP);
+  await act(async () => { setComposerDraftText(draftId, typed); });
+  await flush();
+  expect(view.container.querySelector("textarea")?.value).toBe(typed);
+  post = async () => Response.json({ code: "DATABASE_BUSY", retryable: true }, { status: 503, headers: { "Retry-After": "1" } });
+  await click("Send");
+  expect(posts).toHaveLength(1);
+  const first = posts[0]!;
+  expect(first.body).toMatchObject({ sendId: expect.any(String), text: typed });
+  expect(first.path).not.toContain("autoRetry");
+
+  if (changed) forgetStamp = "fixture-forget-stamp-2";
+  post = async () => Response.json({ ok: true }, { status: 202 });
+  await flush(2_000);
+  expect(posts.slice(1)).toEqual(changed ? [] : [{
+    path: `${first.path}?autoRetry=${FORGET_STAMP}`, body: first.body,
+  }]);
+  expect(view.container.querySelector("textarea")?.value).toBe(changed ? typed : "");
+  if (changed) {
+    await click("Send");
+    expect(posts.slice(1)).toEqual([first]);
+    expect(view.container.querySelector("textarea")?.value).toBe("");
+  }
 });
 
 it.each([
@@ -2357,4 +2405,236 @@ it("DAYFIX2 every refused Retry gives a distinct result without claiming a draft
   expect({ presses: posts.map(p => p.path.split("?")[0]), answers, draft: view.container.querySelector("textarea")?.value })
     .toEqual({ presses: Array(2).fill(`/api/bots/${bot.id}/messages/original/edit`),
       answers: [1, 2].map(n => `Retry ${n}. ${en["sendNotice.sendAgainUsed"]}`), draft: "" });
+});
+
+it.each([
+  ["a message that just left the queue", false, { stopped: false }, "Inject now didn’t run. The message may have left the queue."],
+  ["a message that just left the queue", true, { stopped: false }, "Inject now didn’t run. The message may have left the queue."],
+  ["an unconfirmed interruption", false, { unconfirmed: true }, en["engineClose.stopUnconfirmed"]],
+  ["success without a Stop notice", true, {}, undefined],
+] as const)("Inject now reports %s (room %s)", async (_case, room, result, notice) => {
+  bot.busy = true;
+  group.working = true;
+  const threadId = room ? group.threadId : bot.threadId;
+  post = async () => Response.json({ ok: true, ...result });
+  await start({ room });
+  await act(async () => Stream.latest.send({ kind: "sends", threadId, pending: [
+    { queueId: "waiting", text: "Next message", state: "queued", at: Date.now() },
+  ] }));
+  await flush(50);
+  await act(async () => view.container.querySelector<HTMLButtonElement>('[aria-label="Inject queued message now"]')!.click());
+  await flush();
+  expect(posts).toEqual([{ path: room ? `/api/groups/${group.id}/interrupt` : `/api/bots/${bot.id}/interrupt`, body: { threadId, queueIds: ["waiting"] } }]);
+  expect(state.stopResult).toBe(notice);
+  await flush(6000);
+  expect(state.stopResult).toBeUndefined();
+});
+
+it("level delivery keeps spoken words when a save fails after hangup", async () => {
+  currentSubject = crypto.randomUUID();
+  bot.autoApprove = bot.fullAccess = true;
+  const inner = globalThis.fetch;
+  let fail!: (answer: Response) => void;
+  vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) =>
+    init?.method === "PATCH" && String(input).endsWith("/tasks/" + bot.threadId)
+      ? new Promise<Response>(resolve => { fail = resolve; }) : inner(input, init));
+  await speak({}, WORDS, () => dispatch({ type: "updateTask", botId: bot.id, threadId: bot.threadId, patch: { autoApprove: false, fullAccess: false } }));
+  expect([posts, notes]).toEqual([[], []]);
+  fail(await refused());
+  await flush(500);
+  expect([posts, lines().map(row => row.text), retries().length]).toEqual([[], [WORDS], 1]);
+  await restart();
+  expect(retries()).toHaveLength(1);
+});
+
+it("level delivery recovers a spoken request after closing during the save", async () => {
+  currentSubject = crypto.randomUUID();
+  bot.autoApprove = bot.fullAccess = true;
+  const inner = globalThis.fetch;
+  vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) =>
+    init?.method === "PATCH" && String(input).endsWith("/tasks/" + bot.threadId)
+      ? new Promise<Response>(() => {}) : inner(input, init));
+  await speak({}, WORDS, () => dispatch({ type: "updateTask", botId: bot.id, threadId: bot.threadId, patch: { autoApprove: false, fullAccess: false } }));
+  await restart();
+  await flush(500);
+  expect([posts, lines().map(row => row.text), retries().length]).toEqual([[], [WORDS], 1]);
+});
+
+it.each(["switch", "reload", "delete zero", "replace all", "elicitation", "retry"])("a typed answer carries its original question through %s", async path => {
+  chat = true;
+  currentSubject = crypto.randomUUID();
+  const question = (id: string, tool = "AskUserQuestion") => ({ id, role: "bot", at: 1, kind: "options", card: {
+    title: "Question", subtitle: id, tool, options: ["Approve"], requestId: "q." + id, requestHandle: "q." + id,
+    questions: [{ id: "q.0", question: id, options: [{ label: "Approve" }], multiSelect: false, allowOther: false }],
+  } } as Bot["messages"][number]);
+  bot.messages = [question("first", path === "elicitation" ? "elicitation" : undefined)];
+  await start();
+  const edit = async (value: string, data: string | null) => {
+    const input = view.container.querySelector("textarea")!;
+    input.focus();
+    if (data) input.select();
+    else input.setSelectionRange(0, 1);
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(input, value);
+      input.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: data ? "insertText" : "deleteContentBackward", data }));
+    });
+    await flush();
+  };
+  const draft = path === "delete zero" ? "01" : path === "replace all" ? "a" : "1";
+  await edit(draft, draft);
+  post = () => new Promise(() => {});
+  if (path === "retry") { learnForgetStamp(FORGET_STAMP); await click("Send"); post = async () => Response.json({ ok: true }); }
+  bot.messages = [question("second")];
+  if (path === "reload" || path === "retry") {
+    const now = Date.now();
+    view.unmount();
+    vi.clearAllTimers();
+    vi.setSystemTime(now);
+    let release!: () => void;
+    snapshot = new Promise(resolve => { release = () => resolve({ bots: [bot], groups: [group] }); });
+    const fresh = await secondTab();
+    view = fresh.tab;
+    release();
+    await flush(50);
+  } else await restart();
+  if (path === "delete zero") await edit("1", null);
+  if (path === "replace all") await edit("Approve", "Approve");
+  if (path !== "retry") await click("Send");
+  else await flush(6000);
+  expect(posts.map(p => [p.body.text, p.body.questionHandle])).toEqual(path === "retry"
+    ? [["1", "q.first"], ["1", "q.first"]]
+    : path === "replace all" ? [["Approve", "q.second"]] : [["1", "q.first"]]);
+  if (path === "retry") expect(posts[1]?.body.sendId).toBe(posts[0]?.body.sendId);
+});
+
+it.each([["another message", "none"], ["the second question", "q.second"], ["nothing", "q.first"]])("a typed number in reply to %s names %s", async (target, handle) => {
+  chat = true;
+  currentSubject = crypto.randomUUID();
+  const question = (id: string) => ({ id, role: "bot", at: 1, kind: "options", card: {
+    title: "Question", subtitle: id, tool: "AskUserQuestion", options: ["Approve"], requestId: "q." + id, requestHandle: "q." + id,
+    questions: [{ id: "q.0", question: id, options: [{ label: "Approve" }], multiSelect: false, allowOther: false }],
+  } } as Bot["messages"][number]);
+  const other = { id: "choices", role: "bot", at: 1, kind: "text", text: "1. Blue\n2. Red" } as Bot["messages"][number];
+  bot.messages = [other, question("first"), ...(target === "the second question" ? [question("second")] : [])];
+  const replyTo = target === "nothing" ? undefined : target === "another message" ? other : bot.messages[2];
+  await start({ replyTo });
+  if (replyTo) await act(async () => { setComposerDraftReply(draftId, replyTo.id); });
+  await flush();
+  const input = view.container.querySelector("textarea")!;
+  act(() => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(input, "1");
+    input.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: "1" }));
+  });
+  await flush();
+  await click("Send");
+  expect(posts.map(p => [p.body.text, p.body.questionHandle])).toEqual([["1", handle]]);
+  expect(posts[0]?.body.replyToId).toBe(replyTo?.id);
+});
+
+const granting = (tool: string) => ({ id: "first", role: "bot", at: 1, kind: "options", card: {
+  title: "Question", subtitle: "first", tool, options: ["Approve"], requestId: "q.first", requestHandle: "q.first",
+  ...(tool === "folder_trust" ? { folderTrust: { key: "/srv/demo", folder: "/srv/demo", sources: [] } } : {}),
+  questions: [{ id: "q.0", question: "first", options: [{ label: "Approve" }], multiSelect: false, allowOther: false }],
+} } as unknown as Bot["messages"][number]);
+it.each([
+  ["Today", "mcp_approval", "none"], ["Today", "folder_trust", "none"], ["Today", "AskUserQuestion", "none"],
+  ["chat", "mcp_approval", ""], ["chat", "folder_trust", ""], ["chat", "AskUserQuestion", "q.first"],
+])("a number typed in the %s box with a %s card open names \"%s\"", async (box, tool, handle) => {
+  chat = box === "chat";
+  currentSubject = crypto.randomUUID();
+  bot.messages = [granting(tool)];
+  await start();
+  const input = view.container.querySelector("textarea")!;
+  act(() => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(input, "1");
+    input.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: "1" }));
+  });
+  await flush();
+  await click("Send");
+  expect(posts.map(p => [p.body.text, p.body.questionHandle])).toEqual([["1", handle]]);
+});
+
+it.each(["chat to Today", "Today to chat"])("a draft that moves from %s answers no question", async path => {
+  chat = path === "chat to Today";
+  currentSubject = crypto.randomUUID();
+  bot.messages = [granting("AskUserQuestion")];
+  await start();
+  const input = view.container.querySelector("textarea")!;
+  act(() => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(input, "1");
+    input.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: "1" }));
+  });
+  await flush();
+  chat = !chat;
+  await restart();
+  await click("Send");
+  expect(posts.map(p => [p.body.text, p.body.questionHandle])).toEqual([["1", "none"]]);
+});
+
+const plain = (id: string, secret = false) => ({ id, role: "bot", at: 1, kind: "options", card: {
+  title: "Question", subtitle: id, tool: "AskUserQuestion", options: secret ? [] : ["Approve"], requestId: "q." + id, requestHandle: "q." + id,
+  questions: [{ id: "q.0", question: id, options: secret ? [] : [{ label: "Approve" }], multiSelect: false, allowOther: secret, ...(secret ? { secret } : {}) }],
+} } as unknown as Bot["messages"][number]);
+const type = async (value: string) => {
+  const input = view.container.querySelector("textarea")!;
+  act(() => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(input, value);
+    input.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: value }));
+  });
+  await flush();
+};
+const box = () => [posts.length, view.container.querySelector("textarea")!.value, view.container.querySelector('[role="alert"]')?.textContent ?? ""];
+const SEVERAL = "More than one question is open. Please answer on the card.";
+const NOT_USED = "Your answer was not used. Check the question and answer on its card.";
+
+it.each(["chat", "Today"].flatMap(place => (["mcp_approval", "folder_trust", "a secret question", "an ordinary question"] as const).map(first => [place, first] as const)))(
+  "in the %s box with %s and a numbered question open, nothing is sent and the words stay", async (place, first) => {
+    chat = place === "chat";
+    currentSubject = crypto.randomUUID();
+    bot.messages = [first.endsWith("question") ? plain("first", first === "a secret question") : granting(first), plain("second")];
+    await start();
+    for (const words of ["1", "Please show my notes"]) {
+      await type(words);
+      await click("Send");
+      expect(box()).toEqual([0, words, expect.stringContaining(SEVERAL)]);
+    }
+    await type("stop");
+    await click("Send");
+    expect(posts.map(p => p.body.text)).toEqual(["stop"]);
+  });
+
+it.each(["both close", "only the ordinary one closes", "a draft begun before", "the secret one is alone"])("a code typed beside a secret question never becomes chat: %s", async path => {
+  chat = true;
+  currentSubject = crypto.randomUUID();
+  bot.messages = path === "a draft begun before" ? [] : path === "the secret one is alone" ? [plain("first", true)] : [plain("first", true), plain("second")];
+  await start();
+  if (path === "a draft begun before") { await type("My code"); bot.messages = [plain("first", true)]; await restart(); }
+  const input = view.container.querySelector("textarea")!;
+  if (path === "a draft begun before") {
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(input, "My code 4711");
+      input.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: "1" }));
+    });
+    await flush();
+  } else await type("4711");
+  if (path !== "the secret one is alone") {
+    bot.messages = path === "only the ordinary one closes" ? [plain("first", true)] : [];
+    await restart();
+  }
+  await click("Send");
+  if (path === "the secret one is alone") return void expect(posts.map(p => [p.body.text, p.body.questionHandle])).toEqual([["4711", "q.first"]]);
+  expect(box()).toEqual([0, path === "a draft begun before" ? "My code 4711" : "4711", expect.stringContaining(NOT_USED)]);
+});
+
+it.each([["questionsOpen", SEVERAL], ["answerNotUsed", NOT_USED]])("the server's own refusal (%s) leaves the words in the box and says so", async (noticeCode, words) => {
+  chat = true;
+  currentSubject = crypto.randomUUID();
+  bot.messages = [plain("first")];
+  await start();
+  await type("1");
+  post = async () => Response.json({ error: words, noticeCode }, { status: 409 });
+  await click("Send");
+  await flush(100);
+  expect(box()).toEqual([1, "1", expect.stringContaining(words)]);
+  expect([lines(), stored()]).toEqual([[], []]);
 });

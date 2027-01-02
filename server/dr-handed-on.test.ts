@@ -9,7 +9,7 @@ import { afterAll, beforeAll, expect, it } from "vitest";
 import { launchVerificationServer, type VerificationServer } from "../scripts/control-murage.ts";
 import { raiseLevel } from "./testing/raise-level.ts";
 
-const WORD: Record<string, string> = { r1o: "TURACO1908", r1k: "GADWAL4342", r1l: "POCHRD5453", r1c: "EIDERR6564", r2c: "SCOTER7675", r2m: "BRANTT2120" };
+const WORD: Record<string, string> = { r1o: "TURACO1908", r1k: "GADWAL4342", r1l: "POCHRD5453", r1c: "EIDERR6564", r2c: "SCOTER7675", r2m: "BRANTT2120", r2d: "GARGAN5512", r2f: "SMEWWW7741" };
 const PLAIN = "MAGPIE9001";
 let fixture: VerificationServer, headers: Record<string, string>;
 const api = async (method: string, path: string, body?: unknown) => {
@@ -175,13 +175,16 @@ const refresh = async (bot: Bot, threadId: string) => {
   const got = await api("POST", `/api/bots/${bot.id}/permissions/refresh`, { scope: "open", targetLevel: "full" });
   return { status: got.status, error: got.status < 300 ? null : got.body?.error, reason: got.body?.skipped?.find((one: any) => one.threadId === threadId)?.reason ?? null, eligible: Boolean(got.body?.eligible?.some((one: any) => one.threadId === threadId)) };
 };
-for (const [t, how] of [["r2c", "engine with tools, nothing deleted"], ["r2m", "engine without tools, nothing deleted"]] as const) it(`R2 ${t} an owed line, ${how}`, async () => {
-  const word = WORD[t]!, bare = t === "r2m", { asker, chat, copy } = await relayed(t, true);
+for (const [t, how] of [["r2c", "engine with tools, nothing deleted"], ["r2m", "engine without tools, nothing deleted"], ["r2d", "the chat its words came from deleted while it is owed"], ["r2f", "the answer it copies forgotten while it is owed"]] as const) it(`R2 ${t} an owed line, ${how}`, async () => {
+  const word = WORD[t]!, bare = t === "r2m", { asker, worker, gone, chat, side, copy } = await relayed(t, true);
   await expect.poll(async () => (await messages(chat)).some(row => row.role === "bot" && row.text === "noted"), { timeout: 30_000 }).toBe(true);
   expect((await api("POST", `/api/bots/${asker.id}/interrupt`, { threadId: chat })).status).toBeLessThan(300);
   await release(`${t}.work`); const line = await copy(); await idle();
   const owed = () => { const saved = JSON.parse(readFileSync(join(fixture.info.dataDir, "bots.json"), "utf8")), bot = (Array.isArray(saved) ? saved : saved.bots).find((one: any) => one.id === asker.id); return (bot.tasks.find((one: any) => one.threadId === chat)?.externalUpdates ?? []) as string[]; };
   await expect.poll(owed, { timeout: 15_000, message: "SETUP the line is owed" }).toContain(line.id);
+  // OWEDCOPYSETTLE-1027: the words are withheld from bots before the asker's next turn takes the line
+  if (t === "r2d") await drop(worker, gone);
+  if (t === "r2f") await ok("POST", "/api/memory/action", { action: "forget", kind: "source", id: `message:${side}:${(await messages(side)).find(row => row.role === "bot" && String(row.text ?? "").includes(word))!.id}` });
   if (bare) await ok("PATCH", `/api/bots/${asker.id}/tasks/${chat}`, { modelSelection: { instanceId: "bare", model: "late-1" } });
   const seen: Array<Record<string, unknown>> = [];
   for (const step of ["one", "two", "three", "restart"]) {
@@ -193,5 +196,10 @@ for (const [t, how] of [["r2c", "engine with tools, nothing deleted"], ["r2m", "
     seen.push(row); console.log("OWED", t, JSON.stringify(row));
   }
   if (t === "r2c") { expect(seen.map(row => row.owed), "CONTROL settled by the first turn").toEqual([false, false, false, false]); expect(seen[0]!.words, "CONTROL handed over").toBe(true); }
+  if (t === "r2d" || t === "r2f") {
+    expect(seen.map(row => row.words), "the words are withheld").toEqual([false, false, false, false]);
+    expect(seen.map(row => row.told), "handed over once, as its withheld line").toEqual([true, false, false, false]);
+    expect(seen.map(row => row.owed), "settled by the first turn").toEqual([false, false, false, false]);
+  }
   expect(seen.map(row => (row.refresh as { status: number }).status), "SETUP the refresh answers").toEqual([200, 200, 200, 200]);
 }, 300_000);

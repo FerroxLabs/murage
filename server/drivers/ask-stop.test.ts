@@ -8,7 +8,7 @@ import { fixtureBotFolder } from "../testing/bot-folder-fixture.ts";
 // read-only switch cannot be set does not run, and the bot shows one plain note. Auto runs exactly as before.
 // Runs against the scripted fake ACP CLI and fake agy; no real engine is started.
 import { chmodSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
-import { execFileSync, execSync } from "node:child_process";
+import { execFileSync, execSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { HOOK_LOADER } from "../hook-canon.ts";
 import { tmpdir } from "node:os";
@@ -333,7 +333,12 @@ describe("Ask hard stop: Antigravity (PreToolUse hook)", () => {
     }
     expect(readFileSync(script, "utf8")).toBe(ANTIGRAVITY_ASK_HOOK_SOURCE);
     const command = JSON.parse(antigravityAskStopHooks(scratch))["murage-ask-stop"].PreToolUse[0].hooks[0].command;
-    expect(JSON.parse(execSync(command, { input: JSON.stringify({ toolCall: { name: "write_file", args: {} } }), encoding: "utf8" }))).toEqual({ decision: "deny", reason: ASK_STOP_NOTE });
+    // Antigravity's own shell form: `sh -c`, on Windows `cmd /c`, which takes the outer pair of quotes off (Node's own exec adds /s and another pair).
+    const ask = { input: JSON.stringify({ toolCall: { name: "write_file", args: {} } }), encoding: "utf8" as const, windowsHide: true };
+    const answer = process.platform === "win32"
+      ? spawnSync(process.env.ComSpec ?? "cmd.exe", ["/d", "/c", command], { ...ask, windowsVerbatimArguments: true }).stdout
+      : execSync(command, ask);
+    expect(JSON.parse(answer)).toEqual({ decision: "deny", reason: ASK_STOP_NOTE });
     // Design 3.3: the pinned loader verifies the full digest before executing the hook.
     expect(group.hooks[0].command).toBe(`'/opt/Murage' -e "${HOOK_LOADER.antigravity}" '${script}' ${hash}`);
     expect(win["murage-ask-stop"].PreToolUse[0].hooks[0].command).toBe(`""C:\\Program Files\\Murage\\Murage.exe" -e "${HOOK_LOADER.antigravity}" "${script}" ${hash}"`);

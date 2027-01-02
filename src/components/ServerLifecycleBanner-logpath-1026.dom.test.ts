@@ -59,3 +59,10 @@ it("warns that a restart can leave work stopped", async () => {
   await settle();
   expect(document.body.textContent).toContain("Some work may stay stopped");
 });
+
+it("explains how to restore a private temporary folder when the server is running", async () => {
+  mount(h(ServerLifecycleBanner, { tempUnavailable: true }));
+  await settle();
+  expect(document.body.textContent).toContain("Murage can’t use a private folder for temporary files.");
+  expect(document.body.textContent).toContain("Restore access to your computer’s temporary folder and restart Murage.");
+});

@@ -28,7 +28,7 @@ test.beforeAll(async()=>{
   const proof=await api("GET","/api/desktop-secret");headers={"x-murage-surface":"desktop","x-murage-surface-secret":proof.secret};
   const engines=(await api("GET","/api/instances")).instances,models=engines.find((engine:any)=>engine.instanceId==="verification").models.options;
   // The label says the model and who pays (1.0.28).
-  labelOne=`${models[0].label} · Verification fixture subscription`;labelTwo=`${models[1].label} · Second fixture account subscription`;
+  labelOne=`${models[0].label} · Verification fixture plan`;labelTwo=`${models[1].label} · Second fixture account plan`;
   const bot=(await api("POST","/api/bots",{name:"Threads UI fixture",modelSelection:{instanceId:"verification",model:models[0].id}})).bot;
   botId=bot.id;
   // Make the first thread inherit Ask regardless of the new-bot default (board :31718).
@@ -88,7 +88,9 @@ test("New task follows the bot's model after click and reload, even from a chat 
   // Chats slice 1 (CHATS-FINDABILITY-DESIGN section 7, commit 2f4985767) puts a "+" New chat
   // beside the header chip as well; it has no text of its own. This test opens
   // the chat from the list's own New chat row, the one with words.
-  await page.getByRole("button",{name:"New chat",exact:true}).filter({hasText:"New chat"}).click();
+  const newChat=page.locator("[data-chat-list-menu]").getByRole("button",{name:/^New chat(?: (?:Ctrl\+Shift\+N|⌘⇧N))?$/});
+  await expect(newChat).toContainText("New chat",{useInnerText:true});
+  await newChat.click();
   const response=await created;expect(response.status()).toBe(201);
   const result=await response.json(),threadId=result.task.threadId;
   // The stored title keeps its internal name; the chip shows the UI noun

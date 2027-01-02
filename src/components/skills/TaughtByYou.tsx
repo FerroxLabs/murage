@@ -1,6 +1,7 @@
 // TEACH-ENTRY 1.0.23 D6: Settings → Skills → Taught by you. Every recording, who can use it, and the
 // same two-choice control as the recorder to change it. No recordings, or a server without the route
 // (Cloud, an older app), renders nothing: no empty heading, no error.
+import { sw } from "@/lib/settings-words";
 import { useEffect, useState } from "react";
 import { deleteTaughtSkill, listTaughtSkills, setTaughtSkillBots, type TaughtSkill } from "@/lib/skills-api";
 
@@ -82,21 +83,27 @@ function TaughtRow({ skill, bots, onSaved, onDeleted }: { skill: TaughtSkill; bo
   );
 }
 
-export function TaughtByYou({ bots }: { bots: Bots }) {
+export function TaughtByYou({ bots, query, hidden, onCountChange }: { bots: Bots; query?: string; hidden?: boolean; onCountChange?(count: number | null): void }) {
   const [skills, setSkills] = useState<TaughtSkill[] | null>(null);
   const [widened, setWidened] = useState(false);
+  const [failed, setFailed] = useState(false);
   useEffect(() => {
     let live = true;
-    listTaughtSkills().then((answer) => { if (live) setSkills(Array.isArray(answer?.skills) ? answer.skills : []); }, () => { if (live) setSkills([]); });
+    listTaughtSkills().then((answer) => { if (live) setSkills(Array.isArray(answer?.skills) ? answer.skills : []); }, () => { if (live) setFailed(true); });
     return () => { live = false; };
   }, []);
-  if (!skills?.length) return null;
+  useEffect(() => { onCountChange?.(skills?.length ?? null); }, [onCountChange, skills]);
+  const needle = query?.trim().toLowerCase();
+  const shown = needle ? skills?.filter(skill => `${skill.name ?? skill.id} ${skill.description ?? ""}`.toLowerCase().includes(needle)) : skills;
+  if (!skills?.length && query === undefined) return null;
   return (
-    <section aria-labelledby="taught-by-you-title" className="mt-4">
-      <h3 id="taught-by-you-title" className="text-[13px] font-medium text-ink">Taught by you</h3>
+    <section hidden={hidden} aria-labelledby="taught-by-you-title" className="mt-4">
+      <h3 id="taught-by-you-title" className="text-[13px] font-medium text-ink">{query === undefined ? "Taught by you" : sw("settings.skills.taught")}</h3>
+      {failed && <p role="status" className="mt-2 text-[12px] text-ink-secondary">{sw("settings.stub.couldNotCheck", { feature: sw("settings.skills.taught") })}</p>}
       {widened && <p className="mt-1 text-[12px] text-ink-secondary">Chats already open pick it up in a new chat.</p>}
+      {query !== undefined && skills && !shown?.length && <p role="status" className="mt-2 text-[12px] text-ink-secondary">{sw("settings.skills.noTaught")}</p>}
       <ul className="mt-2 space-y-2">
-        {skills.map((skill) => <TaughtRow key={skill.id} skill={skill} bots={bots} onSaved={(next, wider) => { setSkills(next); if (wider) setWidened(true); }} onDeleted={setSkills} />)}
+        {shown?.map((skill) => <TaughtRow key={skill.id} skill={skill} bots={bots} onSaved={(next, wider) => { setSkills(next); if (wider) setWidened(true); }} onDeleted={setSkills} />)}
       </ul>
     </section>
   );

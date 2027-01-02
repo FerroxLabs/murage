@@ -18,8 +18,8 @@ export { speechLanguage } from "./elevenlabs.ts";
 import * as fluxSpeech from "./flux-speech.ts";
 import * as xaiSpeech from "./xai-speech.ts";
 import { spokenText, voicedText, type VoicedText } from "./speech-source.ts";
-import { clearUnavailable, isBudgetReached, isUnavailable, markBudgetReached, markUnavailable, resetUnavailable, type VoiceEndpoint, type VoicePart } from "../voice/voice-routes.ts";
-export { SpeechBudgetReached } from "./flux-speech.ts";
+import { clearUnavailable, isBudgetReached, isUnavailable, isVoiceRefused, markBudgetReached, markUnavailable, resetUnavailable, type VoiceEndpoint, type VoicePart } from "../voice/voice-routes.ts";
+export { SpeechBudgetReached, replacementVoice, FLUX_VOICES } from "./flux-speech.ts";
 
 /** Where hosted speech runs (Flux, or an own OpenAI key) and which provider
  *  serves each part of a call. Injected by the harness, which owns the model
@@ -176,7 +176,7 @@ async function speakFluxEleven(text: string, voice: string, run: systemVoices.Ru
     }
   }
   // the rest of the Flux list, in its own default voice
-  return speakFluxGrok(text, DEFAULT_GROK_VOICE, run, streamed, policy);
+  return speakHosted(text, DEFAULT_GROK_VOICE, run, streamed, policy);
 }
 
 /** xAI's voices: on the owner's own xAI key when there is one, else on
@@ -200,55 +200,50 @@ async function speakXai(text: string, voice: string | undefined, streamed: boole
   }
 }
 
-/** A Grok voice picked from the Flux list: always Flux's xAI alias, since
- *  that is where the list said it comes from. If Flux will not speak it,
- *  an own xAI key takes over, else the Flux list's other voices do. */
-async function speakFluxGrok(text: string, voice: string, run: systemVoices.Runner | undefined, streamed: boolean, policy: SpeakOptions = {}): Promise<elevenlabs.Clip> {
-  policy.signal?.throwIfAborted();
-  const flux = fluxGrokRoute();
-  // the key's budget is used up: no other paid route first, only the
-  // computer's own voice (VOICE-402-STOP)
-  if (flux && isBudgetReached(flux)) return speakPastBudget(text, run, policy);
-  if (flux && !isUnavailable(flux)) {
-    try {
-      return await fluxSpeech.synthesizeClip(text, voice, flux, streamed, fetch, undefined, policy);
-    } catch (error) {
-      policy.signal?.throwIfAborted();
-      if (error instanceof fluxSpeech.SpeechBudgetReached) {
-        if (!(error instanceof fluxSpeech.SpeechPaused)) markBudgetReached(flux);
-        return speakPastBudget(text, run, policy);
-      }
-      if (!(error instanceof fluxSpeech.SpeechUnavailable)) throw error;
-      markUnavailable(flux);
-    }
-  }
-  const own = xaiRoute();
-  if (own) return xaiSpeech.synthesizeClip(text, voice, own, streamed, fetch, policy);
-  return speakHosted(text, voice, run, streamed, policy);
-}
-
-/** Hosted speech, one source after another. When every source refuses as
- *  not switched on, the computer's own voice speaks rather than nothing:
- *  a call that goes silent looks broken, and a plainer voice does not. */
+/** An automatic move can use only the replacement and original on the same Flux key. */
 async function speakHosted(text: string, voice: string, run: systemVoices.Runner | undefined, streamed: boolean, policy: SpeakOptions = {}): Promise<elevenlabs.Clip> {
   policy.signal?.throwIfAborted();
-  let refused: Error | null = null;
   const routes = speechRoutes();
-  if (routes.some((route) => route.via === "flux" && isBudgetReached(route))) return speakPastBudget(text, run, policy);
-  for (const route of routes) {
-    if (isUnavailable(route)) continue;
+  if (routes.some(route => route.via === "flux" && isBudgetReached(route))) return speakPastBudget(text, run, policy);
+  const flux = routes.find(route => route.via === "flux");
+  const replacement = flux && fluxSpeech.replacementVoice(voice);
+  const options = replacement ? { ...policy, onFluxVoice: undefined } : policy;
+  let refused: Error | null = null;
+  const attempt = async (route: VoiceEndpoint, name: string) => {
+    if (isUnavailable(route)) return;
     try {
-      return await fluxSpeech.synthesizeClip(text, voice, route, streamed, fetch, undefined, policy);
+      return await fluxSpeech.synthesizeClip(text, name, route, streamed, fetch, undefined, options);
     } catch (error) {
       policy.signal?.throwIfAborted();
       if (error instanceof fluxSpeech.SpeechBudgetReached) {
         if (!(error instanceof fluxSpeech.SpeechPaused)) markBudgetReached(route);
         return speakPastBudget(text, run, policy);
       }
+      if (replacement && error instanceof fluxSpeech.FluxVoiceRefused && isVoiceRefused(route, name)) return;
       if (!(error instanceof fluxSpeech.SpeechUnavailable)) throw error;
       markUnavailable(route);
       refused = error;
     }
+  };
+  const chosen = replacement?.id ?? voice;
+  if (xaiSpeech.isXaiVoice(chosen)) {
+    if (flux) {
+      if (replacement) policy.onFluxVoice?.(chosen);
+      const clip = await attempt({ ...flux, model: fluxSpeech.FLUX_GROK_MODEL }, chosen);
+      if (clip) return clip;
+      if (policy.preview) throw refused ?? new fluxSpeech.SpeechUnavailable("Flux couldn’t play this voice sample.");
+      if (replacement) {
+        const original = await attempt(flux, voice);
+        if (original) return original;
+      }
+      if (replacement || fluxSpeech.provenDestination(chosen)) throw fluxSpeech.refusedVoice(chosen, policy);
+    }
+    const own = xaiRoute();
+    if (own) return xaiSpeech.synthesizeClip(text, voice, own, streamed, fetch, policy);
+  }
+  for (const route of routes) {
+    const clip = await attempt(route, voice);
+    if (clip) return clip;
   }
   if (platformCanSpeak() || run) {
     return windowsVoices.windowsVoicesAvailable()
@@ -392,8 +387,7 @@ export async function listVoices(cfg: AppConfig, run?: systemVoices.Runner, own?
   // the picker why when it does not).
   if (provider === "flux") {
     return [
-      ...(fluxGrokRoute() ? xaiSpeech.XAI_VOICES : []),
-      ...fluxSpeech.FLUX_VOICES,
+      ...(fluxGrokRoute() ? fluxSpeech.fluxVoiceList() : fluxSpeech.FLUX_VOICES),
       ...(await fluxElevenVoices()),
     ];
   }
@@ -419,8 +413,8 @@ export async function addSharedVoice(cfg: AppConfig, publicOwnerId: string, voic
 
 /** Synthesize one utterance. Throws NoVoiceConfigured when there is nothing
  * to speak with, which the route turns into a 409 the client can explain. */
-export function speak(cfg: AppConfig, written: string, voiceId?: string, run?: systemVoices.Runner, own?: VoiceProvider): Promise<elevenlabs.Audio> {
-  return speakClip(cfg, written, voiceId, run, own, false) as Promise<elevenlabs.Audio>;
+export function speak(cfg: AppConfig, written: string, voiceId?: string, run?: systemVoices.Runner, own?: VoiceProvider, opts: SpeakOptions = {}): Promise<elevenlabs.Audio> {
+  return speakClip(cfg, written, voiceId, run, own, false, opts) as Promise<elevenlabs.Audio>;
 }
 
 /** speak(), with the audio handed on as it arrives where the service sends
@@ -432,10 +426,10 @@ export function speakStreamed(cfg: AppConfig, written: string, voiceId?: string,
 
 /** One call reply clip: speaks exactly `text`, which the call reply route compiled with voicedText() and captions
  *  as is, so the call screen never shows a word the voice did not say. */
-export function speakCallClip(cfg: AppConfig, voiced: VoicedText, voiceId: string | undefined, own: VoiceProvider | undefined, signal: AbortSignal): Promise<elevenlabs.Clip> {
+export function speakCallClip(cfg: AppConfig, voiced: VoicedText, voiceId: string | undefined, own: VoiceProvider | undefined, signal: AbortSignal, onFluxVoice?: SpeechPolicy["onFluxVoice"]): Promise<elevenlabs.Clip> {
   // fails closed: anything voicedText() did not mint (a plain string, a copy, a cast) is refused, never spoken
   spokenText(voiced);
-  return speakClip(cfg, voiced, voiceId, undefined, own, true, { signal, call: true });
+  return speakClip(cfg, voiced, voiceId, undefined, own, true, { signal, call: true, onFluxVoice });
 }
 
 export interface SpeakOptions extends SpeechPolicy {
@@ -469,7 +463,6 @@ function speakClip(cfg: AppConfig, written: string | VoicedText, voiceId: string
     // else the OpenAI default
     const voice = voiceId || cfg.tts?.voice || (fluxGrokRoute() ? DEFAULT_GROK_VOICE : "marin");
     // ids never collide between the three lists, so the voice says which
-    if (xaiSpeech.isXaiVoice(voice)) return speakFluxGrok(text, voice, run, streamed, opts);
     if (fluxSpeech.isFluxElevenVoice(voice)) return speakFluxEleven(text, voice, run, streamed, Boolean(opts.preview), opts);
     return speakHosted(text, voice, run, streamed, opts);
   }

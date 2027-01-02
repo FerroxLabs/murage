@@ -173,6 +173,7 @@ export const DRIVERS: Record<string, SiteDriver> = {
   },
   "memory/memory-revocation.ts quarantineNow#1": {
     conn: "main", realTimers: true,
+    wakeOnUpdate: { table: "memory_revoke_jobs", when: "OLD.state = 'active' AND NEW.state = 'quarantined'" },
     // every failed step of the job is followed by quarantineNow's own transaction (nothing to quarantine before the tenth); the tenth
     // quarantines it and writes its mark: one end from this line per failure
     setup: failingJob, times: JOB_QUARANTINE_AFTER,

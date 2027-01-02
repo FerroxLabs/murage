@@ -25,6 +25,7 @@ const read = (file: string) => readFileSync(fileURLToPath(new URL(file, import.m
 const turn = read("./IntakeTurn.tsx");
 const chat = read("./ChatView.tsx");
 const composer = read("./Composer.tsx");
+const alongsideQuestion = "const question = secretOpen ? null : openIntakeQuestion(bot);";
 const optionCard = read("./OptionCard.tsx");
 
 /** The render body alone, so an assertion cannot be satisfied by the doc
@@ -44,7 +45,8 @@ describe("free text is an answer at every turn", () => {
     // The setup conversation still hears every typed answer — a question with
     // no chips at all (the second one is sometimes exactly that) would
     // otherwise have no way to be answered.
-    expect(composer).toContain("const question = openIntakeQuestion(bot);");
+    // The question-replies change (b658a4d5e41) keeps a pending secret out of the alongside answer.
+    expect(composer).toContain(alongsideQuestion);
     // U36 (68b9631b1, merged 63f62cb33) names the typed text requestText (const requestText = t), one value for the send and the answer
     expect(composer).toContain("const requestText = t;");
     // PHONE-INTAKE-NOTICE: replyAlongside posts it with { alongside: true }, except through the browser door
@@ -62,7 +64,7 @@ describe("free text is an answer at every turn", () => {
     // Both, in this order: the send is dispatched first so the person's own
     // words are in the transcript before anything appended after them, and
     // the intake call cannot fail the send.
-    const questionAt = composer.indexOf("const question = openIntakeQuestion(bot);");
+    const questionAt = composer.indexOf(alongsideQuestion);
     expect(questionAt).toBeGreaterThan(-1);
     const branch = composer.slice(questionAt);
     const sendAt = branch.indexOf('type: "send"');

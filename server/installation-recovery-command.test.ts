@@ -1,7 +1,7 @@
 import { initializeMessageTables } from "./message-tables.ts";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -66,6 +66,37 @@ it("fails clearly for active ownership, duplicate options or a restore without t
   } finally { owner.release(); }
   await expect(run(["inspect", "--archive", f.target, "--archive", f.target])).rejects.toMatchObject({ code: 1 });
   await expect(run(["restore", "--archive", f.target])).rejects.toMatchObject({ code: 1 });
+});
+
+it("requires an explicit new folder and tells the owner when the original is gone", async () => {
+  const f = fixture();
+  const saved = await installationRecoveryCommand(["backup", "--data-dir", f.data, "--output", f.target]);
+  const missing = join(f.root, "disconnected", "original");
+  const args = ["restore", "--data-dir", missing, "--archive", f.target, "--sha256", String(saved.sha256)];
+  await expect(run(args)).rejects.toMatchObject({ code: 1, stderr: expect.stringContaining("Murage can't find your data folder. Reconnect the drive and try again.") });
+  await expect(run(args)).rejects.toMatchObject({ code: 1, stderr: expect.stringContaining("--target new") });
+  await expect(installationRecoveryCommand([...args, "--target", "unknown"])).rejects.toThrow("Usage:");
+  expect(readdirSync(f.root)).not.toContain("disconnected");
+  await expect(installationRecoveryCommand([...args, "--target", "new"])).resolves.toMatchObject({ previousDataDir: null, activationAvailable: false });
+});
+
+for (const kind of ["dangling link", "missing drive root"]) it(`restore explains a ${kind} like a missing folder`, async () => {
+  const f = fixture();
+  const saved = await installationRecoveryCommand(["backup", "--data-dir", f.data, "--output", f.target]);
+  const folder = join(f.root, "original"), away = join(f.root, "disconnected");
+  if (kind === "dangling link") symlinkSync(away, folder, "junction");
+  // Exercise the root lookup even on systems where the only filesystem root is always mounted.
+  const env = kind === "missing drive root" ? { NODE_OPTIONS: "--import=data:text/javascript," + encodeURIComponent(`
+    import path from "node:path";
+    import { syncBuiltinESMExports } from "node:module";
+    const parse = path.parse;
+    path.parse = value => value === ${JSON.stringify(folder)} ? { ...parse(value), root: ${JSON.stringify(away)} } : parse(value);
+    syncBuiltinESMExports();
+  `) } : undefined;
+  const before = readdirSync(f.root);
+  await expect(run(["restore", "--data-dir", folder, "--archive", f.target, "--sha256", String(saved.sha256)], env))
+    .rejects.toMatchObject({ code: 1, stderr: expect.stringMatching(/RESTORE_DATA_FOLDER_MISSING.*Reconnect the drive.*--target new/) });
+  expect(readdirSync(f.root)).toEqual(before);
 });
 
 it("restores the hash-bound archive inactive and rolls back byte-for-byte through real CLI processes", async () => {
@@ -250,7 +281,7 @@ it("the refusal is three plain sentences, and the Help menu's step stays --to 10
   expect(main).toContain('operation === "memory-downgrade" ? ["memory-downgrade", "--data-dir", dataDirectory, "--to", parameters.to]');
   expect(main).toContain('runDesktopRecovery("memory-downgrade", { to })');
   // the one table of releases and their steps (electron/previous-release.mjs); 1.0.27 adds the 1.0.26 step back (--to 16), 1.0.28 the 1.0.27 one (the same format)
-  expect(["1.0.2", "1.0.18", "1.0.24", "1.0.25", "1.0.26", "1.0.27"].map(stepBackTarget)).toEqual(["10", "13", "14", "15", "16", "16"]);
+  expect(["1.0.2", "1.0.18", "1.0.24", "1.0.25", "1.0.26", "1.0.27", "1.0.28"].map(stepBackTarget)).toEqual(["10", "13", "14", "15", "16", "16", "16"]);
 });
 
 it("only test files take the tests' route to a target of 6 or below", async () => {

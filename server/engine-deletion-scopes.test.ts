@@ -303,17 +303,19 @@ describe("T5-T7, T9, T10: the deletion service", () => {
     const w = world("codex");
     foreignRunning("codex");
     const owner = { engine: "codex" as const, home: w.owner };
-    const { deletions } = service(w);
+    const { deletions, asked } = service(w);
     const entry = deletions.begin({ threadIds: [THREAD], engineHomes: [owner] });
     await deletions.finish(entry);
     expect(scopeHomes(deletions.pending()[0]!.engineHomes)).toEqual([`codex:${w.scope.home}`]);
+    asked.length = 0;
     // the scope was cleaned; it now splits its login, and another conversation writes in it
     mkdirSync(join(w.scope.home, "login-g1"));
-    writeFileSync(join(w.scope.home, "sessions", "2026", "10", "20", "rollout-new.jsonl"), "x");
+    const later = join(w.scope.home, "sessions", "2026", "10", "20", "rollout-new.jsonl");
+    writeFileSync(later, "x");
     const again = await deletions.finish(deletions.pending()[0]!);
     expect(again.leftovers).toContainEqual({ what: "Codex's own copy of this conversation", where: "Murage's private Codex folder for this bot" });
-    expect(scopeHomes(deletions.pending()[0]!.engineHomes)).toEqual([]);
-    expect(existsSync(join(w.scope.home, "sessions", "2026", "10", "20", "rollout-new.jsonl"))).toBe(true);
+    expect(scopeHomes(asked.flat())).toEqual([]);
+    expect(readFileSync(later, "utf8")).toBe("x");
   });
 
   it("T10: a scope's journal is not recovered at start; it is recovered inside the attempt once the scope is held", async () => {

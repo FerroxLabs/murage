@@ -80,7 +80,7 @@ for (const [label, size] of [["desktop", { width: 1280, height: 900 }], ["phone"
     await page.goto(`${origin}/__del?mode=sidebar`);
     await page.locator('[data-sidebar-bot-row="b1"]').hover(); // the row shows its actions on hover; hidden ones take no pointer
     await page.getByRole("button", { name: "More actions for Ada" }).click();
-    await page.getByRole("menuitem", { name: "Delete", exact: true }).click();
+    await page.getByRole("menuitem", { name: "Delete…", exact: true }).click();
     await expect(page.getByText("This also removes ada+<tag>@example.com.", { exact: true })).toBeVisible();
     const confirm = page.getByRole("button", { name: "Delete bot", exact: true });
     await expect(confirm).toBeDisabled();
@@ -106,7 +106,7 @@ test("the archived bulk delete shows one line, no address, and sends no token fo
   });
   await page.goto(`${origin}/__del?mode=archived`);
   await page.getByRole("button", { name: "Delete all 2" }).click();
-  await expect(page.getByText("Their email addresses stay until you choose Keep or Remove in Settings.", { exact: true })).toHaveCount(1);
+  await expect(page.getByText("Earlier backups still contain it until they expire. Their email addresses stay until you choose Keep or Remove in Settings.", { exact: true })).toHaveCount(1);
   await expect(page.getByText("This also removes", { exact: false })).toHaveCount(0);
   await page.getByRole("textbox").fill(await page.getByRole("textbox").getAttribute("placeholder") ?? "");
   await page.getByRole("button", { name: "Delete 2 archived bots", exact: true }).click();

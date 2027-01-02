@@ -980,6 +980,17 @@ describe("browser surface manager", () => {
     await expect(manager.read("bot-a")).resolves.toMatchObject({ title: "Loaded" });
   });
 
+  it("handles a focus press and release without a usable pointer position", async () => {
+    const { manager, views } = harness();
+    manager.layout("bot-a", BOUNDS, "", "compact");
+    await manager.navigate("bot-a", "https://example.com");
+    const mouse = views[0].listeners.get("before-mouse-event");
+    const event = { preventDefault: vi.fn() };
+    mouse(event, { type: "mouseDown", button: "left", x: NaN, y: NaN });
+    mouse(event, { type: "mouseUp", button: "left" });
+    expect(event.preventDefault).toHaveBeenCalledTimes(2);
+  });
+
   it("still hands control over on a native event that lands while agent input is in flight", async () => {
     const interactions = [];
     const { manager, views } = harness({ onUserInteraction: (event) => interactions.push(event) });

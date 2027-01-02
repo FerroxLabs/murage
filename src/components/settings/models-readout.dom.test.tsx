@@ -20,7 +20,8 @@ vi.mock("@/state/store", async (original) => ({
   }),
 }));
 vi.mock("@/components/today/use-engine-health", () => ({ useEngineHealthAnswer: () => null }));
-vi.mock("../ModelsSettings", () => ({ ModelsSettings: () => <input data-stand-in="models-settings" type="password" aria-label="API key" /> }));
+vi.mock("../ModelsSettings", () => ({ ModelsSettings: ({ children }: { children: (rows: []) => React.ReactNode }) =>
+  <><input data-stand-in="models-settings" type="password" aria-label="API key" />{children([])}</> }));
 vi.mock("../EnginesSettings", () => ({ EnginesSettings: () => <div data-stand-in="engines-settings"><button>Disable</button></div> }));
 vi.mock("../PasteKeys", () => ({ PasteKeys: () => <textarea data-stand-in="paste-keys" aria-label="Paste keys" /> }));
 vi.mock("./rows/BotRows", () => ({ NewBotEffortRow: () => <div data-stand-in="effort" /> }));
@@ -111,8 +112,8 @@ it("waits for the server's voice provider and honors an explicit bot choice", as
   expect(fixture.api).not.toHaveBeenCalled();
   fixture.tts = { ...fixture.tts, provider: "flux" };
   await render(voice());
-  expect(selected()).toBe("Flux");
-  expect(fixture.api).toHaveBeenCalledWith("/api/tts/voices?provider=flux");
+  expect(selected()).toBe("Flux Router");
+  expect(fixture.api).toHaveBeenCalledWith("/api/tts/voices?provider=flux&botId=voice-fixture");
   await render(voice({ ...bot, voiceProvider: "elevenlabs" }));
   expect(selected()).toBe("ElevenLabs");
 });

@@ -9,6 +9,7 @@ import { writeFile } from "./counted-fs-promises.ts";
 import { chmod, lstat, mkdir, mkdtemp, readFile, realpath, rm, stat } from "node:fs/promises";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { brotliDecompressSync, gunzipSync } from "node:zlib";
+import { ensureFuigoAgentId } from "./drivers/acp/fuigo-agent-id.ts";
 import { createFuigoIsolation, type FuigoIsolation } from "./fuigo-probe-isolation.ts";
 import { execCli, spawnCli } from "./procs.ts";
 import type { ExecFileOptions } from "node:child_process";
@@ -47,7 +48,7 @@ export function supportedFuigoVersion(version: string): boolean {
  * can change the ACP contract Murage speaks (Fuigo 1.0.35 asks for every command
  * in a folder trusted under folderTrust v1). An owner already on a newer
  * release is left on it: receipts, rollback and status still accept it. */
-export const QUALIFIED_FUIGO_VERSION = "1.0.54";
+export const QUALIFIED_FUIGO_VERSION = "1.0.57";
 function parts(version: string): number[] { return version.split(".").map(Number); }
 /** True when `a` is a later release than `b` (both x.y.z). */
 export function fuigoVersionNewer(a: string, b: string): boolean {
@@ -75,7 +76,7 @@ export function nativeFuigoTarget(bytes: Buffer): string | null {
   }
   if (bytes.length >= 64 && bytes[0] === 77 && bytes[1] === 90) {
     const offset = bytes.readUInt32LE(60);
-    if (offset <= bytes.length - 6 && bytes.subarray(offset, offset + 4).equals(Buffer.from("PE\0\0")) && bytes.readUInt16LE(offset + 4) === 0x8664) return "win32-x64";
+    if (offset <= bytes.length - 6 && bytes.subarray(offset, offset + 4).equals(Buffer.from("PE\0\0")) && [0x8664, 0xaa64].includes(bytes.readUInt16LE(offset + 4))) return bytes.readUInt16LE(offset + 4) === 0x8664 ? "win32-x64" : "win32-arm64";
   }
   return null;
 }
@@ -150,6 +151,7 @@ export const probeNativeFuigo: FuigoProbe = async (cli, expectedVersion, scratch
     const env = probeEnvironment(home);
     pinEngineAccount(env);
     await mkdir(env.FUIGO_HOME!, { mode: 0o700 });
+    ensureFuigoAgentId(env.FUIGO_HOME!); // a random one: a candidate engine never gets the owner's
     // This random value belongs only to a synthetic local model, never a service.
     env.MURAGE_FUIGO_PROBE_KEY = randomUUID();
     env.FUIGO_TELEMETRY_ENABLED = "false";

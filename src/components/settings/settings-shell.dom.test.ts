@@ -10,20 +10,22 @@ import "@/lib/settings-copy";
 import type { SettingsPageCard } from "@/lib/settings-page-contract";
 import { AdvancedModeCard } from "./AdvancedModeCard";
 import { BrowseBotsPage, filterBotRows } from "./BrowseBotsPage";
-import { PageCards, SetInAdvancedLine } from "./PageCards";
+import { PageCards } from "./PageCards";
 import { SettingsBreadcrumb } from "./SettingsBreadcrumb";
 
 const html = (node: Parameters<typeof renderToStaticMarkup>[0]) => renderToStaticMarkup(node).replaceAll("&#x27;", "'");
 
-describe("the Advanced mode card", () => {
-  it("is one switch, Off in Simple, named by the card's own title, with the locked note", () => {
-    const out = html(createElement(AdvancedModeCard));
-    expect(out).toContain("Advanced mode");
-    expect(out).toContain('role="switch"');
-    expect(out).toContain('aria-checked="false"');
-    expect(out).toContain('aria-labelledby="advanced-mode-title"');
-    expect(out).toContain("Nothing is deleted either way.");
-    expect(out).toContain("border-accent/40");
+describe("the header mode switch", () => {
+  it("reflects the current preference and remains the target of old General links", () => {
+    for (const mode of ["simple", "advanced"] as const) {
+      const out = html(createElement(AdvancedModeCard, { mode }));
+      expect(out).toContain("<label");
+      expect(out).toContain("Advanced settings");
+      expect(out.match(/role="switch"/g)).toHaveLength(1);
+      expect(out).toContain('data-setting-control="advanced-mode-heading"');
+      expect(out).toContain('aria-checked="' + (mode === "advanced") + '"');
+      expect(out).toContain("focus-visible:outline-focus");
+    }
   });
 });
 
@@ -31,25 +33,25 @@ describe("the page cards", () => {
   const card = (id: string, simple: boolean): SettingsPageCard => ({ id: `x.${id}`, anchor: `${id}-heading`, simple, render: () => createElement("p", null, `card ${id}`) });
   const cards = [card("one", true), card("two", false), card("three", true)];
 
-  it("in Simple lists the Simple cards in anchors and one Set in Advanced line", () => {
+  it("in Simple lists the Simple cards in anchors and one disclosure", () => {
     const out = html(createElement(PageCards, { cards, mode: "simple" }));
     expect(out).toContain('id="one-heading"');
     expect(out).toContain("card three");
     expect(out).not.toContain("card two");
-    expect(out).toContain('data-set-in-advanced="1"');
-    expect(out).toContain("More settings are in Advanced mode.");
-    expect(out).toContain("Set in Advanced");
+    expect(out).toContain('aria-expanded="false"');
+    expect(out).toContain("Show 1 more setting");
+    expect(out).toContain("aria-controls=");
   });
 
   it("in Advanced lists every card and no line", () => {
     const out = html(createElement(PageCards, { cards, mode: "advanced" }));
     expect(out).toContain("card two");
-    expect(out).not.toContain("data-set-in-advanced");
+    expect(out).not.toContain("data-settings-more");
   });
 
   it("makes the line a button with a phone-sized hit area", () => {
-    const out = html(createElement(SetInAdvancedLine, { count: 7 }));
-    expect(out).toMatch(/<button[^>]*max-md:min-h-11/);
+    const out = html(createElement(PageCards, { cards, mode: "simple" }));
+    expect(out).toMatch(/<button[^>]*min-h-11/);
   });
 });
 

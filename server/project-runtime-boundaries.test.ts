@@ -34,7 +34,7 @@ it("the watchdog waits only after folder-held approval presentation, including r
   type Event = { type: string; threadId: string; turnId: string; requestId: string };
   const raw: Array<(e: Event) => void> = [], presented: Array<(e: Event) => void> = [];
   // the fold reads each event's audience from the real bus; no audience is under test here
-  const bus = { subscribeExecution: (fn: (e: Event) => void) => { raw.push(fn); return () => {}; }, audienceFor: () => [], audienceMaskedFor: () => true };
+  const bus = { subscribeExecution: (fn: (e: Event) => void) => { raw.push(fn); return () => {}; }, audienceFor: () => [], audienceMaskedFor: () => true, sourceForExecution: () => undefined };
   const presentedRequests = { subscribeExecution: (fn: (e: Event) => void) => { presented.push(fn); return () => {}; }, publish: (e: Event) => presented.forEach(fn => fn(e)) };
   const watchdog = { setWaitingOnHuman: vi.fn(), touch: vi.fn() };
   // index.ts routes a presented card through this helper, which also tells the run's browser execution it is waiting; the real declaration is extracted
@@ -96,7 +96,7 @@ it("retired provider output still releases only its matching late-write resource
       ledgerCompletionSources: new WeakMap([[lease, completionSource]]), ledgerProviderInstances: new WeakMap([[lease, "fixture-instance"]]),
       registry: { get: () => undefined }, terminalPreparations: new WeakMap(),
       event, lateProjectWrites, endHeldWriteWaits, botOutsideWrites: { ledger }, memoryDispatches: new Map(), shouldIgnoreProviderEvent: () => true,
-      pendingRoomStops: new Map(), projectTurnLeases: { bind: vi.fn(), heldByStop: () => false, complete: vi.fn() }, internalCapabilities: { activeGeneration: () => "new-generation", completeProviderTurn: vi.fn(), dispatchingGeneration: (_thread: string, turnId: string) => turnId === identity.turnId ? identity.generation : undefined }, retireAttention, internalTurnOwners: new Map(),
+      pendingRoomStops: new Map(), endedLeaseTurns: new WeakMap(), projectTurnLeases: { bind: vi.fn(), heldByStop: () => false, complete: vi.fn() }, internalCapabilities: { activeGeneration: () => "new-generation", completeProviderTurn: vi.fn(), dispatchingGeneration: (_thread: string, turnId: string) => turnId === identity.turnId ? identity.generation : undefined }, retireAttention, internalTurnOwners: new Map(),
     });
     vi.advanceTimersByTime(250);
     expect(release).toHaveBeenCalledTimes(1);

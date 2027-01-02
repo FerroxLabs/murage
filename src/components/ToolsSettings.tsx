@@ -8,6 +8,7 @@ import { t } from "@/lib/i18n";
 import { sw } from "@/lib/settings-words";
 import { settingsSectionLabel } from "@/lib/settings-sections";
 import { ImageSettings } from "./ImageSettings";
+import { SetRow } from "./settings/SettingRows";
 import { LazyBoundary, retryableLazy } from "./LazyBoundary";
 
 // The same chunk ImageSettings opens behind its button elsewhere.
@@ -28,7 +29,9 @@ export function ImagesSettings() {
   };
   return (
     <>
-      <div role="tablist" aria-label={settingsSectionLabel("images")} onKeyDown={onKeyDown} className="flex gap-1 rounded-lg bg-control/50 p-1 self-start">
+      {tab === "setup" && <div id="images-panel-setup" role="tabpanel" aria-labelledby="images-tab-setup"><ImageSettings showLibrary={false} /></div>}
+      <SetRow title={t("settings.images.library")} actions={
+        <div role="tablist" aria-label={settingsSectionLabel("images")} onKeyDown={onKeyDown} className="flex gap-1 rounded-lg bg-control/50 p-1 self-start">
         {tabs.map(({ id, label }) => (
           <button
             key={id}
@@ -48,19 +51,14 @@ export function ImagesSettings() {
           </button>
         ))}
       </div>
-      <div id={`images-panel-${tab}`} role="tabpanel" aria-labelledby={`images-tab-${tab}`} className="min-w-0">
-        {tab === "setup" ? (
-          <ImageSettings showLibrary={false} />
-        ) : (
-          <div className="rounded-xl bg-card p-4">
-            <LazyBoundary inline onRetry={ImageLibrary.retry}>
-              <Suspense fallback={<p role="status" className="text-[12px] text-ink-secondary">{sw("imageLibrary.busy")}</p>}>
-                <ImageLibrary.Component />
-              </Suspense>
-            </LazyBoundary>
-          </div>
-        )}
-      </div>
+      } />
+      {tab === "library" && <div id="images-panel-library" role="tabpanel" aria-labelledby="images-tab-library" className="min-w-0 rounded-xl bg-card p-4">
+        <LazyBoundary inline onRetry={ImageLibrary.retry}>
+          <Suspense fallback={<p role="status" className="text-[12px] text-ink-secondary">{sw("imageLibrary.busy")}</p>}>
+            <ImageLibrary.Component />
+          </Suspense>
+        </LazyBoundary>
+      </div>}
     </>
   );
 }

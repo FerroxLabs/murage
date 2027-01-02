@@ -8,7 +8,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { request as httpRequest } from "node:http";
 import { closeSync, copyFileSync, existsSync, mkdirSync, readdirSync, mkdtempSync, openSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs, type ParseArgsOptionsConfig } from "node:util";
 
@@ -382,6 +382,8 @@ function verificationHealth(url: string, timeoutMs: number, signal?: AbortSignal
 
 /** The verification engine's config.json entry, as a fresh fixture's owner would add it (`freshInstall`). */
 export function verificationInstances(cli: string) {
+  // Fresh fixture config can name the POSIX launcher alias that Windows never creates.
+  if (process.platform === "win32" && basename(cli) === FAKE_ENGINE_NAME && !existsSync(cli)) cli = FAKE_CLI;
   return { verification: { driver: "claudeAgent", displayName: "Verification fixture", config: { cli } } };
 }
 
@@ -599,6 +601,13 @@ async function launchVerificationServerOnce(
     // Preserve the isolated fake CLI's scripted inputs at the driver handoff.
     // A captured owner shell deliberately omits arbitrary server variables.
     const fakeEnvironmentSource = `
+    // The host screen lock reads the system account, even with a throwaway HOME.
+    {
+      const os = (await import("node:os")).default;
+      const account = os.userInfo;
+      os.userInfo = (...args) => ({ ...account(...args), homedir: process.env.MURAGE_DATA_DIR });
+      (await import("node:module")).syncBuiltinESMExports();
+    }
     await import(${JSON.stringify(pathToFileURL(join(ROOT, "server", "testing", "windows-script-programs.mjs")).href)});
     await import(${JSON.stringify(pathToFileURL(join(ROOT, "server", "testing", "windows-screen-driver-live.mjs")).href)});
     await import(${JSON.stringify(pathToFileURL(join(ROOT, "server", "testing", "mount-evidence-preload.mjs")).href)});

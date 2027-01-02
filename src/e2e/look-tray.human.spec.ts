@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // The quick panel that could not load, in the one look (1.0.27): the real tray page on a fake bridge. The message stands in
-// the middle, Try again is the one primary, and the window it asks for has no empty room.
+// the middle, both actions have equal weight, and the window it asks for has no empty room.
 import { checkLook } from "./look-rules";
 import { noCutWords, servePage, shot } from "./look-small-harness";
 import { expect, test, type Page } from "./page-error-guard";
@@ -11,7 +11,7 @@ let site: Awaited<ReturnType<typeof servePage>>;
 test.beforeAll(async () => { site = await servePage("/src/tray-panel/main.tsx"); });
 test.afterAll(async () => { await site?.close(); });
 
-const primary = (page: Page) => page.locator(".attention-primary");
+const retry = (page: Page) => page.getByRole("button", { name: "Try again", exact: true });
 async function open(page: Page, { skin = "dark" as "dark" | "light", lang = "en", height = 320 } = {}) {
   await page.setViewportSize({ width: 380, height });
   await page.emulateMedia({ colorScheme: skin });
@@ -37,8 +37,13 @@ for (const skin of ["dark", "light"] as const) test(`the message stands in the m
   await open(page, { skin });
   const main = page.getByRole("main");
   await expect(page.getByRole("alert")).toHaveText("The quick panel did not load");
-  await expect(primary(page)).toHaveText("Try again");
-  await expect(primary(page)).toHaveCount(1);
+  await expect(retry(page)).toHaveText("Try again");
+  await expect(retry(page)).toHaveCount(1);
+  await expect(main.getByRole("button")).toHaveCount(2);
+  await expect(main.locator(".attention-primary")).toHaveCount(0);
+  const openApp = main.getByRole("button", { name: "Open Murage", exact: true });
+  await expect(openApp).toBeVisible();
+  await expect(retry(page)).toHaveCSS("background-color", await openApp.evaluate(el => getComputedStyle(el).backgroundColor));
   await checkLook(page, main);
   await noCutWords(page, main);
   const alert = (await page.getByRole("alert").boundingBox())!;
@@ -67,10 +72,10 @@ test("both buttons answer: Open Murage opens the app, Try again reads again and 
   await open(page);
   await page.getByRole("button", { name: "Open Murage" }).click();
   await expect.poll(() => fixture<string[]>(page, "opened")).toEqual(["app"]);
-  await expect(primary(page)).toBeEnabled();
+  await expect(retry(page)).toBeEnabled();
   await page.evaluate(() => { const f = (window as unknown as { fixture: { slow: boolean; down: boolean } }).fixture; f.slow = true; f.down = false; });
-  await primary(page).click();
-  await expect(primary(page), "the press shows while it reads").toBeDisabled();
+  await retry(page).click();
+  await expect(retry(page), "the press shows while it reads").toBeDisabled();
   await page.evaluate(() => (window as unknown as { fixture: { hold(): void } }).fixture.hold());
   await expect(page.getByRole("alert")).toHaveCount(0);
   await expect(page.getByRole("heading", { name: "Nothing needs you" })).toBeVisible();

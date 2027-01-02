@@ -135,3 +135,15 @@ it("SE04 the stopped state main pushes to the banner names this computer's serve
   expect(sent[0].state.logPath, "the banner names this computer's server log").toBe(path.join(logsDir, "server.log"));
 });
 
+
+it("the macOS payment return opens a closed window, raises an existing one and ignores other actions", () => {
+  const links = [
+    { ready: false, link: "murage://open" },
+    { ready: true, link: "murage://elsewhere" },
+    { ready: true, link: "murage://open/other" },
+    { ready: true, link: "murage://open" },
+    { ready: true, window: true, link: "murage://open?ignored#ignored" },
+  ];
+  const { openActions } = loadIpcInventory({ electronDir, env: { MURAGE_TEST_OPEN_URLS: JSON.stringify(links) } });
+  expect(openActions).toEqual(["handled", "handled", "open", "handled", "restore", "show", "focus"]);
+});

@@ -14,6 +14,7 @@ const values = [
   "pp" + "lx-" + "a1b2c3d4".repeat(6),
   "AWS_SESSION_TOKEN=" + "IQ" + "oJb3JpZ2luX2Vj" + "Ab3Cd5Ef7+/".repeat(28) + "==",
 ];
+const reply = (value: string) => `Fixture result: ${value}`;
 let fixture: VerificationServer, headers: Record<string, string>;
 const api = async (method: string, path: string, body?: unknown) => {
   const response = await fetch(fixture.info.url + path, { method, headers: { ...headers, "content-type": "application/json" }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
@@ -21,7 +22,7 @@ const api = async (method: string, path: string, body?: unknown) => {
 };
 beforeAll(async () => {
   fixture = await launchVerificationServer(process.env, undefined, {
-    turnLog: { replies: values.map(value => `Fixture result: ${value}`) },
+    turnLog: { replies: values.map(reply) },
     instrumentationSource: `
       const fs=await import('node:fs'), path=await import('node:path');
       const file=path.join(process.env.MURAGE_DATA_DIR,'config.json'), cfg=JSON.parse(fs.readFileSync(file,'utf8'));
@@ -37,7 +38,7 @@ beforeAll(async () => {
 }, 120_000);
 afterAll(async () => { await fixture?.close(); });
 
-it.each(values.map((value, index) => [index, value] as const))("vendor fixture %i: the owner reads the reply as written; every other reader's live stream and page, the control transcript and the event log stay masked", async (index, value) => {
+it.each(values.map((value, index) => [index, value] as const))("vendor fixture %i: the owner reads the reply with the key masked in place; every other reader's live stream and page, the control transcript and the event log stay masked", async (index, value) => {
   const engines = (await api("GET", "/api/instances")).body.instances;
   const model = engines.find((engine: any) => engine.instanceId === "verification").models.options[0].id;
   const made = await api("POST", "/api/bots", { name: "Vendor masking fixture", modelSelection: { instanceId: "verification", model } });
@@ -45,8 +46,7 @@ it.each(values.map((value, index) => [index, value] as const))("vendor fixture %
   const bot = made.body.bot;
   await api("PATCH", `/api/bots/${bot.id}`, { computer: "off" });
   const stream = await openSse(fixture.info.url + "/api/events", headers);
-  // MAIN r187 and r276 (6): the owner's own chat is word for word; this reader sees every conversation and is not the owner's desktop
-  // (a control client on the installation key)
+  // The installation key represents a control client outside the owner's chat.
   const otherHeaders = { authorization: `Bearer ${readFileSync(join(fixture.info.dataDir, "mcp-access.token"), "utf8").trim()}` };
   const other = await openSse(fixture.info.url + "/api/events", otherHeaders);
   try {
@@ -64,7 +64,11 @@ it.each(values.map((value, index) => [index, value] as const))("vendor fixture %
     console.info("vendor-verification", JSON.stringify({ index, commands: [waitArgs, messageArgs], wait, transcript, logPath: fixture.info.logPath }));
     const page = (await api("GET", `/api/threads/${bot.threadId}/messages?limit=100`)).body;
     expect(readFileSync(join(fixture.info.dataDir, "execution.txt"), "utf8")).toContain(value);
-    expect(page.messages.filter((message: any) => message.role === "bot" && message.kind === "text").map((message: any) => message.text)).toContain(`Fixture result: ${value}`);
+    const assignment = value.match(/^[A-Z_]+=/)?.[0] ?? "";
+    const expected = reply(`${assignment}«redacted ${value.length - assignment.length} chars»`);
+    const ownerReplies = page.messages.filter((message: any) => message.role === "bot" && message.kind === "text");
+    expect.soft(ownerReplies.at(-1)?.text).toBe(expected);
+    expect.soft(JSON.stringify(page).includes(value.slice(-8))).toBe(false);
     const otherPage = await (await fetch(`${fixture.info.url}/api/threads/${bot.threadId}/messages?limit=100`, { headers: otherHeaders })).json() as any;
     const otherReplies = otherPage.messages.filter((message: any) => message.role === "bot" && message.kind === "text");
     // the row before it is the new bot's own greeting

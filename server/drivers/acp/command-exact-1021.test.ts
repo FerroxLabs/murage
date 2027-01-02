@@ -8,7 +8,7 @@ import { COMMAND_STOP_FIXTURE_SOURCE, finishCommandStopRace } from "../../testin
 import { readBotRecords } from "../../bot-turn-state.ts";
 import { launchVerificationServer, type VerificationServer } from "../../../scripts/control-murage.ts";
 import { POWER_BLOCK_UNWRAP_SOURCE } from "../../testing/power-block-test.ts";
-import { W1_LINE } from "../../testing/sr11-words.ts";
+import { W1, W1_LINE } from "../../testing/sr11-words.ts";
 
 describe.skipIf(process.platform === "win32")("ACP command session identity", () => {
   let fixture: VerificationServer;
@@ -135,20 +135,28 @@ describe.skipIf(process.platform === "win32")("ACP command session identity", ()
     const count = frames(instanceId).length;
     if (stage) writeFileSync(join(fixture.info.dataDir, "race-" + bot.threadId), stage, { mode: 0o600 });
     expect((await send("/compact")).status).toBe(202);
-    if (stage) {
-      const reason = await finishCommandStopRace(fixture.info.dataDir, bot.threadId, stage,
-        () => api(`/api/bots/${bot.id}/interrupt`, { threadId: bot.threadId }), () => wait(bot.id));
-      expect(reason).toBe("command_needs_session");
-    } else await wait(bot.id);
-    expect(frames(instanceId).slice(count).map(frame => frame.method).filter(method => method?.startsWith("session/"))).toEqual(["session/load"]);
-    expect((await transcript()).slice(before)).toEqual([
+    const commandRows = [
       expect.objectContaining({ role: "user", text: "/compact" }),
-      ...(stage === "rejected" ? [expect.objectContaining({ role: "bot", kind: "activity", tool: expect.objectContaining({
-        name: W1_LINE,
-      }) })] : []),
       expect.objectContaining({ role: "bot", kind: "activity", tool: expect.objectContaining({
         name: stage === "confirmed" ? expect.stringMatching(/Stopped by you/) : "send-notice:compactNeedsSession",
       }) }),
+    ];
+    const held = stage === "before" || stage === "during";
+    if (stage) {
+      const reason = await finishCommandStopRace(fixture.info.dataDir, bot.threadId, stage, async () => {
+        const stop = await api(`/api/bots/${bot.id}/interrupt`, { threadId: bot.threadId });
+        expect(stop.body).toMatchObject({ code: "provider_stop_unconfirmed", error: W1 });
+        return stop;
+      }, async () => {
+        await wait(bot.id);
+        if (held) expect((await transcript()).slice(before)).toEqual(commandRows);
+      });
+      expect(reason).toBe("command_needs_session");
+    } else await wait(bot.id);
+    expect(frames(instanceId).slice(count).map(frame => frame.method).filter(method => method?.startsWith("session/"))).toEqual(["session/load"]);
+    const unconfirmed = expect.objectContaining({ role: "bot", kind: "activity", tool: expect.objectContaining({ name: W1_LINE, ok: false }) });
+    expect((await transcript()).slice(before)).toEqual([
+      commandRows[0], ...(stage === "rejected" ? [unconfirmed] : []), commandRows[1], ...(held ? [unconfirmed] : []),
     ]);
     if (stage) return;
     expect((await send("Follow up after refusal")).status).toBe(202);
@@ -238,6 +246,8 @@ describe.skipIf(process.platform === "win32")("ACP command session identity", ()
     }
     await fixture.restart();
     proof = (await api("/api/desktop-secret")).body.secret;
+    // The restarted Grok catalog probe writes its own ACP frames into the same fixture log.
+    if (instanceId === "binding") expect((await api("/api/instances?fresh=1")).status).toBe(200);
     const count = frames(instanceId).length;
     expect(await send("/compact")).toMatchObject({ status: 409, body: { noticeCode: "compactNeedsSession" } });
     expect(frames(instanceId)).toHaveLength(count);

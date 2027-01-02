@@ -38,6 +38,24 @@ fs.writeFileSync = (file, ...rest) => {
 syncBuiltinESMExports();
 
 if (typeof process.send === "function") {
+  // The health route can answer before the startup copy check finishes.
+  process.on("worker", worker => {
+    if (worker.threadName !== "project-copy") return;
+    if (process.env.FC_QUIET_PROJECT_COPY === "1") {
+      // The clean-copy row needs a snapshot without unrelated startup writes.
+      const emit = worker.emit;
+      worker.emit = function (event, ...args) {
+        if (event !== "message") return emit.call(this, event, ...args);
+        worker.emit = emit;
+        void import("../after-listen.ts").then(({ bootSettled }) => bootSettled()).then(() => {
+          if (worker.threadId !== -1) emit.call(worker, event, ...args);
+        }, error => emit.call(worker, "error", error));
+        return true;
+      };
+    }
+    process.send("copy-start");
+    worker.once("exit", () => setImmediate(() => { if (process.connected) process.send("copy-end"); }));
+  });
   process.on("message", (message) => {
     if (message?.kind === "fc-disk") mode = message.mode;
     else if (message?.kind === "fc-writer") writer = { fd: fs.openSync(message.file, "a"), file: fs.realpathSync(message.file), text: message.text, wrote: false };

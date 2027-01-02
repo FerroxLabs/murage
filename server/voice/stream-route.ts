@@ -247,6 +247,7 @@ function gracefulCloseReason(reason: string): string {
 
 function projectCloseReason(code: number, reason: string, error: StreamError | null): string {
   const refusal = classifyFluxRefusal(code, error ?? reason);
+  if (refusal === "unresolved" || refusal === "creditReview") return "credit_unresolved";
   if (refusal === "premium") return "premium_locked";
   if (refusal === "budget") return "key_budget_reached";
   return gracefulCloseReason(reason);

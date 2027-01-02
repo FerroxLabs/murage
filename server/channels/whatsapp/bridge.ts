@@ -167,7 +167,7 @@ export class IngressJournal {
 
   private writeLine(row: JournalRow): void {
     if (this.fd === null) this.fd = openSync(this.file, "a", 0o600);
-    this.bytes += writeWhole(this.fd, journalLine(row));
+    this.bytes += writeWhole(this.fd, journalLine(row), this.file);
     fsyncSync(this.fd);
   }
 

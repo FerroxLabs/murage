@@ -223,6 +223,21 @@ describe("Antigravity turns (fake CLI)", () => {
     await instance?.dispose();
   });
 
+  it("shows a not-found failure after one launch and leaves resending to the owner", async () => {
+    const message = "[404 Not Found] Requested entity was not found.";
+    vi.stubEnv("FAKE_AGY_RESULT_FAILED", JSON.stringify({ message }));
+    vi.stubEnv("FAKE_AGY_TOOL_CALLS", "[]");
+    const launches = vi.spyOn(procs, "spawnCli");
+    try {
+      await create();
+      const sent = await instance.adapter.sendTurn({ cwd: fixtureBotFolder(), threadId: "one-launch", text: "go", routeAsks: true });
+      const done = await recorder.until(e => e.type === "turn.completed" && e.turnId === sent.turnId);
+      expect(launches.mock.calls.filter(([, args]) => args.includes("--input-format"))).toHaveLength(1);
+      expect(done).toMatchObject({ ok: false, stopReason: "FAILED" });
+      expect(recorder.events.filter(e => e.type === "runtime.error")).toMatchObject([{ message: expect.stringContaining(message) }]);
+    } finally { launches.mockRestore(); vi.unstubAllEnvs(); }
+  });
+
   it("P1 retains exact native parameters on ACTIVE tools", async () => {
     const input={command:'printf "exact  bytes"',cwd:'/fixture',nested:{keep:['a','b']}};
     process.env.FAKE_AGY_TOOL_CALLS=JSON.stringify([{name:'run_command',args:input}]);
@@ -1358,9 +1373,10 @@ describe("Antigravity Murage MCP config", () => {
     expect(HELD_RELAY_PID, "fixture: the mocked pid is the held engine").toBe(heldRelayPid);
     ensureDirs();
     chmodSync(FAKE_CLI, 0o755);
-    const instance = await AntigravityDriver.create({ instanceId: "agy-steerquar", displayName: undefined, environment: {}, enabled: true, config: { cli: FAKE_CLI, fullAuto: true } });
-    const recorder = recordEvents(instance.adapter);
     const marks = mkdtempSync(join(tmpdir(), "steerquar-agy-"));
+    const environment = { FAKE_AGY_RESULT_GATE_FILE: join(marks, "guest-calendar") };
+    const instance = await AntigravityDriver.create({ instanceId: "agy-steerquar", displayName: undefined, environment, enabled: true, config: { cli: FAKE_CLI, fullAuto: true } });
+    const recorder = recordEvents(instance.adapter);
     const integration = (name: string) => ({ command: process.execPath, args: ["-e", "require('fs').appendFileSync(process.argv[1], 'started\\n'); process.stdin.resume()", join(marks, name)], env: {} });
     const starts = (name: string) => existsSync(join(marks, name)) ? readFileSync(join(marks, name), "utf8").split("\n").filter(Boolean).length : 0;
     const botId = `steerquar-agy-${randomUUID()}`;
@@ -1368,16 +1384,19 @@ describe("Antigravity Murage MCP config", () => {
     setOwnerTurnResolver(threadId => threadId.startsWith("owner-"));
     try {
       const adapter = decorateOwnerTurnInstance(instance).adapter;
-      const integrations = { custom: { notes: integration("notes"), calendar: integration("calendar") } };
-      const guest = await adapter.sendTurn({ cwd: fixtureBotFolder(), threadId: "guest-agy-quar", text: "one", integrations, warmIdentity: { botId, audience: "non-owner" } })
-        .then(() => "sent", (error: unknown) => String(error));
-      expect(guest, "q1024-relayquar (MAIN: a held mount never blocks a turn): a guest send to the held bot is not refused").toBe("sent");
-      const owner = await adapter.sendTurn({ cwd: fixtureBotFolder(), threadId: "owner-agy-quar", text: "one", integrations, warmIdentity: { botId, audience: "owner" } })
+      const integrations = (calendar: string) => ({ custom: { notes: integration("notes"), calendar: integration(calendar) } });
+      const guest = await adapter.sendTurn({ cwd: fixtureBotFolder(), threadId: "guest-agy-quar", text: "one", stopLine: true, integrations: integrations("guest-calendar"), warmIdentity: { botId, audience: "non-owner" } });
+      environment.FAKE_AGY_RESULT_GATE_FILE = join(marks, "owner-calendar");
+      const owner = await adapter.sendTurn({ cwd: fixtureBotFolder(), threadId: "owner-agy-quar", text: "one", integrations: integrations("owner-calendar"), warmIdentity: { botId, audience: "owner" } })
         .then(({ turnId }) => turnId, (error: unknown) => `refused: ${String(error)}`);
       expect(owner, "the owner's send is never refused by the held relay").not.toMatch(/^refused:/);
-      expect(await recorder.until(e => e.type === "turn.completed" && e.turnId === owner, 20_000), "the owner's turn runs to its reply").toMatchObject({ threadId: "owner-agy-quar", ok: true });
-      // q1024-relayquar: the guest's turn runs too now, so the guest and the owner each started their own calendar.
-      expect(starts("calendar"), "an integration the held relay did not have starts for the guest and the owner").toBe(2);
+      const [guestDone, ownerDone] = await Promise.all([
+        recorder.until(e => e.type === "turn.completed" && e.turnId === guest.turnId, 20_000),
+        recorder.until(e => e.type === "turn.completed" && e.turnId === owner, 20_000),
+      ]);
+      expect(guestDone).toMatchObject({ threadId: "guest-agy-quar" });
+      expect(ownerDone).toMatchObject({ threadId: "owner-agy-quar", ok: true });
+      expect([starts("guest-calendar"), starts("owner-calendar")], "the free integration starts once per turn").toEqual([1, 1]);
       expect(starts("notes"), "no second copy of the integration whose held child is unconfirmed").toBe(0);
       expect(relayHeld(held), "the held relay stays quarantined").toBe(true);
     } finally { setOwnerTurnResolver(() => false); recorder.stop(); await instance.dispose(); rmSync(marks, { recursive: true, force: true }); }
@@ -1391,9 +1410,10 @@ describe("Antigravity Murage MCP config", () => {
     expect(HELD_RELAY_PID, "fixture: the mocked pid is the held engine").toBe(heldRelayPid);
     ensureDirs();
     chmodSync(FAKE_CLI, 0o755);
-    const instance = await AntigravityDriver.create({ instanceId: "agy-steerquar-keys", displayName: undefined, environment: {}, enabled: true, config: { cli: FAKE_CLI, fullAuto: true } });
-    const recorder = recordEvents(instance.adapter);
     const marks = mkdtempSync(join(tmpdir(), "steerquar-agy-keys-"));
+    const instance = await AntigravityDriver.create({ instanceId: "agy-steerquar-keys", displayName: undefined,
+      environment: { FAKE_AGY_RESULT_GATE_FILE: join(marks, freeKey) }, enabled: true, config: { cli: FAKE_CLI, fullAuto: true } });
+    const recorder = recordEvents(instance.adapter);
     const integration = (name: string) => ({ command: process.execPath, args: ["-e", "require('fs').appendFileSync(process.argv[1], 'started\\n'); process.stdin.resume()", join(marks, name)], env: {} });
     const starts = (name: string) => existsSync(join(marks, name)) ? readFileSync(join(marks, name), "utf8").split("\n").filter(Boolean).length : 0;
     const botId = `steerquar-agy-keys-${randomUUID()}`;
@@ -1418,9 +1438,10 @@ describe("Antigravity Murage MCP config", () => {
     expect(HELD_RELAY_PID, "fixture: the mocked pid is the held engine").toBe(heldRelayPid);
     ensureDirs();
     chmodSync(FAKE_CLI, 0o755);
-    const instance = await AntigravityDriver.create({ instanceId: "agy-steerquar-switch", displayName: undefined, environment: {}, enabled: true, config: { cli: FAKE_CLI, fullAuto: true } });
-    const recorder = recordEvents(instance.adapter);
     const marks = mkdtempSync(join(tmpdir(), "steerquar-agy-switch-"));
+    const instance = await AntigravityDriver.create({ instanceId: "agy-steerquar-switch", displayName: undefined,
+      environment: { FAKE_AGY_RESULT_GATE_FILE: join(marks, freeKey) }, enabled: true, config: { cli: FAKE_CLI, fullAuto: true } });
+    const recorder = recordEvents(instance.adapter);
     const integration = (name: string) => ({ command: process.execPath, args: ["-e", "require('fs').appendFileSync(process.argv[1], 'started\\n'); process.stdin.resume()", join(marks, name)], env: {} });
     const starts = (name: string) => existsSync(join(marks, name)) ? readFileSync(join(marks, name), "utf8").split("\n").filter(Boolean).length : 0;
     const botId = `steerquar-agy-switch-${randomUUID()}`;
@@ -1560,4 +1581,19 @@ describe("Antigravity sign-in refusal classification", () => {
     expect(done).toMatchObject({ ok: false, stopReason: "FAILED" });
     expect(errors[0].authRequired).toBeUndefined();
   }, 10_000);
+});
+
+it("a working Antigravity without login proof stays unverified and offers its own sign-in", async () => {
+  chmodSync(FAKE_CLI, 0o755);
+  const instance = await AntigravityDriver.create({
+    instanceId: "unverified", displayName: "Antigravity", environment: {}, enabled: true,
+    config: { cli: FAKE_CLI, fullAuto: false },
+  });
+  try {
+    const snapshot = await instance.snapshot();
+    expect(snapshot.state).toBe("available");
+    expect.soft(snapshot.authUnverified).toBe(true);
+    expect(snapshot.authenticated).toBeUndefined();
+    expect(AntigravityDriver.install?.signInCommand).toBe("agy");
+  } finally { await instance.dispose(); }
 });

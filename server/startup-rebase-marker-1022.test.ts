@@ -1,7 +1,7 @@
 // q1022-startup item 3: once a previous data root is recorded, a start after the rebase finished does not read every message
 // (or every artifact) again; a new previous root, and rows written since, are still rebased. Driven through the two boot steps
 // index.ts runs (attachments.rebasePaths -> rebaseMessageAttachmentPaths, artifacts.rebaseSourceRoots -> rebaseArtifactSourceRoots).
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { expect, it } from "vitest";
@@ -95,7 +95,7 @@ it("artifacts: a second start with the same previous roots reads no artifact row
   const boot3 = measured(db, () => rebaseArtifactSourceRoots(db, constructors));
   expect(boot3.changed).toBe(1);
   expect(boot3.rows).toBeGreaterThanOrEqual(N + 1);
-  expect(db.prepare("SELECT source_root FROM artifacts WHERE id='rb-late'").get()?.source_root).toBe(join(DATA_DIR, "workspaces", "bot-rb", "threads", "t-late"));
+  expect(db.prepare("SELECT source_root FROM artifacts WHERE id='rb-late'").get()?.source_root).toBe(join(realpathSync.native(DATA_DIR), "workspaces", "bot-rb", "threads", "t-late"));
 });
 
 it("artifacts: a row whose rebase the unique key IGNOREd is tried again on the next start once its twin is gone (self-review M1)", () => {
@@ -103,12 +103,13 @@ it("artifacts: a row whose rebase the unique key IGNOREd is tried again on the n
   const db = database();
   const add = db.prepare("INSERT INTO artifacts(id,name,kind,mime,bytes,sha256,extension,created_at,bot_id,thread_id,run_id,source_root,relative_path,source_fingerprint) VALUES(?,?,'text','text/plain',1,?,'txt',1,'bot-m1',?,'',?,'a.txt','old')");
   add.run("m1-old", "old", "same", "t1", join(first, "workspaces", "bot-m1", "threads", "t1"));
-  add.run("m1-twin", "twin", "same", "t1", join(DATA_DIR, "workspaces", "bot-m1", "threads", "t1"));
-  for (let n = 0; n < 5; n++) add.run(`m1-other${n}`, `o${n}`, `o${n}`, `u${n}`, join(DATA_DIR, "workspaces", "bot-m1", "threads", `u${n}`));
+  const threads = join(realpathSync.native(DATA_DIR), "workspaces", "bot-m1", "threads");
+  add.run("m1-twin", "twin", "same", "t1", join(threads, "t1"));
+  for (let n = 0; n < 5; n++) add.run(`m1-other${n}`, `o${n}`, `o${n}`, `u${n}`, join(threads, `u${n}`));
   const constructors = (row: { botId: string; threadId: string }) => cwdConstructors({ id: row.botId }, row.threadId);
   expect(rebaseArtifactSourceRoots(db, constructors), "the twin holds the current-root key: the update is ignored").toBe(0);
   db.prepare("DELETE FROM artifacts WHERE id='m1-twin'").run();
   bootDataRoots();
   rebaseArtifactSourceRoots(db, constructors);
-  expect(db.prepare("SELECT source_root FROM artifacts WHERE id='m1-old'").get()?.source_root, "the ignored row is rebased on the next start").toBe(join(DATA_DIR, "workspaces", "bot-m1", "threads", "t1"));
+  expect(db.prepare("SELECT source_root FROM artifacts WHERE id='m1-old'").get()?.source_root, "the ignored row is rebased on the next start").toBe(join(threads, "t1"));
 });

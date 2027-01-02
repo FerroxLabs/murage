@@ -31,6 +31,7 @@ import {
 import { parseStyleSpec, parseWhere, renderStyleLine, specKey, supersedeKey, type StyleSpec, type Where } from "./lesson-spec.ts";
 import { recordLearningEvent } from "./learning-ledger.ts";
 import { integrityFlags } from "./integrity-flags.ts";
+import { forgottenForEngine } from "../forget-refs.ts";
 import { MEMORY_HELD_MESSAGE, memoryGate } from "./memory-gate.ts";
 import { DENIED_PLACE, recordForgotten, threadExcluded } from "./deny.ts";
 import { denyLookup, lineageLive, memoryLookup } from "./deny-read.ts";
@@ -147,6 +148,9 @@ export function lessonEvidenceForgotten(db: DatabaseSync, evidence: unknown, thr
   if (!messageIds.length || threadId === null) return false;
   // revbound r3 F2 / A1: a deleted conversation's lines stand on no captured source (memory off, capture paused): its deny row says so
   if (db.prepare("SELECT 1 FROM memory_deny WHERE kind='thread' AND id=?").get(threadId)) return true;
+  // a line a word Forget recorded stays out of every prompt, and so does what was learned from it (forget-refs.ts)
+  const recorded = forgottenForEngine(db, threadId);
+  if (messageIds.some(id => recorded.message(id))) return true;
   // revbound r3 A4: a message the transcript withholds (forgotten, after a forgotten line, carried from one) is withheld here too: the
   // write-time page lookup on the evidence lines (a few seeks for the page, whatever the history)
   return messagesWithheldNow(db, threadId, messageIds);

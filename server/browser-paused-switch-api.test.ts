@@ -19,6 +19,7 @@ import { makePrivateTestSubdirectory, writePrivateTestFile } from "./testing/pri
 // The broker socket must stay under the 100-byte Unix limit: a short runtime root outside the fixture's data dir.
 const runtimeRoot = mkdtempSync(join(process.platform === "win32" ? tmpdir() : realpathSync("/tmp"), "bpsw-"));
 const gate = join(runtimeRoot, "let-go");
+const heldReply = join(runtimeRoot, "reply-held");
 const HELD = "HOLD-THIS-TURN";
 const instrumentation = `
 const { registerHooks } = await import('node:module');
@@ -108,8 +109,9 @@ const bots: { id: string; threadId: string; plain: string; unsure: string }[] = 
 const records: object[] = [];
 
 beforeAll(async () => {
-  fixture = await launchVerificationServer({}, undefined, { env: { FAKE_CLAUDE_HOLD_MARKER: HELD, FAKE_CLAUDE_HOLD_GATE: gate }, instrumentationSource: instrumentation, portRange: { from: 20_151, span: 150 } });
+  fixture = await launchVerificationServer({}, undefined, { env: { FAKE_CLAUDE_HOLD_MARKER: HELD, FAKE_CLAUDE_HOLD_GATE: gate, FAKE_CLAUDE_HOLD_SEEN: heldReply }, instrumentationSource: instrumentation, portRange: { from: 20_151, span: 150 } });
   headers = { "x-murage-surface": "desktop", "x-murage-surface-secret": (await api("GET", "/api/desktop-secret")).body.secret };
+  expect((await api("POST", "/api/memory/action", { action: "configure", mode: "off" })).status).toBe(200);
   model = (await api("GET", "/api/instances")).body.instances.find((instance: any) => instance.instanceId === "verification").models.options[0].id;
   expect((await api("PATCH", "/api/config", { features: { browser: true } })).status).toBe(200);
   const workspaceId = createHash("sha256").update(dataDirLeasePaths(fixture.info.dataDir).canonicalDataDir).digest("hex").slice(0, 24);
@@ -167,6 +169,7 @@ it("Authorize connection ends the paused steps of the bot's other chats and the 
   // The next owner turn really has the owner's browser.
   expect((await api("POST", `/api/bots/${bot.id}/messages`, { text: "look up the opening hours", threadId: bot.threadId })).status).toBe(202);
   await expect.poll(async () => Object.entries(await states(bot.id)).filter(([id]) => !/_0$/.test(id)).map(([, state]) => state), { timeout: 20_000 }).toEqual(["active"]);
+  await idle(bot.id, bot.threadId);
 }, 60_000);
 
 it("a running turn is not cut: the press waits for it, then the switch happens by itself", async () => {
@@ -506,11 +509,14 @@ it("Continue after stopping the reply is a new message from the owner", async ()
   const f = await cardIn("a chat");
   const old = await f.card();
   await f.stop();
+  rmSync(heldReply, { force: true });
   rmSync(gate, { force: true });
   try {
     expect((await f.say(HELD)).status).toBe(202);
-    await expect.poll(async () => (await f.card()) !== old, { timeout: 40_000 }).toBe(true);
-    await stopIn(f.bot, f.threadId, "the reply", "");
+    await expect.poll(async () => (await f.card()) !== old && existsSync(heldReply), { timeout: 40_000 }).toBe(true);
+    const stop = await api("POST", `/api/bots/${f.bot.id}/interrupt`, { threadId: f.threadId, queueIds: [] });
+    expect(stop.status, JSON.stringify(stop.body)).toBe(200);
+    expect(stop.body).not.toMatchObject({ unconfirmed: true });
   } finally { writeFileSync(gate, ""); }
   await f.free();
   expect((await f.rows()).some(row => row.tool?.name === "Stopped by you")).toBe(true);

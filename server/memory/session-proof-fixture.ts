@@ -4,7 +4,7 @@ import { captureSendReplayProof } from './replay-lineage.ts';
 
 
 
-import { database } from '../database.ts';
+import { database, transaction } from '../database.ts';
 import { InternalCapabilities } from '../internal-capabilities.ts';
 
 import * as policy from './policy.ts';
@@ -13,6 +13,7 @@ import { setMemoryMode } from './repository.ts';
 import { buildMemoryBundle } from './bundle.ts';
 import { prepareMemoryDisclosure, bindMemoryDisclosureSession, deliverMemoryDisclosure } from './disclosures.ts';
 import { LineageAllowance } from './lineage-allowance.ts';
+import { sessionKeyOf } from './session-incarnation.ts';
 import { stampFreshSession, WritetimeFixture } from './testing/writetime-fixture.ts';
 import { retainedSessionInvalid } from './dispatch.ts';
 
@@ -38,7 +39,7 @@ export function setupProofFixture(threadId = 'room-thread', notOwnerAudience=fal
   const registry = new InternalCapabilities(); registry.begin('reader',threadId,'generation');
   const token=registry.mint({botId:'reader',threadId,generation:'generation',depth:0,kind:'memory',skillAuthoring:false,...(notOwnerAudience?{notOwnerAudience:true}:{})});
   const issue=()=>{return policy.memoryAccess(registry,registry.resolve(`Bearer ${token}`)!,()=>roster);};
-  const access=issue(), key={threadId,driverInstance:'engine',nativeSession:'session'};
+  const access=issue(), key: { threadId: string; driverInstance: string; nativeSession: string }=sessionKeyOf(threadId,'engine','session');
   stampFreshSession(database(),threadId,'engine','session');
   return {roster,registry,issue,access,key};
 }
@@ -50,8 +51,8 @@ export async function receipts(f: ReturnType<typeof setupProofFixture>, n: numbe
   // Passing a boolean alone to the initialization API supplies no authority.
   const confirmation=newSession?new FreshReplaySessionConfirmation(captureSendReplayProof(f.key.threadId,[]),f.key.driverInstance,()=>policy.assertMemoryAccess(f.access),{generation:f.access.generation}):undefined;
   confirmation?.sessionStarted('fixture-live-turn',f.key,true);
+  const p=await proofModule();
   if(newSession) {
-    const p=await proofModule();
     if(p.initializeFreshSessionProof) {
       const state=await import('./session-proof-schema.ts');
       state.noteSessionFrame(db,f.key,false);
@@ -60,10 +61,14 @@ export async function receipts(f: ReturnType<typeof setupProofFixture>, n: numbe
   }
   for(let i=0;i<n;i++) {
     const bundle=await buildMemoryBundle('',f.access,{async search(){return {hits:[],vectorRows:0};}},{allowance:LineageAllowance.tool()});
-    prepareMemoryDisclosure(bundle,f.access,f.key.driverInstance);
-    // MAIN RULING 1115-RECALL-GROK-Q1Q2: initialize from the live first frame, with the real reader and view.
-    const bind=()=>{bindMemoryDisclosureSession(bundle.bundleId,f.key.nativeSession);deliverMemoryDisclosure(bundle.bundleId,f.access);};
-    const p=await proofModule();if(i===0&&p.initializeFreshSessionProof)p.initializeFreshSessionProof(f.key,f.access,bind,{fresh:true,confirmation});else bind();
+    const write = () => {
+      prepareMemoryDisclosure(bundle,f.access,f.key.driverInstance);
+      // MAIN RULING 1115-RECALL-GROK-Q1Q2: initialize from the live first frame, with the real reader and view.
+      const bind=()=>{bindMemoryDisclosureSession(bundle.bundleId,f.key.nativeSession);deliverMemoryDisclosure(bundle.bundleId,f.access);};
+      if(i===0&&p.initializeFreshSessionProof)p.initializeFreshSessionProof(f.key,f.access,bind,{fresh:true,confirmation});else bind();
+    };
+    // Each historical receipt reaches the same writers, with one disk commit instead of one per write.
+    if (i === 0) write(); else transaction(write);
     ids.push(bundle.bundleId);
   }
   // MAIN RULING 1115-RECALL-GROK-Q1Q2: callers may still finish the fixture's

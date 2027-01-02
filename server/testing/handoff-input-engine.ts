@@ -32,9 +32,11 @@ export function handoffInputEngine(): string {
       queued = { status: response.status, body: await response.json() };
     }
     const root = process.env.MURAGE_DATA_DIR;
-    if (tag) fs.appendFileSync(path.join(root, 'handoff-inputs.jsonl'), JSON.stringify({ tag: action + '-' + tag, text: inputText, queued }) + '\\n');
-    // keep-<action>-<tag>: that turn stays at work until the file is gone
-    while (tag && fs.existsSync(path.join(root, 'keep-' + action + '-' + tag)) && active.get(turn.threadId)?.turnId === turnId) await new Promise(done => setTimeout(done, 25));
+    const botId = turn.integrations.agents?.env?.MURAGE_BOT_ID;
+    if (tag) fs.appendFileSync(path.join(root, 'handoff-inputs.jsonl'), JSON.stringify({ tag: action + '-' + tag, botId, text: inputText, queued }) + '\\n');
+    // A follow-up can quote a work marker without being the worker's turn.
+    const keep = 'keep-' + action + '-' + tag + (action === 'work' ? '-' + botId : '');
+    while (tag && fs.existsSync(path.join(root, keep)) && active.get(turn.threadId)?.turnId === turnId) await new Promise(done => setTimeout(done, 25));
     if (action === 'hold') {
       const gate = path.join(root, 'release-' + tag);
       while (!fs.existsSync(gate) && active.get(turn.threadId)?.turnId === turnId) await new Promise(done => setTimeout(done, 25));

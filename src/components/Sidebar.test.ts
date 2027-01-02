@@ -414,7 +414,8 @@ describe("what the archived-bot delete confirmation says", () => {
       group("dm", "Kessler & Aria", ["k", "a"], { dm: true }),
     ]);
     expect(detail).toContain("Permanently deletes Kessler: 3 conversations with it");
-    expect(detail).toContain("There is no undo and nothing to restore from.");
+    expect(detail).toContain("There is no undo.");
+    expect(detail).not.toContain("nothing to restore from");
     expect(detail).toContain("Kept: the channel it was in (Launch), with every message it said there.");
     expect(detail).not.toContain("Ops");
     expect(detail).not.toContain("Kessler & Aria");

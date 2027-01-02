@@ -9,14 +9,14 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, afterEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { executeEnginePlans } from "./engine-exec.ts";
 import { planEngineHistory, removeEngineHistoryFiles } from "./engine-history-run.ts";
 import { ASIDE_SUFFIX, homeKey } from "./engine-plan-core.ts";
 import { dropRedo, listRedo, writeRedo } from "./engine-redo.ts";
 import { removeTempDirSync } from "./testing/cleanup.ts";
-import { useFakeExclusion, type FakeExclusion } from "./testing/engine-exclusion-fake.ts";
+import { quietMachine, useFakeExclusion, type FakeExclusion } from "./testing/engine-exclusion-fake.ts";
 import { buildFixture, claudeProjectName } from "./testing/engine-history-fixtures.ts";
 
 const scratch = realpathSync.native(mkdtempSync(join(tmpdir(), "murage-preexisting-")));
@@ -94,6 +94,7 @@ describe("X2: the paste cache is unlinked only with a writer proof", () => {
 });
 
 describe("X3: a plan file another transcript names stays", () => {
+  beforeEach(() => { quietMachine(); });
   /** The Claude fixture (session A, slug cool-slug, plans/cool-slug.md) plus a slug only A names, and its plan file. */
   function withOwnSlug() {
     const fx = buildFixture("claude", scratch);
@@ -117,7 +118,7 @@ describe("X3: a plan file another transcript names stays", () => {
       const { fx, home, transcript } = withOwnSlug();
       other(home, text);
       const result = removeEngineHistoryFiles(fx.homes, fx.folders, fx.memoryFolders, fx.sessions);
-      expect(result.failed).toEqual([]);
+      expect(result.failed, JSON.stringify(result.homeReasons)).toEqual([]);
       expect(existsSync(join(home, "plans", "cool-slug.md")), "a plan file another session names was removed").toBe(true);
       expect(existsSync(join(home, "projects", "-other2", "B.jsonl"))).toBe(true);
       expect(existsSync(transcript)).toBe(false);

@@ -94,8 +94,13 @@ const indexHolds = (records: ReadonlyArray<{ id: string; version: number }>, wor
     return { entries, lexical: words.map(word => Number((handle.prepare("SELECT count(*) AS n FROM lexical WHERE lexical MATCH ?").get(`"${word.toLowerCase()}"`) as { n: number }).n)) };
   } finally { handle.close(); }
 };
-/** This Forget's durable work has finished (a sentinel, not a window). */
-const forgetFinished = async () => (await expect.poll(async () => { const forgetting = (await api("GET", "/api/memory/status")).body.forget; return forgetting?.running === false && forgetting.pending.length === 0; }, { timeout: 60_000 }).toBe(true));
+// A live phrase deletion still owes the open sessions and messages, and the rollback copy until restart.
+const expectForgetStatus = async (restarted = false) => {
+  await expect.poll(async () => {
+    const { running, pending, finished, all, bots } = (await api("GET", "/api/memory/status")).body.forget;
+    return { running, pending, finished, all, bots };
+  }, { timeout: 60_000 }).toEqual({ running: false, pending: restarted ? [] : ["engine-sessions", "messages", "legacy-copy"], finished: restarted, all: false, bots: [] });
+};
 const newBot = async (name: string) => {
   const created = await api("POST", "/api/bots", { name, modelSelection: { instanceId: "steers", model: "ask-1" } });
   expect(created.status).toBe(201);
@@ -146,9 +151,18 @@ posixOnly("R22-1: once a Forget of a word has finished, nothing learned from the
     const marker = await newBot("Outcome note after Forget");
     writeFileSync(join(askDir(), "reply.txt"), `The table is booked at ${noteWord}.`);
     await turn(marker, "Book the usual table.", "learning-purge-c-ask");
-    const reply = (await messages(marker.threadId)).find(message => message.role === "bot" && message.kind === "text" && String(message.text ?? "").includes(noteWord));
-    const marked = await api("POST", `/api/bots/${marker.id}/outcomes`, { threadId: marker.threadId, messageId: reply?.id, kind: "won", reason: `won because ${noteWord} had room`, expectedRevision: 0, idempotencyKey: key() });
+    const outcomeReply = async () => (await messages(marker.threadId)).find(message => message.role === "bot" && message.kind === "text" && String(message.text ?? "").includes(noteWord));
+    await expect.poll(async () => (await outcomeReply())?.id, { timeout: 20_000 }).toBeTypeOf("string");
+    const reply = await outcomeReply();
+    const marked = await api("POST", `/api/bots/${marker.id}/outcomes`, { threadId: marker.threadId, messageId: reply.id, kind: "won", reason: `won because ${noteWord} had room`, expectedRevision: 0, idempotencyKey: key() });
+    expect(marked.status, "setup: the owner marked the reply with the outcome note").toBe(200);
     const noted = placesWith(noteWord).includes("memory_outcomes");
+    await expect.poll(() => {
+      const handle = new DatabaseSync(join(fixture.info.dataDir, "messages.db"), { readOnly: true });
+      try {
+        return Boolean(handle.prepare("SELECT 1 FROM memory_records WHERE instr(lower(text),?) LIMIT 1").get(noteWord.toLowerCase()));
+      } finally { handle.close(); }
+    }, { timeout: 20_000, message: "setup: the old store captured the reply before switching to the new core" }).toBe(true);
     await switchCoreOn();
     // the old store's records holding either word are in memory-index.db before the Forget (the core indexes them once it is on)
     // f3a8cd8adb9 (1.0.28): a chat working note without the forgotten line keeps its place as the next version and stays searchable, so the
@@ -160,7 +174,7 @@ posixOnly("R22-1: once a Forget of a word has finished, nothing learned from the
     const indexed = indexHolds(oldRecords, [lessonWord, noteWord]);
     expect({ records: oldRecords.length > 0, entries: indexed.entries > 0, lexical: indexed.lexical.every(n => n > 0) }, `setup: the old store's records holding the words are in memory-index.db before the Forget (${JSON.stringify(indexed)})`).toEqual({ records: true, entries: true, lexical: true });
     const forgotLesson = await forget(lessonWord), forgotNote = await forget(noteWord);
-    await forgetFinished();
+    await expectForgetStatus();
     // memory_records is the old memory store's copy from before the core was switched on: not a place the learning purge writes (MAIN
     // :35718 (5) lists those), so the Forget's own place for it (forget-words-places.ts old-store-records) is asserted on its own line (R23-OPEN-1)
     const oldStore = { lesson: placesWith(lessonWord).includes("memory_records"), note: placesWith(noteWord).includes("memory_records") };
@@ -174,6 +188,74 @@ posixOnly("R22-1: once a Forget of a word has finished, nothing learned from the
     await expect.poll(() => indexHolds(oldRecords, [lessonWord, noteWord]), { timeout: 60_000, message: "R23-OPEN-1: memory-index.db still holds an ended old-store record or a forgotten word" }).toEqual({ entries: 0, lexical: [0, 0] });
   }, 180_000);
 
+  it("Try again closes the open engine sessions: only the old copy, wiped at the next start, is still owed", async () => {
+    if (existsSync(join(fixture.info.dataDir, "memory-core-off"))) await switchCoreOn();
+    const bot = await newBot("Finish without restart");
+    await turn(bot, "Hang the copperleaf sign.", "learning-finish-ask");
+    const forgetting = async () => (await api("GET", "/api/memory/status")).body.forget;
+    const forgot = await forget("copperleaf");
+    expect({ status: forgot.status, pending: forgot.body.pending }).toMatchObject({ status: 200, pending: expect.arrayContaining(["engine-sessions", "messages"]) });
+    await expect.poll(async () => (await forgetting()).pending, { timeout: 60_000 }).toEqual(["engine-sessions", "messages", "legacy-copy"]);
+    // a second press while the turn runs may not call its session closed
+    writeFileSync(join(askDir(), "hold"), "");
+    expect((await say(bot, "Hang the lantern.", "learning-finish-held")).status).toBe(202);
+    await expect.poll(() => existsSync(join(askDir(), "live")), { timeout: 20_000 }).toBe(true);
+    expect((await forget("lantern")).status).toBe(200);
+    const during = (await api("POST", "/api/memory/action", { action: "forget-retry" })).body.forget;
+    writeFileSync(join(askDir(), "release"), "");
+    await expect.poll(() => busy(bot.id), { timeout: 20_000 }).toBe(false);
+    expect(during).toMatchObject({ finished: false, pending: expect.arrayContaining(["engine-sessions", "messages"]) });
+    expect((await api("POST", "/api/memory/action", { action: "forget-retry" })).body.forget).toMatchObject({ finished: false, pending: ["legacy-copy"] });
+    expect((await forgetting()).pending).toEqual(["legacy-copy"]);
+    await fixture.restart();
+    await signIn();
+    await expectForgetStatus(true);
+  }, 180_000);
+
+  it("ESC-TOOL keeps lessons linked to a tool path and purges them for the decoded word", async () => {
+    if (existsSync(join(fixture.info.dataDir, "memory-core-off"))) await switchCoreOn();
+    const word = "Meadowcrest";
+    const bot = await newBot("Tool path correction");
+    const summary = String.raw`{"file":"notes\\randy","label":"Visit\n\u0042ramble"}`;
+    writeFileSync(join(askDir(), "hold"), "");
+    writeFileSync(join(askDir(), "tool-event.json"), JSON.stringify({ title: word, summary }));
+    writeFileSync(join(askDir(), "reply.txt"), "Here is the list.");
+    expect((await say(bot, "Get the list.", "learning-tool-path-ask")).status).toBe(202);
+    await expect.poll(() => existsSync(join(askDir(), "live")), { timeout: 20_000 }).toBe(true);
+    writeFileSync(join(askDir(), "release"), "");
+    await expect.poll(() => busy(bot.id), { timeout: 20_000 }).toBe(false);
+    const rows = await messages(bot.threadId);
+    const tool = rows.find(message => message.kind === "activity" && message.tool?.summary === summary);
+    const answer = [...rows].reverse().find(message => message.role === "bot" && message.kind === "text");
+    expect(tool?.turnId).toBeTruthy();
+    expect(tool.turnId).toBe(answer.turnId);
+    rules([{ when: "result was wrong", answer: { isFeedback: true, target: `action:${tool.tool.name}`, polarity: "-", strength: 2, correction: null, confidence: 0.95 } }]);
+    await turn(bot, "That result was wrong.", "learning-tool-path-first", answer.id);
+    await turn(bot, "The result was wrong again.", "learning-tool-path-second", answer.id);
+    const learned = expect.arrayContaining(["memory_feedback", "memory_lessons"]);
+    await expect.poll(() => placesWith(word), { timeout: 20_000 }).toEqual(learned);
+    expect((await forget("Andy")).status).toBe(200);
+    await expectForgetStatus();
+    const kept = placesWith(word);
+    expect((await forget("Bramble")).status).toBe(200);
+    await expectForgetStatus();
+    expect({ kept, after: placesWith(word) }).toEqual({ kept: learned, after: expect.not.arrayContaining(["memory_lessons"]) });
+  }, 120_000);
+
+  it("ESC-LESSON keeps feedback learned from a path when a suffix is forgotten", async () => {
+    if (existsSync(join(fixture.info.dataDir, "memory-core-off"))) await switchCoreOn();
+    const word = "willowform";
+    rules([{ when: word, answer: correction(word) }]);
+    const bot = await newBot("Folder correction");
+    await turn(bot, "Where should the form go?", "learning-folder-ask");
+    await turn(bot, `No, use the ${word} form instead. Save it in ${"C:\\Users"}\\randy.`, "learning-folder-said");
+    const learned = expect.arrayContaining(["memory_feedback", "memory_lessons"]);
+    await expect.poll(() => placesWith(word), { timeout: 20_000 }).toEqual(learned);
+    expect((await forget("Andy")).status).toBe(200);
+    await expectForgetStatus();
+    expect(placesWith(word)).toEqual(learned);
+  }, 120_000);
+
   it("(a) a correction the owner said holding the word: the feedback correction and the suggested lesson lose it", async () => {
     const word = "bluefern";
     rules([{ when: word, answer: correction(word) }]);
@@ -184,7 +266,7 @@ posixOnly("R22-1: once a Forget of a word has finished, nothing learned from the
     await expect.poll(() => placesWith(word), { timeout: 20_000 }).toEqual(expect.arrayContaining(["memory_feedback", "memory_lessons"]));
     const shown = (await messages(bot.threadId)).length, before = await ownerView(bot.threadId, shown);
     const forgot = await forget(word);
-    await forgetFinished();
+    await expectForgetStatus();
     const after = placesWith(word);
     console.info("PURGE-A", JSON.stringify({ forgot: forgot.status, messages: forgot.body.messages, after }));
     expect({ forgot: forgot.status, messages: forgot.body.messages, view: await ownerView(bot.threadId, shown) === before }, "setup: the Forget was accepted, recorded the owner's correction and left the owner's chat as it was").toEqual({ forgot: 200, messages: 1, view: true });
@@ -211,7 +293,7 @@ posixOnly("R22-1: once a Forget of a word has finished, nothing learned from the
     await expect.poll(() => placesWith(word), { timeout: 20_000 }).toContain("learning-local");
     const shown = (await messages(bot.threadId)).length, before = await ownerView(bot.threadId, shown);
     const forgot = await forget(word);
-    await forgetFinished();
+    await expectForgetStatus();
     expect({ status: forgot.status, messages: forgot.body.messages, chat: await ownerView(bot.threadId, shown) }).toEqual({ status: 200, messages: 2, chat: before });
     expect(placesWith(word), "no learning file or table holds the forgotten correction").toEqual([]);
   }, 120_000);
@@ -227,7 +309,7 @@ posixOnly("R22-1: once a Forget of a word has finished, nothing learned from the
     // positive control: the strong praise kept the reply's first line (memory_learning_events detail.label)
     await expect.poll(() => placesWith(word), { timeout: 20_000 }).toEqual(expect.arrayContaining(["memory_learning_events"]));
     const forgot = await forget(word);
-    await forgetFinished();
+    await expectForgetStatus();
     const after = placesWith(word);
     console.info("PURGE-D", JSON.stringify({ forgot: forgot.status, messages: forgot.body.messages, after }));
     expect({ forgot: forgot.status, messages: forgot.body.messages }, "setup: the Forget was accepted and recorded the bot's answer").toEqual({ forgot: 200, messages: 1 });
@@ -268,7 +350,7 @@ posixOnly("R22-1: once a Forget of a word has finished, nothing learned from the
     const shown = (await messages(bot.threadId)).length;
     const before = await ownerView(bot.threadId, shown);
     const forgot = await forget(word);
-    await forgetFinished();
+    await expectForgetStatus();
     expect([forgot.status, forgot.body.messages], "setup: Forget recorded the first piece alone").toEqual([200, 1]);
     expect({ disk: placesWith(word), chip: (await chip(bot, last.id))?.text }, "the praise chip keeps no forgotten words on disk or at read time")
       .toEqual({ disk: [], chip: "" });
@@ -279,6 +361,7 @@ posixOnly("R22-1: once a Forget of a word has finished, nothing learned from the
     expect(placesWith(word), "the label was cleared before recovery could purge the rollback copy").toEqual([]);
     await fixture.restart();
     await signIn();
+    await expectForgetStatus(true);
     // The existing rollback-copy purge clears all legacy learning rows at this startup.
     expect({ disk: placesWith(word), chip: (await chip(bot, last.id))?.text, chat: await ownerView(bot.threadId, shown) })
       .toEqual({ disk: [], chip: undefined, chat: before });
@@ -323,7 +406,7 @@ posixOnly("R22-1: once a Forget of a word has finished, nothing learned from the
     } finally { handle.close(); }
     const before = await ownerView(bot.threadId, rows.length);
     const forgot = await forget(word);
-    await forgetFinished();
+    await expectForgetStatus();
     const after = placesWith(word);
     console.info("PURGE-F", JSON.stringify({ tool: Boolean(tool), label, forgot: forgot.status, messages: forgot.body.messages, after }));
     expect({ tool: Boolean(tool), forgot: forgot.status }, "setup: the turn wrote a tool row whose name holds the word and the Forget was accepted").toEqual({ tool: true, forgot: 200 });
@@ -352,7 +435,7 @@ posixOnly("R22-1: once a Forget of a word has finished, nothing learned from the
     await turn(bot, "The result was wrong again.", "learning-purge-f2-said-2", answer?.id);
     await expect.poll(() => placesWith(word), { timeout: 20_000 }).toEqual(expect.arrayContaining(["memory_feedback", "memory_lessons"]));
     const forgot = await forget(word);
-    await forgetFinished();
+    await expectForgetStatus();
     const after = placesWith(word);
     console.info("PURGE-F2", JSON.stringify({ tool: Boolean(tool), label, forgot: forgot.status, messages: forgot.body.messages, after }));
     expect({ tool: Boolean(tool), forgot: forgot.status }, "setup (f2): the turn wrote a tool row whose name holds the word and the Forget was accepted").toEqual({ tool: true, forgot: 200 });
@@ -369,7 +452,7 @@ posixOnly("R22-1: once a Forget of a word has finished, nothing learned from the
     await turn(bot, `No, use the ${word} form instead.`, "learning-purge-e-said");
     await expect.poll(() => existsSync(join(fixture.info.dataDir, "fb-held")), { timeout: 20_000 }).toBe(true);
     const forgot = await forget(word);
-    await forgetFinished();
+    await expectForgetStatus();
     writeFileSync(join(fixture.info.dataDir, "fb-release"), "");
     await expect.poll(answered, { timeout: 20_000 }).toBeGreaterThan(before);
     // the answer is back: detection decides and writes (or not) at once after it; two seconds is the window
@@ -396,7 +479,7 @@ posixOnly("R22-1: once a Forget of a word has finished, nothing learned from the
     const onDisk = placesWith(word);
     await fixture.restart();
     await signIn();
-    await forgetFinished();
+    await expectForgetStatus(true);
     const after = placesWith(word);
     console.info("PURGE-G", JSON.stringify({ forgot: forgot.status, messages: forgot.body.messages, onDisk, after }));
     expect({ forgot: forgot.status, messages: forgot.body.messages }, "setup: the Forget was accepted and recorded the owner's correction").toEqual({ forgot: 200, messages: 1 });

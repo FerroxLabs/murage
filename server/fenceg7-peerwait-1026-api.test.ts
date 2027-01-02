@@ -20,7 +20,7 @@ import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { DatabaseSync } from "node:sqlite";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, onTestFinished } from "vitest";
 import { GENERIC_TEXT } from "../shared/mobile-push.ts";
 import { liveforgetFixture, type Bot } from "./testing/liveforget-fixture.ts";
 
@@ -84,6 +84,8 @@ async function askWaiting(asker: Bot, target: Bot, message: string, n: string) {
     console.info("FENCEG7-PEERWAIT-SETUP", JSON.stringify({ early, env: Object.keys(env), cards: (await lf.messages(asker.threadId)).filter(row => row.card).map(row => row.card) }).slice(0, 3000));
     throw error;
   }
+  // F29: the asking bot waits for the owner, so nothing keeps the computer awake.
+  expect((await lf.api("GET", "/api/automation-admission")).body.working).toBe(false);
   await expect.poll(() => pushRows(asker.threadId, card!.requestHandle).length, { timeout: 15_000 }).toBeGreaterThan(0);
   return { ask, card: card!, push: pushRows(asker.threadId, card!.requestHandle).at(-1)! };
 }
@@ -113,6 +115,10 @@ posixOnly("the approval wait (row 25): a Forget while the owner's peer card wait
     expect(forgot.status, "setup: the Forget committed while the card waited").toBe(200);
     const shownAfter = await detail(push.event_ref);
     const allowed = await lf.api("POST", `/api/threads/${asker.threadId}/respond`, { requestHandle: card.requestHandle, action: "allow" });
+    // Check delivery even if the cancelled peer request never settles.
+    onTestFinished(() => {
+      expect(lf.dump(target.threadId)).toHaveLength(0);
+    });
     const answered = await ask;
     await new Promise(resolve => setTimeout(resolve, 1_500));
     const result = { preview: [shownAfter.status, shownAfter.title, shownAfter.body], allow: [allowed.status, allowed.body.error ?? null], targetTurns: lf.dump(target.threadId).length, ran: targetSaw(target, tail), word: targetSaw(target, word) };

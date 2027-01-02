@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { expect, it } from "vitest";
 import { freePortBlock } from "./testing/ports.ts";
+import { FIXTURE_STARTUP_MS } from "./testing/fake-engine-server.ts";
 import { removeTempDir } from "./testing/cleanup.ts";
 import { openSse, type SseRecorder } from "./testing/sse.ts";
 import { RESTORE_NOT_CLOSED, W1, W1_LINE } from "./testing/sr11-words.ts";
@@ -33,7 +34,7 @@ type Answer = { status: number; body: any };
 interface Fixture {
   closeGate?: ReturnType<typeof engineCloseGate>;
   root: string; project: string; marker: string; dump: string; ready: string; release: string;
-  child: ChildProcess; api: Api; events: SseRecorder;
+  child: ChildProcess; api: Api; events: SseRecorder; healthyAt: number;
   until: <T>(what: string, check: () => T | Promise<T>) => Promise<NonNullable<T>>;
   /** Bot on `project` with the host computer off. */
   create: () => Promise<any>;
@@ -72,7 +73,11 @@ async function startFixture(signal: AbortSignal, options: { env?: Record<string,
   const preload = join(bin, "git-gate.mjs");
   writeFileSync(preload, `import cp from 'node:child_process';import {syncBuiltinESMExports} from 'node:module';
 const original=cp.execFile;
-cp.execFile=function(file,args,...rest){return file==='git'?original.call(this,process.execPath,[${JSON.stringify(gate)},...args],...rest):original.call(this,file,args,...rest)};
+cp.execFile=function(file,args,...rest){
+  if(file!=='git')return original.call(this,file,args,...rest);
+  if(args[0]==='restore')return original.call(this,process.execPath,[${JSON.stringify(gate)},...args],...rest);
+  return original.call(this,${JSON.stringify(realGit)},args,...rest);
+};
 syncBuiltinESMExports();
 ${options.singleUse ? `
 const { writeFileSync } = await import('node:fs');
@@ -98,7 +103,7 @@ ClaudeDriver.create = async function (input) {
   // fault "reply": the Stop steps' first durable write (the reply state) fails, as a full or read-only disk would; the engine still stops.
   // fault "watchdog": the stalled-turn watchdog's stop runs and the engine closes, then the stop's bookkeeping throws an unexpected error.
   const faults = {
-    reply: ["  try { replyState.invalidate(threadId); }", '  try { throw new Error("fixture: the reply state write failed"); }'],
+    reply: ["  callSpeech.invalidate(threadId);\n  try { replyState.invalidate(threadId); }\n  catch (error) {\n    try { botCalls", '  callSpeech.invalidate(threadId);\n  try { throw new Error("fixture: the reply state write failed"); }\n  catch (error) {\n    try { botCalls'],
     watchdog: ["      void interruptDirectThread(turn.botId, turn.threadId, stalledRun.generation).then(closed => {", '      void interruptDirectThread(turn.botId, turn.threadId, stalledRun.generation).then(()=>{throw new Error("fixture: the stop bookkeeping failed");}).then(closed => {'],
   } as const;
   const replyFault = join(bin, "stop-fault.mjs");
@@ -133,8 +138,10 @@ if(isMainThread) registerHooks({load(url,context,next){
     }
   };
   let events: SseRecorder | undefined;
+  let healthyAt: number;
   try {
     await until("the server to answer health", async () => { try { return (await api("GET", "/api/health")).body.pid === child.pid; } catch { return false; } });
+    healthyAt = performance.now();
     events = await openSse(`http://127.0.0.1:${port}/api/events`, desktop);
   } catch (error) {
     events?.close();
@@ -172,7 +179,7 @@ if(isMainThread) registerHooks({load(url,context,next){
   };
   // MAIN RULING INT-CONFLICT-DEFAULT: native terminal evidence stays private; public SSE is unchanged.
   const terminalFrame = execution.terminalFrame;
-  return { closeGate, root, project, marker, dump, ready, release, child, api, events: frames, until, create, holdTurn, checkpointOf, terminalFrame, stderr: () => stderr };
+  return { closeGate, root, project, marker, dump, ready, release, child, api, events: frames, healthyAt, until, create, holdTurn, checkpointOf, terminalFrame, stderr: () => stderr };
 }
 
 async function stopFixture(fixture: Fixture | undefined, pending: Array<Promise<unknown> | undefined>): Promise<void> {
@@ -368,7 +375,10 @@ it("shipped Stop with the engine close held: Restore is refused and nothing is r
 
 // SR11 S-q (index.ts restore route, project-turn-leases.ts closeUnconfirmed): a restore asked by another, idle bot on the same
 // project folder while every holder's engine never confirmed its close names a restart, never Stop.
-it("SR11 S-q: Restore while every holder's engine close is unconfirmed is refused with the restart sentence, not Stop", async ({ signal }) => {
+for (const quiet of [false, true]) it(
+  "SR11 S-q: Restore while every holder's engine close is unconfirmed is refused with the restart sentence, not Stop" +
+    (quiet ? " (within 30 seconds of fixture readiness)" : ""),
+  { timeout: FIXTURE_STARTUP_MS + 30_000, tags: quiet ? ["perf-budget"] : [] }, async ({ signal }) => {
   let fixture: Fixture | undefined;
   let stop: Promise<Answer> | undefined;
   try {
@@ -387,9 +397,10 @@ it("SR11 S-q: Restore while every holder's engine close is unconfirmed is refuse
     expect(refused.body.error).toBe(RESTORE_NOT_CLOSED);
     expect(existsSync(ready)).toBe(false);
     expect(readFileSync(marker, "utf8")).toBe("newer project contents");
+    if (quiet) expect(performance.now() - fixture.healthyAt, "time from fixture readiness to the Restore receipt").toBeLessThanOrEqual(30_000);
     writeFileSync(closeGate!.release, "allow close");
   } finally { await stopFixture(fixture, [stop]); }
-}, 30000);
+});
 
 // SR11 S-d / S-g (index.ts): the conversation's own line when an engine child never confirms its close, driven through each trigger
 // with no Stop pressed, so the trigger's own report is the only writer. Each row polls a bounded window and fails at its assertion.
@@ -446,7 +457,7 @@ it("SR11 S-e: a typed stop whose Stop steps fail shows the stuck-chat sentence",
     const bot = await fixture.create();
     const { threadId } = await fixture.holdTurn(bot.id, "a turn the owner stops by typing");
     const typed = await api("POST", `/api/bots/${bot.id}/messages`, { threadId, text: "stop" });
-    expect(typed.body, JSON.stringify(typed)).toMatchObject({ stopped: true, threadId });
+    expect(typed).toMatchObject({ status: 409, body: { code: "provider_stop_unconfirmed", error: W1 } });
     await expect.poll(() => errorLines(api, threadId), { timeout: 15_000 }).toContain(W1_LINE);
     expect((await errorLines(api, threadId)).filter(line => line === W1_LINE)).toHaveLength(1);
   } finally { await stopFixture(fixture, []); }

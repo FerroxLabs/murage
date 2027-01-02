@@ -233,7 +233,9 @@ describe("RoutineRequestService", () => {
     const routine = original.operation.routine;
     const reordered: typeof original = {
       operation: {
+        timeoutDefaulted: original.operation.timeoutDefaulted,
         routine: {
+          timeoutMinutes: routine.timeoutMinutes,
           durationMinutes: routine.durationMinutes,
           schedule: routine.schedule.type === "once"
             ? { at: routine.schedule.at, type: "once" }
@@ -400,7 +402,7 @@ describe("RoutineRequestService", () => {
     });
 
     expect(proposed.summary).toContain("Every 15 minutes");
-    expect(proposed.summary).toContain("no run limit");
+    expect(proposed.summary).toContain("30 min limit");
     expect(store.messagesFor("thread-a")[0]?.card?.routineRequest?.operation).toMatchObject({
       action: "create",
       routine: {
@@ -611,6 +613,22 @@ describe("RoutineRequestService", () => {
       requestId: "provider-request",
       behavior: "allow",
     })).toEqual({ claimed: false, state: "not_found" });
+  });
+
+  it("rechecks an omitted limit when another card saved unlimited work first", async () => {
+    const { service, routines } = harness();
+    const args = { botId: "bot-a", threadId: "thread-a" };
+    const propose = (fields: Partial<RoutineToolDefinitionInput>) => service.propose({ ...args, proposal: createProposal(fields) });
+    const allow = (requestId: string) => service.resolve({ ...args, requestId, behavior: "allow" });
+    const unlimited = await propose({ timeoutMinutes: null });
+    const omitted = await propose({});
+    expect(allow(unlimited.requestId)).toMatchObject({ state: "applied" });
+    const saved = routines.listRoutines()[0]!;
+    expect(allow(omitted.requestId)).toMatchObject({ state: "invalid", status: 409, error: expect.stringContaining(saved.id) });
+    expect(routines.listRoutines()).toEqual([saved]);
+    const explicit = await propose({ timeoutMinutes: 30 });
+    expect(allow(explicit.requestId)).toMatchObject({ state: "applied" });
+    expect(routines.listRoutines().map(r => r.timeoutMinutes)).toContain(30);
   });
 
   // Nothing stopped an agent scheduling the same work twice. A retried tool
@@ -1442,7 +1460,7 @@ describe("SL-M: a confirmed chat proposal for a repeating routine starts each ru
     const proposed = await service.propose({ botId: "bot-a", threadId: "thread-a", proposal });
     expect(service.resolve({ botId: "bot-a", threadId: "thread-a", requestId: proposed.requestId, behavior: "allow" }))
       .toMatchObject({ claimed: true, state: "applied" });
-    return { routine: routines.listRoutines()[0]!, detail: proposed.detail };
+    return { routine: routines.listRoutines()[0]!, detail: proposed.detail, summary: proposed.summary };
   };
   it("a weekly or interval routine confirmed from chat carries, and its confirm card says so", async () => {
     const weekly = await confirm(createProposal());
@@ -1450,6 +1468,14 @@ describe("SL-M: a confirmed chat proposal for a repeating routine starts each ru
     expect(weekly.detail).toContain("Starts each run with the last run's report");
     const interval = await confirm(createProposal({ schedule: { type: "interval", everyMinutes: 30 } }));
     expect(interval.routine.carryLastReport).toBe(true);
+    for (const repeat of [weekly, interval]) {
+      expect(repeat.routine).toMatchObject({ runOn: "ember", timeoutMinutes: 30, botId: "bot-a" });
+      expect(repeat.detail).toContain("Run limit: 30 minutes");
+    }
+    const unlimited = await confirm(createProposal({ timeoutMinutes: null }));
+    expect(unlimited.routine.timeoutMinutes).toBeUndefined();
+    expect(unlimited.detail).toContain("Run limit: No limit");
+    expect(unlimited.summary).toContain("no run limit");
   });
   it("a one-time routine confirmed from chat does not, and its card does not claim it", async () => {
     const once = await confirm(createProposal({ schedule: { type: "once", at: new Date(Date.parse("2026-08-28T12:00:00Z")).toISOString() } }));

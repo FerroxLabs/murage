@@ -20,6 +20,7 @@ const CONFIRM = {
   questions: [{
     question: "Shall I create a dummy file called dummy.txt in the project's files? Nothing is created until you confirm.",
     options: [{ label: "Yes, create it" }, { label: "No, don't create it" }],
+    allowOther: true,
   }],
 };
 const ANSWER_TEXT = "Yes, create it";
@@ -41,6 +42,31 @@ posixOnly("a card answer left behind when Murage closed", () => {
       const fs=await import('node:fs');const path=await import('node:path');
       const dataDir=process.env.MURAGE_DATA_DIR;
       const askDir=path.join(dataDir,'ask');fs.mkdirSync(askDir,{recursive:true});
+      const { registerHooks } = await import('node:module');
+      const hold=path.join(askDir,'spend-hold'), seen=path.join(askDir,'spend-seen');
+      const target=()=>fs.existsSync(hold) ? JSON.parse(fs.readFileSync(hold,'utf8')) : undefined;
+      globalThis.answerFixtureSpendRefusal=threadId=>{
+        if(target()?.threadId!==threadId || fs.existsSync(seen)) return false;
+        fs.writeFileSync(seen,'');
+        return true;
+      };
+      globalThis.answerFixtureSpendHeld=botId=>fs.existsSync(seen) && target()?.botId===botId;
+      globalThis.answerFixtureUnavailable=threadId=>{
+        const flag=path.join(askDir,'unavailable');
+        return fs.existsSync(flag) && fs.readFileSync(flag,'utf8')===threadId;
+      };
+      registerHooks({load(url, context, next) {
+        const loaded=next(url,context);
+        if(!url.endsWith('/server/index.ts')) return loaded;
+        const source=String(loaded.source);
+        const start='const roomSpendKey = spendKeyForSelection(bot.modelSelection);';
+        const admission='function roomSpendHoldLine(botId: string): string | null {';
+        const instance='const instance = admittedInstance(bot.modelSelection.instanceId);\\n  const userName';
+        if(!source.includes(start) || !source.includes(admission) || !source.includes(instance)) throw new Error('Missing room start fixture boundary');
+        return {...loaded, source:source.replace(start,'if (globalThis.answerFixtureSpendRefusal(threadId)) throw new SpendGateRefusal([{kind:"limit"}]); '+start)
+          .replace(admission,admission+' if (globalThis.answerFixtureSpendHeld(botId)) return "Fixture spend hold";')
+          .replace(instance,'const instance = globalThis.answerFixtureUnavailable(threadId) ? undefined : admittedInstance(bot.modelSelection.instanceId);\\n  const userName')};
+      }});
       const { BUILT_IN_DRIVERS } = await import(${JSON.stringify(pathToFileURL(join(SERVER_DIR, "drivers", "builtIn.ts")).href)});
       const { makeAskDriver } = await import(${JSON.stringify(pathToFileURL(join(SERVER_DIR, "testing", "fake-ask-driver.ts")).href)});
       BUILT_IN_DRIVERS.push(makeAskDriver());
@@ -59,8 +85,8 @@ posixOnly("a card answer left behind when Murage closed", () => {
   const signIn = async () => { headers = { "x-murage-surface": "desktop", "x-murage-surface-secret": ((await (await fetch(`${fixture.info.url}/api/desktop-secret`)).json()) as { secret: string }).secret }; };
   const reopen = async (whileClosed?: () => void) => { await fixture.stop(); whileClosed?.(); for (const name of ["live", "hold", "release"]) rmSync(join(askDir(), name), { force: true }); await fixture.restart(); await signIn(); };
   const turnsOf = (threadId: string) => dumpOf(askDir()).filter((row) => !row.steer && row.threadId === threadId);
-  /** The bot works in another room, so the answer to its card in this room waits; then Murage closes and opens. */
-  const answerThenClose = async (reached = false, whileClosed?: (threadId: string, lineId: string) => void) => {
+  /** The bot works in another room, so the answer to its card waits. */
+  const queueAnswer = async (text = ANSWER_TEXT) => {
     const made = await api("POST", "/api/bots", { name: "Coordinator", modelSelection: { instanceId: "steers", model: "ask-1" } });
     const botId = (made.body.bot as { id: string }).id;
     expect((await api("PATCH", `/api/bots/${botId}`, { computer: "off", browser: false, composio: false })).status).toBe(200);
@@ -87,16 +113,28 @@ posixOnly("a card answer left behind when Murage closed", () => {
     await expect.poll(async () => (await api("GET", "/api/bots?messages=0")).body.bots.find((bot: any) => bot.id === botId)?.busy, { timeout: 30000 }).toBe(false);
     await work(other.id, "work here for a while");
     const card = (await messages(room.threadId)).find((message) => message.id === cardId)!;
-    const answered = await api("POST", `/api/threads/${room.threadId}/respond`, { requestId: card.card.requestId, behavior: "answer", answers: [{ id: "q1", selected: [ANSWER_TEXT] }] });
+    const answer = text === ANSWER_TEXT ? { id: "q1", selected: [text] } : { id: "q1", other: text };
+    const answered = await api("POST", `/api/threads/${room.threadId}/respond`, { requestId: card.card.requestId, behavior: "answer", answers: [answer] });
     expect(answered.status, JSON.stringify(answered.body)).toBe(200);
-    await expect.poll(async () => (await ownerLines(room.threadId)).length, { timeout: 30000 }).toBe(1);
+    const lines = async () => (await messages(room.threadId)).filter(message => message.role === "user" && message.text === text);
+    await expect.poll(async () => (await lines()).length, { timeout: 30000 }).toBe(1);
+    const open = async () => (await api("GET", `/api/groups/${room.id}/requests?open=1`)).body.requests as any[];
+    const memberRequests = async () => (await open()).filter(row => row.verb === "room_turn" && row.toBotId === botId && row.threadId === room.threadId);
+    const waiting = async () => (await memberRequests()).find(row => row.state === "queued");
+    const release = () => { const elsewhere = readFileSync(live, "utf8"); rmSync(hold, { force: true }); writeFileSync(join(askDir(), "release"), elsewhere); };
+    return { room, cardId, botId, other, work, lines, memberRequests, waiting, release };
+  };
+  const answerThenClose = async (reached = false, whileClosed?: (threadId: string, lineId: string) => void) => {
+    const { room, cardId, botId, other, work, lines, waiting, release } = await queueAnswer();
     if (reached) {
-      const asking = turnsOf(room.threadId).length, elsewhere = readFileSync(live, "utf8");
-      rmSync(hold, { force: true }); writeFileSync(join(askDir(), "release"), elsewhere);
+      await expect.poll(async () => Boolean(await waiting()), { timeout: 30000 }).toBe(true);
+      const asking = turnsOf(room.threadId).length;
+      release();
       await expect.poll(() => turnsOf(room.threadId).length, { timeout: 30000 }).toBe(asking + 1);
+      expect(turnsOf(room.threadId).at(-1)!.text).toContain(ANSWER_TEXT);
     }
     const before = turnsOf(room.threadId).length;
-    const lineId = (await ownerLines(room.threadId))[0]!.id as string;
+    const lineId = (await lines())[0]!.id as string;
     await reopen(() => whileClosed?.(room.threadId, lineId));
     return { room, cardId, botId, before, other, work };
   };
@@ -188,6 +226,61 @@ posixOnly("a card answer left behind when Murage closed", () => {
 
   it("an answer that reached its bot is not offered again", async () => {
     const { room, cardId, before } = await answerThenClose(true);
-    expect([await lost(), (await again(room.threadId, cardId)).status, turnsOf(room.threadId).length]).toEqual([[], 409, before]);
+    const lostCards = await lost();
+    const retries = await Promise.all([again(room.threadId, cardId), again(room.threadId, cardId)]);
+    expect([lostCards, retries.map(reply => reply.status), turnsOf(room.threadId).length]).toEqual([[], [409, 409], before]);
+    const lines = await ownerLines(room.threadId);
+    expect(lines).toHaveLength(1);
+    const db = new DatabaseSync(join(fixture.info.dataDir, "messages.db"), { readOnly: true });
+    try {
+      expect(db.prepare(`SELECT a.delivery, b.released_writes AS writes FROM send_attempts a
+        JOIN send_attempt_bindings b ON b.attempt_id=a.attempt_id
+        WHERE a.thread_id=? AND a.message_id=? AND b.released_writes>0`).all(room.threadId, lines[0]!.id))
+        .toEqual([{ delivery: "submitted", writes: 1 }]);
+    } finally { db.close(); }
+  }, 150000);
+
+  it.each([false, true])("a queued answer reaches the bot once after a spend hold (first start unavailable: %s)", async unavailable => {
+    const { room, cardId, botId, other, lines, waiting, release } = await queueAnswer();
+    await expect.poll(async () => Boolean(await waiting()), { timeout: 30000 }).toBe(true);
+    const before = turnsOf(room.threadId).length;
+    const hold = join(askDir(), "spend-hold");
+    writeFileSync(hold, JSON.stringify({ threadId: room.threadId, botId }));
+    try {
+      release();
+      await expect.poll(() => existsSync(join(askDir(), "spend-seen")), { timeout: 30000 }).toBe(true);
+      await expect.poll(async () => Boolean(await waiting()), { timeout: 30000 }).toBe(true);
+      expect(turnsOf(room.threadId)).toHaveLength(before);
+    } finally {
+      if (unavailable) writeFileSync(join(askDir(), "unavailable"), room.threadId);
+      rmSync(hold, { force: true });
+    }
+    expect((await api("POST", `/api/groups/${other.id}/messages`, { text: "Check the other room", responderId: botId, sendId: "after-hold-fixture" })).status).toBe(202);
+    if (unavailable) {
+      const lineId = (await lines())[0]!.id;
+      await expect.poll(async () => (await messages(room.threadId)).find(message => message.resendOf?.messageId === lineId), { timeout: 30000 })
+        .toMatchObject({ resendOf: { threadId: room.threadId, botId, messageId: lineId } });
+      expect(turnsOf(room.threadId)).toHaveLength(before);
+      rmSync(join(askDir(), "unavailable"));
+      expect((await Promise.all([again(room.threadId, cardId), again(room.threadId, cardId)])).map(reply => reply.status).sort()).toEqual([200, 409]);
+    }
+    await expect.poll(() => turnsOf(room.threadId).length, { timeout: 30000 }).toBe(before + 1);
+    expect(turnsOf(room.threadId).at(-1)!.text).toContain(ANSWER_TEXT);
+    await reopen();
+    expect([await lost(), (await again(room.threadId, cardId)).status, turnsOf(room.threadId).length]).toEqual([[], 409, before + 1]);
+  }, 150000);
+
+  it("a source forgotten while its answer waits never reaches the bot", async () => {
+    expect((await api("POST", "/api/memory/action", { action: "configure", mode: "active" })).status).toBe(200);
+    const text = `Answer begins. ${"The middle is ordinary. ".repeat(34)}Answer ends.`;
+    const { room, cardId, lines, memberRequests, waiting, release } = await queueAnswer(text);
+    await expect.poll(async () => Boolean(await waiting()), { timeout: 30000 }).toBe(true);
+    const before = turnsOf(room.threadId).length;
+    const id = (await lines())[0]!.id;
+    expect((await api("POST", "/api/memory/action", { action: "forget", kind: "source", id: `message:${room.threadId}:${id}` })).status).toBe(200);
+    release();
+    await expect.poll(memberRequests, { timeout: 30000 }).toEqual([]);
+    await reopen();
+    expect([turnsOf(room.threadId).length, await lost(), (await again(room.threadId, cardId)).status]).toEqual([before, [], 409]);
   }, 150000);
 });

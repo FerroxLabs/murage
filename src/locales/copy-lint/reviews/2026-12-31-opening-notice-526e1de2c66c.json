@@ -1,0 +1,55 @@
+{
+  "version": 1,
+  "reviewer": {
+    "kind": "agent",
+    "name": "desktop-words-reader",
+    "account": "gpt-6.3-astra read-only, independent desktop interface and help review"
+  },
+  "author": "usage-page-builder",
+  "date": "2026-12-31",
+  "base": "e99594e983509f7e0a563b53973e7693b2e3f307",
+  "scope": "Existing new-chat notice",
+  "strings": {
+    "en:newConversation.opening": {
+      "text": "Opening a new chat…",
+      "en": "Opening a new chat…",
+      "verdict": "pass"
+    },
+    "de:newConversation.opening": {
+      "text": "Neuer Chat wird geöffnet …",
+      "en": "Opening a new chat…",
+      "verdict": "pass"
+    },
+    "es:newConversation.opening": {
+      "text": "Abriendo un chat nuevo…",
+      "en": "Opening a new chat…",
+      "verdict": "pass"
+    },
+    "fr:newConversation.opening": {
+      "text": "Ouverture d’une nouvelle discussion…",
+      "en": "Opening a new chat…",
+      "verdict": "pass"
+    },
+    "hi:newConversation.opening": {
+      "text": "नई चैट खुल रही है…",
+      "en": "Opening a new chat…",
+      "verdict": "pass"
+    },
+    "ja:newConversation.opening": {
+      "text": "新しいチャットを開いています…",
+      "en": "Opening a new chat…",
+      "verdict": "pass"
+    },
+    "pt-br:newConversation.opening": {
+      "text": "Abrindo uma nova conversa…",
+      "en": "Opening a new chat…",
+      "verdict": "pass"
+    },
+    "zh:newConversation.opening": {
+      "text": "正在打开新聊天…",
+      "en": "Opening a new chat…",
+      "verdict": "pass"
+    }
+  },
+  "files": {}
+}

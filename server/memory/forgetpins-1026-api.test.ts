@@ -156,11 +156,20 @@ it('W7 FORGET ON AN INSTALL PURGED WITH NO KEYS: every brought-over note is set 
   expect(forgot.status, `setup: the Settings Forget answers ${JSON.stringify(forgot.body)}`).toBe(200);
   expect(notes(), 'W7: on an install purged with no keys, a brought-over note is still active after a source Forget (none may be deleted)').toEqual(ALL.map(record => `${record}=1`));
   expect(epochs(), 'W7: the bots that lost a note had their epoch bumped').toBeGreaterThan(before);
-  expect({ pending: forgot.body?.pending, held: forgot.body?.legacyNotesHeld, cleanup: forgot.body?.derivedCleanup }, 'W7: the answer says the notes are set aside and stays pending').toEqual({ pending: ['legacy-notes-held'], held: 5, cleanup: 'pending' });
+  expect(forgot.body, 'W7: the answer says the notes are set aside and stays pending').toMatchObject({ legacyNotesHeld: 5, derivedCleanup: 'pending', finished: false });
+  const pendingReasons = [['legacy-notes-held'], ['legacy-notes-held', 'derived']];
+  expect(pendingReasons).toContainEqual(forgot.body?.pending);
   const after = epochs();
   const again = await api('POST', '/api/memory/action', { action: 'forget', kind: 'source', id: 'w16-src2' });
   expect(again.status, `setup: the second Settings Forget answers ${JSON.stringify(again.body)}`).toBe(200);
-  expect([notes(), epochs(), again.body?.pending], 'W7: a second press archives nothing new, bumps no epoch and still answers pending').toEqual([ALL.map(record => `${record}=1`), after, ['legacy-notes-held']]);
+  expect(again.body).toMatchObject({ derivedCleanup: 'pending', finished: false });
+  expect(pendingReasons).toContainEqual(again.body?.pending);
+  await expect.poll(async () => {
+    const status = await api('GET', '/api/memory/status');
+    expect(status.status).toBe(200);
+    return status.body.forget.pending;
+  }, { timeout: 30_000 }).not.toContain('derived');
+  expect([notes(), epochs()], 'W7: a second press archives nothing new and bumps no epoch').toEqual([ALL.map(record => `${record}=1`), after]);
 }, 600000);
 
 // W12 (r15 self-review H1): the open-time removal (legacy-removal.ts, run at every start) removes a brought-over note when one of its removal keys'

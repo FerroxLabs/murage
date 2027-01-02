@@ -18,6 +18,7 @@ import { isMainThread } from 'node:worker_threads';
 const file = process.env.BOOT_BUSY_LOG;
 // main thread only: the boot steps run there (a worker's busy on its own database would only widen the allowance)
 if (file && isMainThread) {
+  process.once("exit", () => appendFileSync(file, `exit ${Date.now()}\n`));
   let firstWait = false;
   const prepare = DatabaseSync.prototype.prepare, exec = DatabaseSync.prototype.exec;
   const owner = new WeakMap();

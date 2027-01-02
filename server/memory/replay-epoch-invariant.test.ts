@@ -45,6 +45,11 @@ const writers: Record<string, readonly string[]> = {
     "snapshot removes null card fields only on the staged backup connection",
     "sanitizeStagedEmailRows edits card fields only in the staged archive copy",
   ],
+  "server/installation-memory-downgrade.ts": [
+    "offline holdRefusedSends marks an unconfirmed steer",
+    "offline stepBackTo1026 removes the owner-only helper projection without changing replay ancestry or exclusions",
+  ],
+  "server/restored-branches.ts": ["reconnectRestoredBranches repairs parent links at startup and calls afterUpdate for each repair"],
   "server/installation-restore-preparation.ts": ["linkOmittedApprovals rejoins a branch only in the extracted restore copy before activation"],
   "server/own-write-holds.ts": ["pre-serving migration, no ReplaySession can exist: sanitizeOwnWriteHoldsForRestore"],
   // forgetSpansInMessages writes no messages row since 9b79240d3f2 (Forget records rows by id in forget-refs.ts, never rewrites them): its two rows left with it

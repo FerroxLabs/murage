@@ -86,6 +86,7 @@ posixOnly("task deltas on the event stream", () => {
       },
       stdio: ["ignore", "pipe", "pipe"],
     });
+    child.stdout!.resume(); // unread, a full pipe stops the server on Windows
     child.stderr!.on("data", (chunk) => (stderr += chunk));
     const deadline = Date.now() + 30_000;
     for (;;) {

@@ -88,7 +88,7 @@ for (const locale of ["de", "es", "fr", "hi", "ja", "pt-br", "zh"]) test("transl
   });
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto(origin + "/__search?lang=" + locale);
-  await expect(page.getByRole("heading", { name: pack["searchSettings.title"] })).toBeVisible();
+  await expect(page.getByRole("region", { name: pack["searchSettings.title"], exact: true })).toBeVisible();
   await page.getByLabel(pack["searchSettings.provider"], { exact: true }).selectOption("tavily");
   await page.getByLabel(pack["searchSettings.apiKey"].replace("{provider}", "Tavily"), { exact: true }).fill("fake-key");
   await page.getByRole("button", { name: pack["searchSettings.saveKey"].replace("{provider}", "Tavily"), exact: true }).click();
@@ -206,7 +206,7 @@ test("desktop keys use secure credential IPC and preserve provider selection", a
 for (const skin of ["light", "dark"]) test("mobile " + skin + " search settings remain readable and keyboard accessible", async ({ page }, info) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto(origin + "/__search?provider=tavily&skin=" + skin);
-  await expect(page.getByRole("heading", { name: "Web search" })).toBeVisible();
+  await expect(page.getByRole("region", { name: "Web search", exact: true })).toBeVisible();
   await expect(page.getByText(/There is no automatic fallback/)).toBeVisible();
   await page.getByLabel("Search provider", { exact: true }).focus();
   await page.keyboard.press("Tab");

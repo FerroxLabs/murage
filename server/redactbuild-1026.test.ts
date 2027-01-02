@@ -115,6 +115,10 @@ const IBAN_TAIL = `nr${["gb82.west", "1234.5698", "7654.32"].join(" ")}`;
 const FOLD = ["The access key id is", AWS_FOLDED, "and the block:", PEM_BLOCK, `token ${JWT_PARTS.join(".")} and key ${VENDOR_KEY} end.`, `pay ${CARD} or ${CARD_DASHED} or ${IBAN} today.`,
   `or ${IBAN_LOWER} or ${IBAN_MIXED} or ${IBAN_ALNUM} or ${IBAN_TAIL} later.`, "Done."].join("\n");
 const FOLD_SECRETS = [AWS_HEAD.slice(4), ...AWS_FOLDED.split("\n"), ...PEM_LINES, ...JWT_PARTS, VENDOR_KEY.slice(7), CARD, CARD_DASHED, ...[IBAN, IBAN_LOWER, IBAN_MIXED, IBAN_ALNUM, IBAN_TAIL.slice(2)].map(iban => iban.slice(2))];
+// 1.0.29: in a turn he starts, the owner reads the token and the vendor key masked in place while it streams; the finished reply masks the
+// folded id and the block's lines too, which the stream has sent before their last line came
+const masked = (text: string, keys: string[]) => keys.reduce((shown, key) => shown.replace(key, `«redacted ${key.length} chars»`), text);
+const FOLD_LIVE = masked(FOLD, [JWT_PARTS.join("."), VENDOR_KEY]), FOLD_SHOWN = masked(FOLD_LIVE, [AWS_FOLDED, PEM_BLOCK.split("\n").slice(1, -1).join("\n")]);
 const FOLD_LINES = FOLD.split(/(?<=\n)/);
 
 // W-CROSS (ASTRA 008e71f8fa High 1, design r2 W-CROSS): a labelled word S1 shows the owner, streamed in pieces while the shared
@@ -172,6 +176,7 @@ async function poll<T>(read: () => Promise<T | null> | T | null, ms: number): Pr
   for (;;) { const value = await read(); if (value) return value; if (Date.now() > deadline) return null; await new Promise(r => setTimeout(r, 300)); }
 }
 const engineReplies = (rows: any[]) => rows.filter(m => m.role === "bot" && m.kind === "text" && m.actorKind !== "murage");
+const engineSteps = (rows: any[]) => rows.filter(m => m.kind === "activity" && !m.murageLine);
 async function turn(script: string, text: string) {
   const created = await api("POST", "/api/bots", { name: `Fixture ${script}`, modelSelection: { instanceId: script, model: "claude-sonnet-5" } });
   expect(created.status, JSON.stringify(created.body)).toBe(201);
@@ -253,9 +258,9 @@ describe("q1026-redactbuild, the owner's own chat masks a value for what it is, 
     const t = await turn(`fp3n${n}`, "Run the checks.");
     expect(t.ended).toBe(true);
     // the transcript page caps at 200 rows, so the turn's end is read from the saved rows: n tool rows and both replies
-    const rows = await poll(() => { const saved = storedRows(t.threadId), asked = saved.findIndex(m => m.role === "user" && m.text === "Run the checks."); const bot = saved.slice(asked + 1).filter(m => m.role === "bot"); return bot.filter(m => m.kind === "activity").length >= n && engineReplies(bot).length >= 2 ? bot : null; }, 480_000);
+    const rows = await poll(() => { const saved = storedRows(t.threadId), asked = saved.findIndex(m => m.role === "user" && m.text === "Run the checks."); const bot = saved.slice(asked + 1).filter(m => m.role === "bot"); return engineSteps(bot).length >= n && engineReplies(bot).length >= 2 ? bot : null; }, 480_000);
     expect(rows).not.toBeNull();
-    const tools = rows!.filter(m => m.kind === "activity").map(m => String(m.tool?.name ?? ""));
+    const tools = engineSteps(rows!).map(m => String(m.tool?.name ?? ""));
     expect(tools.length).toBe(n);
     // base latches the turn on FP1's label: every title «redacted» (or "Tool details withheld"); the owner's titles are the tool's name
     expect(tools.filter(name => /redacted|withheld/i.test(name) || !name)).toEqual([]);
@@ -328,13 +333,13 @@ describe("q1026-redactbuild, the owner's own chat masks a value for what it is, 
   // 8 characters in a row of any fold key, in a frame, in the join of all frames, or in the join of any two frames in a row
   const foldWindow = (text: string) => FOLD_SECRETS.some(part => Array.from({ length: part.length - 7 }, (_, at) => part.slice(at, at + 8)).some(window => text.includes(window)));
   const foldLeaks = (frames: string[]) => [...frames, ...frames.slice(1).map((d, at) => frames[at] + d), frames.join("")].filter(foldWindow);
-  for (const script of ["fold1", "foldlines"]) it(`TP5-FOLD ${script} a folded AWS id, a PEM block, a JWT and a vendor key streamed in pieces reach the owner's own stream as written; no replayed frame shows a part of them`, async () => {
+  for (const script of ["fold1", "foldlines"]) it(`TP5-FOLD ${script} a folded AWS id, a PEM block, a JWT and a vendor key streamed in pieces reach the owner's own stream with the one-line keys masked in place, his finished reply with all four; no replayed frame shows a part of them`, async () => {
     const cursor = await streamCursor();
     const t = await turn(script, "Stream the folded keys.");
     expect(t.ended).toBe(true);
     expect(t.deltas.length).toBeGreaterThan(0);
-    expect(t.deltas.join("")).toBe(FOLD);
-    expect(t.views).toEqual(all(FOLD));
+    expect(t.deltas.join("")).toBe(FOLD_LIVE);
+    expect(t.views).toEqual({ ...all(FOLD_SHOWN), saved: [FOLD] });
     const replay = await replayed(cursor, t.threadId);
     expect(replay.frames.length, "the replay buffer holds this turn's deltas").toBeGreaterThan(0);
     expect([...replay.frames.filter(foldWindow), ...foldLeaks(replay.deltas)]).toEqual([]);

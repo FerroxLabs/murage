@@ -1,3 +1,5 @@
+import { SetRow } from "./settings/SettingRows";
+import { Field } from "./ui/Field";
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
@@ -6,7 +8,7 @@
 // computer until the owner picks one, so it works with no setup; a pick stays
 // put when the computer travels. One control: a field that searches the
 // zones as you type.
-import { useFrameDraft } from "@/lib/settings-drafts";
+import { saveOnSettingsBlur, useFrameDraft } from "@/lib/settings-drafts";
 import { useEffect, useMemo, useState } from "react";
 
 import { t } from "@/lib/i18n";
@@ -75,7 +77,7 @@ export function zoneNow(timeZone: string, at: Date = new Date()): string {
 
 const BUTTON = "min-h-9 rounded-lg px-3 py-1.5 text-[12.5px] font-medium focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus disabled:cursor-not-allowed disabled:opacity-50";
 
-export function TimeZoneSettings() {
+export function TimeZoneSettings({ row = false }: { row?: boolean } = {}) {
   const zones = useMemo(zoneChoices, []);
   const [loaded, setLoaded] = useState<OwnerTimeZone | null>(null);
   const [loadError, setLoadError] = useState("");
@@ -84,7 +86,7 @@ export function TimeZoneSettings() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
-  useFrameDraft(edited && draft !== loaded?.timeZone);
+  useFrameDraft(edited && (!loaded?.chosen || draft !== loaded.timeZone));
 
   useEffect(() => {
     let live = true;
@@ -121,31 +123,20 @@ export function TimeZoneSettings() {
   };
 
   const view = timeZoneView(loaded);
-  return (
-    <Card title={t("settings.timeZone.title")} subtitle={t(view.note)}>
-      {loadError && <div role="alert" className="rounded-lg bg-danger/10 px-3 py-2 text-[12.5px] text-danger">{loadError}</div>}
-      {!loaded && !loadError && <p className="text-[12.5px] text-ink-secondary">{t("settings.timeZone.loading")}</p>}
-      {loaded && (
-        <div className="flex flex-col gap-2">
-          <input
-            type="search"
-            data-setting-control="time-zone-heading"
-            list="owner-time-zones"
-            aria-label={t("settings.timeZone.label")}
-            placeholder={t("settings.timeZone.placeholder")}
-            value={draft}
-            disabled={busy}
-            onChange={(event) => { setDraft(event.target.value); setEdited(true); setError(""); setNotice(""); }}
-            onBlur={commit}
-            onKeyDown={(event) => { if (enterSaves(event)) { event.preventDefault(); commit(); } }}
-            className="w-full max-w-[360px] rounded-lg border border-hairline/40 bg-inset px-3 py-2 text-[14px] text-ink placeholder:text-ink-secondary focus:border-hairline focus:outline-none"
-          />
+  const field = loaded && <Field type="search" data-setting-control="time-zone-heading" list="owner-time-zones"
+    label={t("settings.timeZone.label")} placeholder={t("settings.timeZone.placeholder")} value={draft} disabled={busy}
+    onChange={(event) => { setDraft(event.target.value); setEdited(true); setError(""); setNotice(""); }}
+    onBlur={saveOnSettingsBlur(commit)}
+    onKeyDown={(event) => { if (enterSaves(event)) { event.preventDefault(); commit(); } }} />;
+  const detail = loaded && t(view.line, { zone: loaded.timeZone, now: zoneNow(loaded.timeZone) });
+  const messages = <>
+    {loadError && <p role="alert" className="text-[12.5px] text-danger">{loadError}</p>}
+    {!loaded && !loadError && <p className="text-[12.5px] text-ink-secondary">{t("settings.timeZone.loading")}</p>}
+    {loaded && <>
           <datalist id="owner-time-zones">
             {zones.map((zone) => <option key={zone} value={zone} />)}
           </datalist>
-          <p className="text-[12px] text-ink-secondary">
-            {t(view.line, { zone: loaded.timeZone, now: zoneNow(loaded.timeZone) })}
-          </p>
+          {!row && <p className="text-[12px] text-ink-secondary">{detail}</p>}
           {view.offerFollow && (
             <div>
               <button type="button" disabled={busy} onClick={() => void save(null)} className={`${BUTTON} bg-control text-ink`}>
@@ -155,8 +146,10 @@ export function TimeZoneSettings() {
           )}
           {error && <div role="alert" className="text-[12px] text-danger">{error}</div>}
           {notice && !error && <p role="status" className="text-[12px] text-ink-secondary">{notice}</p>}
-        </div>
-      )}
-    </Card>
-  );
+    </>}
+  </>;
+  if (row) return <SetRow title={t("settings.timeZone.title")} text={detail || undefined} actions={field}>{messages}</SetRow>;
+  return <Card title={t("settings.timeZone.title")} subtitle={t(view.note)}>
+    <div className="flex flex-col gap-2">{field}{messages}</div>
+  </Card>;
 }

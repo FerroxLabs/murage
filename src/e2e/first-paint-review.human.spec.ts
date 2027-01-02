@@ -62,7 +62,7 @@ for (const width of [1280, 390]) {
       await page.goto(origin, { waitUntil: "domcontentloaded" });
       const chat = page.getByTestId("chat-column");
       const draft = chat.getByRole("textbox", { name: "Message Worker" });
-      const host = settings ? page.getByRole("dialog", { name: "Bot settings: Worker" }) : chat;
+      const host = settings ? page.getByRole("region", { name: "Worker's settings", exact: true }) : chat;
       const sheet = host.getByRole("region", { name: "Bot review" });
       let draftY: number | undefined;
       try {

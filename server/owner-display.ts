@@ -13,7 +13,9 @@
 // On the late tip (fix/1020-redact-residual-fable) only two call sites use it: the error row the host writes
 // (index.ts runtime.error) and the read of a room the owner runs (ownerOnlyTranscript). The broad reply/tool
 // fallback of owner2 (ownerView over every field) is NOT taken: see fableclose-b/rd/DECISIONS.md.
-import { LABEL_FLOOR, ownerValueShapeIn, redactCredentialShapesInText, redactText } from "./redact.ts";
+import { LABEL_FLOOR, ownerValueShapeIn, redactCredentialShapesInText, redactSecretsInText, redactText } from "./redact.ts";
+import type { RuntimeEvent, Subtask } from "./contracts.ts";
+import type { GroupRecord } from "./store.ts";
 import { ENGINE_ERROR_KIND_PREFIX, engineErrorCategory, engineKindReason } from "../shared/provider-error.ts";
 import { MASKED_VALUE_BOUNDS, lightValue, mixedValue, normValue, skeletonValue, type MaskedClass, type MaskedValueView } from "./harness/masked-values.ts";
 
@@ -65,6 +67,30 @@ export function ownerDisplayFailedCheck(facts: OwnerDisplayFacts): keyof OwnerDi
 export function ownerOnlyRead(facts: OwnerDisplayFacts): boolean {
   if (ownerOnlyDisplay(facts)) return true;
   return facts.room === true && facts.ownerPrincipal === true && facts.notOwnerTurn === false && facts.pairedChannel === false;
+}
+
+export function ownerHelperRoom(group: GroupRecord, member: (id: string) => { partitionedAt?: number } | null | undefined): boolean {
+  return !group.dm && !group.channelProject && !group.dmAudience && !group.partitionedFor && group.memberIds.length > 0
+    && group.memberIds.every(id => { const bot = member(id); return bot != null && bot.partitionedAt === undefined; });
+}
+
+/** Use the collector's host identities and validated shape, with the original helper text. */
+export function ownerSubtaskRows(event: Extract<RuntimeEvent, { type: "turn.subtask" }>, rows: readonly Subtask[], maskedValues: MaskedValueView | undefined, scrub: (text: string) => string): Subtask[] {
+  const raw = event.subtasks ?? [event.subtask];
+  return rows.map((row, i) => {
+    const source = raw[i];
+    const text = (key: "ownerLabel" | "label" | "activity" | "result", max: number) => {
+      const value = source && Object.getOwnPropertyDescriptor(source, key)?.value;
+      if (typeof value !== "string") return undefined;
+      const shaped = redactSecretsInText(value);
+      let masked = shaped;
+      try { masked = maskRepeatsInPlace(shaped, maskedValues, true, 8); } catch { /* Keep shape masking if the repeat scan fails. */ }
+      return scrub(masked).slice(0, max);
+    };
+    const label = text("ownerLabel", 160) ?? text("label", 160) ?? row.label;
+    const activity = text("activity", 240), result = text("result", 240);
+    return { ...row, label, ...(activity ? { activity } : {}), ...(result ? { result } : {}) };
+  });
 }
 
 /** s-display (3): the owner reads the engine's own words with credential shapes masked in place, whatever the turn's scan latched;
@@ -163,6 +189,53 @@ export function releasedReplyText(displayed: string | undefined, raw: string, ow
     return shared === REPLY_WITHHELD || repeatedClass({ ...view, carry }, shared) === undefined ? shared : undefined;
   } catch { return undefined; }
 }
+/** The credential-grade values of a turn's list for the owner's text, those recorded as one word apart from those with white space in them
+ * (`lines`). Left out is what reads as a plain word (`string` after a `token:` label): a key has LABEL_FLOOR or more characters, letters and digits. */
+const keyForms = new WeakMap<MaskedValueView, { words: MaskedValueView; lines: MaskedValueView }>();
+function keyFormsOf(view: MaskedValueView): { words: MaskedValueView; lines: MaskedValueView } {
+  let forms = keyForms.get(view);
+  if (!forms) {
+    const keys = view.values.filter(value => value.stored === true && value.norm.length >= LABEL_FLOOR && /\p{L}/u.test(value.norm) && /\p{N}/u.test(value.norm));
+    const of = (spaced: boolean): MaskedValueView => ({ ...view, carry: "", values: keys.filter(value => (value.spaced === true) === spaced) });
+    keyForms.set(view, forms = { words: of(false), lines: of(true) });
+  }
+  return forms;
+}
+/** Every word as written, with credential shapes and each repeat of a value of the list masked in place. A value that was one word is found
+ * in groups too (spaces, line breaks or dashes between the parts); one that was a line of words never masks a run of words. */
+function maskKeysIn(raw: string, { words, lines }: { words: MaskedValueView; lines: MaskedValueView }): string {
+  return maskRepeatsInPlace(maskRepeatsInPlace(redactCredentialShapesInText(raw), lines, true, 0, false), words, true);
+}
+/** The owner's own text in a turn he started (index.ts ownerStartedAdmissions), as far as the list goes, whole or not.
+ * A repeat pass that fails keeps the shapes. */
+export function ownerHeldReplyText(raw: string, values?: () => MaskedValueView | undefined): string {
+  try { const view = values?.(); if (view) return maskKeysIn(raw, keyFormsOf(view)); } catch { /* the shapes below */ }
+  return redactCredentialShapesInText(raw);
+}
+/** Where the owner's live text must wait for its next words: the start of its last run of words that is so far a piece of one clear key
+ * of the turn (a key written in groups), else the start of its last, still open word. */
+export function ownerStreamCut(text: string, values?: () => MaskedValueView | undefined): number {
+  const open = Math.max(text.lastIndexOf(" "), text.lastIndexOf("\n")) + 1;
+  try {
+    const view = values?.(), keys = view && keyFormsOf(view).words.values.map(boneOf);
+    if (!keys?.length) return open;
+    const most = keys.reduce((size, key) => Math.max(size, key.length), 0);
+    let cut = open, run = "", end = text.length;
+    while (end > 0) {
+      let from = end;
+      while (from > 0 && /\s/.test(text[from - 1]!)) from--;
+      const to = from;
+      while (from > 0 && /\S/.test(text[from - 1]!)) from--;
+      if (from === to) break;
+      const word = skeletonValue(normValue(text.slice(from, to)));
+      run = word + run;
+      if (run.length > most || !keys.some(key => key.includes(run))) break;
+      if (word) cut = Math.min(cut, from);
+      end = from;
+    }
+    return cut;
+  } catch { return open; }
+}
 /** q1026-ownerverb F1 R3a (_small/DESIGN-OWNERVERB-F1-1026.md r3): the line the speaker guard cut from a reply of a finished turn, as the
  * removal row's removedText every strict reader takes: released as cut only when the turn's FINAL list is whole and the line repeats none of
  * its values under the shared-reader rules (read after `carry`). Undefined = the field stays absent. */
@@ -217,7 +290,7 @@ export function splitValueHolds(texts: ReadonlyArray<string | undefined>, owners
   const bonesOf = (text: string) => { const plain = skeletonValue(normValue(text)); if (!text.includes("%")) return plain; try { return skeletonValue(normValue(decodeURIComponent(text))); } catch { return plain; } };
   const rows = texts.map(text => text === undefined ? "" : bonesOf(text));
   if (rows.reduce((sum, row) => sum + row.length, 0) > JOIN_MAX) throw new Error("join-over-limit");
-  const values = view.values.map(value => ({ bone: skeletonValue(value.norm), stored: value.stored === true || value.shape === true })).filter(value => value.bone.length >= 2);
+  const values = view.values.map(value => ({ bone: boneOf(value), stored: value.stored === true || value.shape === true })).filter(value => value.bone.length >= 2);
   for (let changed = true; changed;) {
     changed = false;
     const order = rows.map((_, at) => at).filter(at => !held.has(at));
@@ -303,8 +376,8 @@ function ownerZoneText(raw: string, maskedValues: (() => MaskedValueView | undef
  * or masked whole for one value in it). No list, or no credential-grade value in it, leaves the shape-masked text as it is.
  * q1024-maskfix (Sean 2026-11-28: a 3,850-char reply saved as one marker, a 6-char word masked): only what is key-like is masked
  * (keyLike); a short window of a longer value is shown, and the whole reply is never one marker. */
-function maskRepeatsInPlace(text: string, view: MaskedValueView | undefined, stored = false): string {
-  const grade = view && credentialGradeView(view, stored);
+function maskRepeatsInPlace(text: string, view: MaskedValueView | undefined, stored = false, minRepeatLength = 0, spread = true): string {
+  const grade = view && credentialGradeView(view, stored, minRepeatLength);
   if (!grade) return text;
   const alone: MaskedValueView = { ...grade, carry: "" };
   const hit = (part: string, carry = "") => repeatedClass(carry ? { ...grade, carry } : alone, part) !== undefined;
@@ -314,8 +387,7 @@ function maskRepeatsInPlace(text: string, view: MaskedValueView | undefined, sto
   // digits, any separators), or a whole recorded value (a short one is there only after a strong label: MAIN-RULING ownermask H2), or
   // holds a credential shape. A short window of a longer value is a word and is shown, alone (`staged as a Pz8Qa5 build`) or inside a
   // longer token (its length never counts)
-  const floorGrams = new Set<string>(), bones = grade.values.map(value => skeletonValue(value.norm));
-  for (const bone of bones) for (let at = 0; at + LABEL_FLOOR <= bone.length; at++) floorGrams.add(bone.slice(at, at + LABEL_FLOOR));
+  const { floorGrams, bones } = gradeFloors(grade);
   const repeatsFloor = (part: string) => {
     const bone = skeletonValue(normValue(part));
     for (let at = 0; at + LABEL_FLOOR <= bone.length; at++) if (floorGrams.has(bone.slice(at, at + LABEL_FLOOR))) return true;
@@ -341,7 +413,7 @@ function maskRepeatsInPlace(text: string, view: MaskedValueView | undefined, sto
     }
     return core(token);
   });
-  if (!hit(masked, grade.carry)) return masked;
+  if (!spread || !hit(masked, grade.carry)) return masked;
   // the text still repeats a value (spread over spaced tokens, or begun at the end of the reply before): the runs of tokens that
   // repeat it are masked in place, each only when it is key-like; every other word stays
   return maskSpreadRepeats(masked, grade.carry, hit, part => { const bone = skeletonValue(normValue(part)); return bone.length > 0 && bones.some(value => value.includes(bone)); }, keyLike);
@@ -385,12 +457,30 @@ function maskSpreadRepeats(text: string, carry: string, hit: (part: string, carr
   for (const cut of cuts) { out += `${text.slice(at, cut.from)}«redacted ${cut.to - cut.from} chars»`; at = cut.to; }
   return out + text.slice(at);
 }
+/** The LABEL_FLOOR windows and the letters-and-digits form of a grade view's values (built once per view, as the view itself). */
+const floorsOf = new WeakMap<MaskedValueView, { floorGrams: Set<string>; bones: string[] }>();
+function gradeFloors(grade: MaskedValueView): { floorGrams: Set<string>; bones: string[] } {
+  let floors = floorsOf.get(grade);
+  if (!floors) {
+    const floorGrams = new Set<string>(), bones = grade.values.map(boneOf);
+    for (const bone of bones) for (let at = 0; at + LABEL_FLOOR <= bone.length; at++) floorGrams.add(bone.slice(at, at + LABEL_FLOOR));
+    floorsOf.set(grade, floors = { floorGrams, bones });
+  }
+  return floors;
+}
 /** The turn's masked-value view cut down to its credential-grade values (MaskedValue.shape: recorded from a PEM body or a span that
  * holds a credential shape, or right after a credential label: MAIN-RULING 2026-11-26T23:37:25Z W9), with gram windows of those
  * values only. Option B's unsure values with no credential label before them (a URL, an id), however long, are not in it: the owner
  * reads them word for word. */
-function credentialGradeView(view: MaskedValueView, stored = false): MaskedValueView | undefined {
-  const values = view.values.filter(value => (stored ? value.stored : value.shape) === true);
+const gradeViews = new WeakMap<MaskedValueView, Map<string, MaskedValueView | undefined>>();
+function credentialGradeView(view: MaskedValueView, stored: boolean, minRepeatLength: number): MaskedValueView | undefined {
+  // one list is asked for every reply of its turn: its windows are built once (a view is an immutable snapshot)
+  const key = `${stored}:${minRepeatLength}`, kept = gradeViews.get(view) ?? new Map<string, MaskedValueView | undefined>();
+  if (!kept.has(key)) gradeViews.set(view, kept.set(key, buildGradeView(view, stored, minRepeatLength)));
+  return kept.get(key);
+}
+function buildGradeView(view: MaskedValueView, stored: boolean, minRepeatLength: number): MaskedValueView | undefined {
+  const values = view.values.filter(value => value.norm.length >= minRepeatLength && (stored ? value.stored : value.shape) === true);
   if (!values.length) return undefined;
   const { MIXED_GRAM, ANY_GRAM } = MASKED_VALUE_BOUNDS, mixed = new Set<string>(), any = new Set<string>();
   for (const { norm } of values) for (let at = 0; at + Math.min(MIXED_GRAM, ANY_GRAM) <= norm.length; at++) {
@@ -414,6 +504,13 @@ export function repeatedClass(view: MaskedValueView, text: string): MaskedClass 
   if (text.includes("%")) { let decoded = text; try { decoded = decodeURIComponent(text); } catch { decoded = text.replace(/%([0-9A-Fa-f]{2})/g, (_m, hex: string) => String.fromCharCode(parseInt(hex, 16))); } if (decoded !== text) { const found = repeatsIn(view, decoded); if (found) return found; } }
   return undefined;
 }
+/** A recorded value's letters and digits: asked for every word of every reply of a turn, built once (a value never changes). */
+const valueBones = new WeakMap<MaskedValueView["values"][number], string>();
+function boneOf(value: MaskedValueView["values"][number]): string {
+  let bone = valueBones.get(value);
+  if (bone === undefined) valueBones.set(value, bone = skeletonValue(value.norm));
+  return bone;
+}
 function repeatsIn(view: MaskedValueView, text: string): MaskedClass | undefined {
   const joined = normValue(view.carry + text), boundary = normValue(view.carry).length;
   if (joined.length <= boundary) return undefined;
@@ -433,7 +530,7 @@ function repeatsIn(view: MaskedValueView, text: string): MaskedClass | undefined
   // ASTRA N2: the value with other separators between its characters (`ab-cd-ef-gh` written `ab.cd.ef.gh`): letters and digits only
   const bones = skeletonValue(joined), bonesBoundary = skeletonValue(joined.slice(0, boundary)).length;
   for (const value of view.values) {
-    const bone = skeletonValue(value.norm);
+    const bone = boneOf(value);
     // only where it says something the WHOLE rule above did not: the value or the text holds another character
     if (bone.length >= 8 && (bone.length !== value.norm.length || bones.length !== joined.length)) for (let at = bones.indexOf(bone); at >= 0; at = bones.indexOf(bone, at + 1)) if (at + bone.length > bonesBoundary) return value.cls ?? "other";
   }

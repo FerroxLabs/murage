@@ -174,11 +174,11 @@ describe("SP04 Windows restore of a backup picked on a USB stick, a share or a n
   it("with no time limit given, the copy stops on the helper's own default limit", async () => {
     const f = picked(); mocks.copy = "stalled"; mocks.stallPath = f.archive;
     // the helper's default (runWindowsBackupTransport timeoutMs ?? 900000), shortened here so the test does not wait 15 minutes
-    const timeout = AbortSignal.timeout.bind(AbortSignal);
-    const limits = vi.spyOn(AbortSignal, "timeout").mockImplementation(ms => timeout(ms === 900000 ? 200 : ms));
+    const timer = globalThis.setTimeout;
+    const limits = vi.spyOn(globalThis, "setTimeout").mockImplementation(((run: () => void, ms?: number, ...rest: []) => timer(run, ms === 900000 ? 200 : ms, ...rest)) as typeof setTimeout);
     const outcome = await within(inspectEncryptedInstallationBackup(f.archive, f.data, options));
     expect((outcome as { code?: string }).code ?? outcome, "a stalled copy ends on the default limit").toBe("AGE_TOOL_TIMEOUT");
-    expect(limits).toHaveBeenCalledWith(900000);
+    expect(limits).toHaveBeenCalledWith(expect.any(Function), 900000);
     expect(await removedOnceReadReturns(f.data)).toEqual([]);
   });
 

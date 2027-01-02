@@ -75,6 +75,15 @@ const renderAt = (folder: string | undefined, results: FolderTrustResult[] | nul
   renderToStaticMarkup(createElement(FolderTrustNoteView, { folder, results, error: null, busy: false, onForget: () => {} }));
 const render = (results: FolderTrustResult[] | null) => renderAt("/work/repo", results);
 
+it("shows the engine home for turns that check folder trust", () => {
+  const destination = "own-local-home";
+  const claude = render([result("Claude", { instanceId: "claude", upstreamStore: "none", engineGates: false, destination })]);
+  expect(claude).toContain("This bot&#x27;s engine does not check folder trust");
+  expect(claude).not.toContain("Own local Fuigo home");
+  expect(render([result("Fuigo", { destination, trustGeneration: 2, observedVersion: "1.0.35" })]))
+    .toContain("Own local Fuigo home · Fuigo generation 2, version 1.0.35");
+});
+
 describe("folderTrustStatusLabel", () => {
   it("says what the engine will do with the folder's files on this bot's turn", () => {
     expect(folderTrustStatusLabel(status())).toBe("Not decided yet. The first turn here will ask");

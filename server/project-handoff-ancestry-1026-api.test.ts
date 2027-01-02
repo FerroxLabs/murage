@@ -28,7 +28,9 @@ async function signIn() {
   desktop = { "x-murage-surface": "desktop", "x-murage-surface-secret": (await api("GET", "/api/desktop-secret", undefined, {})).body.secret };
 }
 beforeAll(async () => {
-  fixture = await launchVerificationServer(process.env, undefined, { dumpLog: true, env: { FAKE_CLAUDE_MODE: "hang", FAKE_CLAUDE_DUMP_EACH_TURN: "1" } });
+  fixture = await launchVerificationServer(process.env, undefined, { dumpLog: true,
+    env: { FAKE_CLAUDE_MODE: "hang", FAKE_CLAUDE_DUMP_EACH_TURN: "1" },
+    instrumentationSource: "process.env.FAKE_CLAUDE_MCP_CATALOG_ONLY = '1';" });
   await signIn();
 }, 120_000);
 afterAll(async () => { await fixture?.close(); });
@@ -111,13 +113,21 @@ it("W-PROJECT-ANCESTRY: siblings and a result wake share the original root's spe
   try {
     const firstThread = await handoff(root, first, "Spend from first worker");
     const secondThread = await handoff(root, second, "Try from sibling");
-    for (let i = 0; i < 14; i++) await handoff(root, first, "Root work " + i);
+    const remaining = [];
+    for (let i = 0; i < 14; i++) remaining.push(await handoff(root, first, "Root work " + i));
     finish(root);
     const worker = await turnOn(firstThread);
     const sibling = await turnOn(secondThread);
     for (let i = 0; i < 16; i++) await handoff(worker, other, "Nested work " + i);
     expect.soft(await send(sibling, other, "One over the shared root allowance")).toEqual(exhausted);
     finish(worker);
+    finish(sibling);
+    const pending = new Set(remaining);
+    while (pending.size) {
+      const turn = await waitForTurn(env => pending.has(env.MURAGE_THREAD_ID));
+      pending.delete(turn.mcpConfig.mcpServers.agents!.env.MURAGE_THREAD_ID);
+      finish(turn);
+    }
     const wake = await turnOn(threadId, root.promptWallMs);
     expect(await send(wake, other, "One over the allowance after the result came back")).toEqual(exhausted);
   } finally { await api("POST", path + "/project/control/stop", {}); }

@@ -511,6 +511,11 @@ posixOnly("phone authority wiring through the real server (S11)", () => {
     // Ask's separate own-write review would hold even an invalid device call.
     expect((await api("PATCH", `/api/bots/${bot.id}`, { autoApprove: true, computer: "off" })).status).toBe(200);
     reset(); arm("hold");
+    const name = "phone_calendar_read";
+    writeFileSync(join(askDir(), "tool-starts.json"), JSON.stringify([
+      { title: name, toolIdentity: { namespace: "phoneJobs", name }, input: { start: "tomorrow" } },
+    ]));
+    writeFileSync(join(askDir(), "tool-ends.json"), JSON.stringify([false]));
     expect((await send(bot, "held turn")).status).toBe(202);
     const heldTurn = await live();
     await expect.poll(() => existsSync(join(askDir(), "phone-jobs-env.json")), { timeout: 20000 }).toBe(true);
@@ -529,6 +534,10 @@ posixOnly("phone authority wiring through the real server (S11)", () => {
     release(heldTurn); await idle(bot.id);
     // the turn ended: the token is dead
     expect((await deviceCall(device, { tool: "phone_calendar_read", args: {} })).status).toBe(401);
+    const steps = (await messages(bot.threadId)).filter(message => message.tool?.name === name);
+    expect(steps.map(message => message.tool.step)).toEqual([
+      { ended: "failed", endedAt: expect.any(Number), invalidArgs: true },
+    ]);
   }, 120000);
 
   it.each(["live", "restart"])("TS-FAILOVER %s keeps the original prompt and backup reply private", async mode => {

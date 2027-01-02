@@ -1,9 +1,10 @@
 import { spawn, type ChildProcess } from "node:child_process";
+import { on } from "node:events";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { freePortBlock } from "./testing/ports.ts";
 import { removeTempDir, waitForExit } from "./testing/cleanup.ts";
 import { GRACEFUL_CLOSE_MESSAGE } from "../electron/server-child-lifecycle.mjs";
@@ -12,34 +13,65 @@ const secret = "0123456789abcdef".repeat(4);
 const desktop = { "x-murage-surface": "desktop", "x-murage-surface-secret": secret };
 const fakeBot = "discord-fixture-private-not-real";
 interface Trace { kind: string; op: string; channel?: string; text?: string; eventId?: string }
-it.each([true])("joins owner DM binding, restart and revocation (scripted model: %s)", async (withModel) => {
-  const home = mkdtempSync(join(tmpdir(), "murage-discord-api-")), data = join(home, "data"), staticDir = join(home, "static");
-  mkdirSync(data); mkdirSync(join(staticDir, "assets"), { recursive: true });
-  writeFileSync(join(staticDir, "index.html"), "<!doctype html><title>Discord fixture</title>"); writeFileSync(join(staticDir, "assets/test.css"), "body{}");
-  writeFileSync(join(data, "config.json"), JSON.stringify({ engineDiscovery: "explicit", instances: {
-    ghost: { driver: "fixture-unavailable" }, fixtureClaude: { driver: "claudeAgent", config: { cli: join(root, "server/testing/fake-claude-cli.ts") } },
-  } }));
-  const port = await freePortBlock([0, 1]); let child: ChildProcess | undefined; let stderr = ""; const traces: Trace[] = [];
+describe.sequential("Discord owner DMs", () => {
+  const withModel = true;
+  let home: string, data: string, staticDir: string, port: number;
+  let child: ChildProcess | undefined; let stderr = ""; const traces: Trace[] = [];
+  let booted = false, chiefId: string | undefined;
+  beforeAll(async () => {
+    home = mkdtempSync(join(tmpdir(), "murage-discord-api-"));
+    data = join(home, "data"); staticDir = join(home, "static");
+    mkdirSync(data); mkdirSync(join(staticDir, "assets"), { recursive: true });
+    writeFileSync(join(staticDir, "index.html"), "<!doctype html><title>Discord fixture</title>"); writeFileSync(join(staticDir, "assets/test.css"), "body{}");
+    writeFileSync(join(data, "config.json"), JSON.stringify({ engineDiscovery: "explicit", instances: {
+      ghost: { driver: "fixture-unavailable" }, fixtureClaude: { driver: "claudeAgent", config: { cli: join(root, "server/testing/fake-claude-cli.ts") } },
+    } }));
+    port = await freePortBlock([0, 1]);
+  });
+  afterAll(async () => {
+    await waitForExit(child, { signal: "SIGTERM" });
+    if (home) await removeTempDir(home);
+  });
   const request = async (method: string, path: string, body?: unknown, owner = true): Promise<{ status: number; body: any }> => {
     const r = await fetch(`http://127.0.0.1:${port}${path}`, { method, headers: { ...(owner ? desktop : {}), "content-type": "application/json" },
       ...(body !== undefined ? { body: JSON.stringify(body) } : {}) }); return { status: r.status, body: await r.json() };
   };
-  const boot = async (restored = false) => {
+  const boot = async (signal: AbortSignal, restored = false) => {
     const env: NodeJS.ProcessEnv = { HOME: home, USERPROFILE: home, MURAGE_DATA_DIR: data, MURAGE_STATIC_DIR: staticDir,
       MURAGE_PORT: String(port), MURAGE_WEBHOOK_PORT: String(port + 1), MURAGE_DEV_DESKTOP_SECRET: secret, PATH: process.env.PATH, FAKE_CLAUDE_DUMP: join(home, "unexpected-model-turn.json"),
+      NODE_COMPILE_CACHE: join(home, "compile"),
       ...(restored ? { MURAGE_DISCORD_BOT_TOKEN: fakeBot } : {}) };
     if (process.env.SystemRoot) env.SystemRoot = process.env.SystemRoot;
-    child = spawn(process.execPath, ["--import", pathToFileURL(join(root, "server/testing/discord-sdk-preload.mjs")).href, join(root, "server/index.ts")], { windowsHide: true, cwd: root, env, stdio: ["ignore", "ignore", "pipe", "ipc"] });
+    child = spawn(process.execPath, ["--import", pathToFileURL(join(root, "server/testing/discord-sdk-preload.mjs")).href, join(root, "server/index.ts")], { windowsHide: true, cwd: root, env, stdio: ["ignore", "pipe", "pipe", "ipc"] });
+    const stdout = child.stdout!;
+    child.on("error", error => stdout.destroy(error));
     child.stderr!.on("data", chunk => { stderr += chunk; }); child.on("message", value => { if ((value as Trace)?.kind === "discord-fixture") traces.push(value as Trace); });
-    await expect.poll(async () => { if (child!.exitCode !== null) throw new Error("Fixture exited: " + stderr); try { return (await request("GET", "/api/health")).status; } catch { return 0; } }, { timeout: 20000 }).toBe(200);
+    const listening = `murage server on http://127.0.0.1:${port}\n`;
+    let tail = "";
+    for await (const [chunk] of on(stdout, "data", { signal, close: ["close"] })) {
+      tail += chunk;
+      if (tail.includes(listening)) {
+        const health = await fetch(`http://127.0.0.1:${port}/api/health`, { signal });
+        expect(health.status).toBe(200);
+        await health.json();
+        return;
+      }
+      tail = tail.slice(1 - listening.length);
+    }
+    throw new Error("Fixture exited before it listened: " + stderr);
   };
   const ids = new Map<string,string>();
   const event = (id: string, text: string, user = "13", channel = "14") => {
     if (!ids.has(id)) ids.set(id,String(100+ids.size));
     child!.send({kind:"discord-fixture-event",body:{id:ids.get(id),channelId:channel,channel:{type:1},author:{id:user,bot:false},guildId:null,webhookId:null,type:0,content:text,createdTimestamp:Date.now(),attachments:{size:0},components:[]}});
   };
-  try {
-    await boot();
+  it("starts the real server and serves health", async ({ signal }) => {
+    await boot(signal);
+    booted = true;
+  }, 40000);
+
+  it("binds the owner, runs their DM and respects pause", async () => {
+    expect(booted).toBe(true);
     const candidate = (await request("GET", "/api/bots")).body.bots[0]; expect(candidate).toBeTruthy();
     // Establish the prerequisite explicitly: a fresh bot is intentionally not a Chief.
     // The existing local fake CLI declares leadership capability but receives no turn.
@@ -91,9 +123,14 @@ it.each([true])("joins owner DM binding, restart and revocation (scripted model:
       expect((await request("POST", "/api/remote-control", { channel: "discord", paused: false })).status).toBe(200);
     }
     expect((await request("PATCH", "/api/config?secretStorage=external", { discord: { botToken: "replacement" } })).status).toBe(409);
+    chiefId = chief.id;
+  }, 40000);
+
+  it("restores the binding, suppresses duplicate DMs and revokes it", async ({ signal }) => {
+    expect(chiefId).toBeTruthy();
     // Quit as the desktop does (a SIGTERM on Windows is TerminateProcess): ask, and it exits by itself.
     child!.send(GRACEFUL_CLOSE_MESSAGE); await waitForExit(child, { graceMs: 15_000 }); expect(child!.exitCode, stderr).toBe(0);
-    await boot(true);
+    await boot(signal, true);
     await expect.poll(async () => (await request("GET", "/api/discord/status")).body.enabled).toBe(true);
     const count = traces.filter(t => t.op === "send").length;
     event("EvYES", "yes"); event("EvOTHERDM", "yes", "13", "89");
@@ -103,7 +140,7 @@ it.each([true])("joins owner DM binding, restart and revocation (scripted model:
     // CHIEF-TRANSFER-1023: the Chief can no longer be demoted by PATCH (409). The owner hands the role to another bot with no app moved, which
     // pauses this pairing exactly as the old demotion did.
     const heir = (await request("POST", "/api/bots", { name: "Fictional heir", modelSelection: { instanceId: "fixtureClaude", model: "claude-sonnet-5" } })).body.bot;
-    const preview = await request("GET", `/api/chief-transfer/preview?from=${chief.id}&to=${heir.id}`);
+    const preview = await request("GET", `/api/chief-transfer/preview?from=${chiefId}&to=${heir.id}`);
     expect(preview.status, JSON.stringify(preview.body)).toBe(200);
     expect((await request("POST", "/api/chief-transfer", { fence: preview.body.fence, move: [] })).status).toBe(200);
     await expect.poll(async () => (await request("GET", "/api/discord/status")).body.state).toBe("blocked");
@@ -113,5 +150,5 @@ it.each([true])("joins owner DM binding, restart and revocation (scripted model:
     const publicConfig = JSON.stringify((await request("GET", "/api/config", undefined, false)).body);
     expect(publicConfig + stderr + JSON.stringify(traces)).not.toContain(fakeBot);
     expect(existsSync(join(home, "unexpected-model-turn.json"))).toBe(withModel);
-  } finally { await waitForExit(child, { signal: "SIGTERM" }); await removeTempDir(home); }
-}, 40000);
+  }, 40000);
+});

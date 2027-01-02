@@ -12,8 +12,10 @@
 // Owners: these rows = q1026-mcscrub.
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { execFileSync } from 'node:child_process';
 import { afterAll, beforeAll, beforeEach, expect, it } from 'vitest';
 import { launchVerificationServer, type VerificationServer } from '../scripts/control-murage.ts';
+import { deletionNote } from '../src/lib/deletion-notes.ts';
 import { raiseLevel } from './testing/raise-level.ts';
 import { openSqlite } from './sqlite-open.ts';
 import { createHash } from 'node:crypto';
@@ -245,7 +247,7 @@ const KILL_POINTS = ['precommit', 'pretruncate', 'prerewrite'] as const;
 const KILL_WIN: Array<{ name: string; word: string; door: (bot: Bot, chat: Bot, word: string, key: string) => Promise<unknown[]>; again: unknown[] }> = [
   { name: 'K-WIN-FORGET Settings phrase Forget', word: 'zqvantorel4417', again: [200, true],
     door: async (_bot, _chat, word, key) => ownerAnswer(await api('POST', '/api/memory/action', { action: 'notes-forget', phrase: word, idempotencyKey: key })) },
-  // the kill rolls the chat delete back with its messages.db transaction (the rewrite runs inside it), so the chat is there and the press again deletes it
+  // The recut runs after the chat commit. Only that bot and thread can replay the delete.
   { name: 'K-WIN-DELETE chat delete', word: 'zqborimuth5528', again: [200],
     door: async (bot, chat) => [(await api('DELETE', `/api/bots/${bot.id}/tasks/${chat.threadId}`)).status] },
 ];
@@ -259,8 +261,28 @@ for (const row of KILL_WIN) for (const at of KILL_POINTS) it(`${row.name} killed
   const indexed = { postings: postings(`direct:${bot.id}`, word), bytes: coreBytesHolding(tail).length > 0 };
   for (let k = 0; k < 4; k++) await run(await newChat(bot, `Mcscrub ${at} other ${k}`), [], undefined, `Lunch note number ${k} is soup.`);
   const key = `${Date.now()}-mcscrub-${at}`;
+  const desk = join(fixture.info.dataDir, 'workspaces', bot.id, 'threads', chat.threadId);
+  const deleting = row.name.startsWith('K-WIN-DELETE');
+  if (deleting) {
+    writeFileSync(join(desk, 'private.txt'), word);
+    const search = await api('GET', `/api/search?q=${word}`);
+    expect(search.status).toBe(200);
+    expect(JSON.stringify(search.body)).toContain(chat.threadId);
+  }
   const died = await killedDuring(at, 'recut', () => row.door(bot, chat, word, key));
   const again = await row.door(bot, chat, word, key);
+  if (deleting) {
+    const db = openSqlite(join(fixture.info.dataDir, 'messages.db'), { readOnly: true });
+    try {
+      expect(db.prepare('SELECT 1 FROM messages WHERE thread_id=?').get(chat.threadId)).toBeUndefined();
+      expect(db.prepare("SELECT 1 FROM memory_sources WHERE thread_id=? AND state!='deleted'").get(chat.threadId)).toBeUndefined();
+    } finally { db.close(); }
+    const search = await api('GET', `/api/search?q=${word}`);
+    expect(search.status).toBe(200);
+    expect(JSON.stringify(search.body)).not.toContain(chat.threadId);
+    expect(existsSync(desk)).toBe(false);
+    expect(existsSync(join(fixture.info.dataDir, 'events', chat.threadId + '.ndjson'))).toBe(false);
+  }
   const after = { postings: postings(`direct:${bot.id}`, word), files: coreBytesHolding(tail), plain: coreBytesHolding(word), idxKeys: idxKeysReading(`direct:${bot.id}`, word) };
   expect({ unsettled, indexed, died, again, ...after })
     .toEqual({ unsettled: 0, indexed: { postings: 1, bytes: true }, died: true, again: row.again, postings: 0, files: [], plain: [], idxKeys: 0 });
@@ -303,9 +325,35 @@ for (const [n, at] of KILL_POINTS.entries()) it(`K-MCL note Forget by id killed 
 // OWED rows (Astra 51dc8e9857 High): a chat delete whose core purge did not finish (DELETE /api/bots/:id/tasks/:threadId -> message-db.ts
 // chatWindowsPurged -> recut: the segment rewrite failed, or a reader held memcore.db so the truncate was busy) never answers clean while the
 // word's token may still be in the core file set: the answer names the local memory leftover ("Murage retries automatically",
-// conversation-deletion.ts), and once the fault is gone the next tick's retry takes the token out of every file. The control row deletes with
-// nothing in the way and gets no such leftover, so the line is not always there.
+// conversation-deletion.ts), and once the fault is gone the next tick's retry takes the token out of every file. The control checks the replies
+// once cleanup is complete, so the line is not always there.
 const MEMORY_LEFT = { what: 'Removed; finishing cleanup', where: 'local memory; Murage retries automatically' };
+const cleanupStatus = () => api('GET', '/api/deletions/owed?cleanup=1');
+const CLEANUP_COMPLETE = { status: 200, body: { cleanup: { memory: false, search: false } } };
+const waitForCleanup = () => expect.poll(cleanupStatus, { timeout: 3000, interval: 50 }).toEqual(CLEANUP_COMPLETE);
+
+async function settledDeleteReply(remove: () => ReturnType<typeof api>) {
+  for (const until = Date.now() + 3000; Date.now() < until;) {
+    const status = await cleanupStatus();
+    expect(status.status).toBe(200);
+    if (status.body.cleanup.memory === false && status.body.cleanup.search === false) {
+      const reply = await remove();
+      const leftovers = reply.body.leftovers ?? [];
+      const item = leftovers[0];
+      // The replay samples cleanup again. Resample only an honest pending reply.
+      if (reply.status !== 200 || leftovers.length !== 1 || item?.what !== MEMORY_LEFT.what || item?.where !== MEMORY_LEFT.where || Object.keys(item).length !== 2) return reply;
+    }
+    await new Promise(resolve => setTimeout(resolve, 50));
+  }
+  throw new Error('No settled Delete reply within 3000 ms');
+}
+
+function expectAcceptedDelete(answer: Awaited<ReturnType<typeof api>>, readCore: () => unknown) {
+  expect(answer.status).toBe(200);
+  if (answer.body.leftovers?.length) expect(answer.body.leftovers).toEqual([MEMORY_LEFT]);
+  else expect(readCore()).toEqual({ postings: 0, files: [], plain: [] });
+}
+
 const OWED: Array<{ name: string; word: string; owed: boolean; hold: () => () => void }> = [
   { name: 'D-OWED-REWRITE segment rewrite fails', word: 'zqmeltarovy6631', owed: true, hold: () => {
     const file = join(fixture.info.dataDir, 'mcscrub-optimize-fault');
@@ -319,7 +367,7 @@ const OWED: Array<{ name: string; word: string; owed: boolean; hold: () => () =>
   } },
   { name: 'D-CLEAN control', word: 'zqsorbinatel8853', owed: false, hold: () => () => {} },
 ];
-for (const row of OWED) it(`${row.name}: the chat delete ${row.owed ? 'answers with the local memory leftover while the purge is owed, then the retry takes the token out of the core file set' : 'answers with no local memory leftover and the token is out of the core file set'}`, async () => {
+for (const row of OWED) it(`${row.name}: the chat delete ${row.owed ? 'answers with the local memory leftover while the purge is owed, then the retry takes the token out of the core file set' : 'answers with no local memory leftover after cleanup and the token is out of the core file set'}`, async () => {
   const word = row.word;
   const tail = Buffer.from(word.slice(1), 'utf8').toString('hex');
   const bot = await make(`Mcscrub ${row.name.slice(0, 14)}`, 'no-limits', 'memcoreseen');
@@ -329,11 +377,31 @@ for (const row of OWED) it(`${row.name}: the chat delete ${row.owed ? 'answers w
   for (let k = 0; k < 2; k++) await run(await newChat(bot, `Mcscrub owed other ${k}`), [], undefined, `Lunch note number ${k} is soup.`);
   const indexed = { postings: postings(`direct:${bot.id}`, word), bytes: coreBytesHolding(tail).length > 0 };
   const release = row.hold();
-  let answer: { status: number; body: any };
-  try { answer = await api('DELETE', `/api/bots/${bot.id}/tasks/${chat.threadId}`); } finally { release(); }
-  const told = { status: answer.status, memory: (answer.body?.leftovers ?? []).some((item: any) => item?.what === MEMORY_LEFT.what && item?.where === MEMORY_LEFT.where) };
-  await settle(() => coreBytesHolding(tail).length === 0 && coreBytesHolding(word).length === 0);
-  const after = { postings: postings(`direct:${bot.id}`, word), files: coreBytesHolding(tail), plain: coreBytesHolding(word) };
+  const remove = () => api('DELETE', `/api/bots/${bot.id}/tasks/${chat.threadId}`);
+  const coreAfter = () => ({ postings: postings(`direct:${bot.id}`, word), files: coreBytesHolding(tail), plain: coreBytesHolding(word) });
+  const expectReplay = (answer: Awaited<ReturnType<typeof remove>>, replay: Awaited<ReturnType<typeof remove>>) => {
+    expect(replay.status).toBe(200);
+    expect(replay.body.leftovers).toEqual(answer.body.leftovers);
+  };
+  let answer: Awaited<ReturnType<typeof remove>>;
+  try {
+    if (!row.owed) await waitForCleanup();
+    answer = await remove();
+    if (row.owed) expectReplay(answer, await remove());
+    else expectAcceptedDelete(answer, coreAfter);
+  } finally { release(); }
+  await waitForCleanup();
+  const after = coreAfter();
+  const clean = await settledDeleteReply(remove);
+  expect(clean.status).toBe(200);
+  expect(clean.body.leftovers).not.toContainEqual(MEMORY_LEFT);
+  if (!row.owed) {
+    // The clean replay control starts only once the initial Delete's own work is done.
+    expect(clean.body.leftovers).toEqual([]);
+    expectReplay(clean, await settledDeleteReply(remove));
+  }
+  const reported = row.owed ? answer : clean;
+  const told = { status: reported.status, memory: (reported.body?.leftovers ?? []).some((item: any) => item?.what === MEMORY_LEFT.what && item?.where === MEMORY_LEFT.where) };
   expect({ unsettled, indexed, told, ...after })
     .toEqual({ unsettled: 0, indexed: { postings: 1, bytes: true }, told: { status: 200, memory: row.owed }, postings: 0, files: [], plain: [] });
 }, 300000);
@@ -455,13 +523,11 @@ it('W-ARM-SHORT: a new line during the rewrite wait is indexed at once, not when
 // deleteThreadRecord -> message-db.ts deleteThread) and a Settings phrase Forget (store.ts forgetWords -> message-db.ts forgetSpansInMessages).
 // The win_fts rewrite runs after the messages.db COMMIT: while it runs, another connection can take the messages.db write lock at once, so a send
 // waiting on messages.db does not wait for the whole rewrite. The rewrite still ran and the token is out of the core file set.
-const UNLOCKED: Array<{ name: string; word: string; act: (bot: Bot, chat: Bot, word: string) => Promise<unknown> }> = [
-  { name: 'W-UNLOCKED chat delete', word: 'zqmarrowindle3318', act: async (bot, chat) => {
-    const answer = await api('DELETE', `/api/bots/${bot.id}/tasks/${chat.threadId}`);
-    return [answer.status, (answer.body?.leftovers ?? []).some((item: any) => item?.what === MEMORY_LEFT.what && item?.where === MEMORY_LEFT.where)];
-  } },
-  { name: 'W-UNLOCKED phrase Forget', word: 'zqvellicorant4429', act: async (_bot, _chat, word) =>
-    ownerAnswer(await api('POST', '/api/memory/action', { action: 'notes-forget', phrase: word, idempotencyKey: `${Date.now()}-mcscrub-unlocked` })) },
+const UNLOCKED: Array<{ name: string; word: string; chatDelete: boolean; act: (bot: Bot, chat: Bot, word: string) => ReturnType<typeof api> }> = [
+  { name: 'W-UNLOCKED chat delete', word: 'zqmarrowindle3318', chatDelete: true, act: (bot, chat) =>
+    api('DELETE', `/api/bots/${bot.id}/tasks/${chat.threadId}`) },
+  { name: 'W-UNLOCKED phrase Forget', word: 'zqvellicorant4429', chatDelete: false, act: (_bot, _chat, word) =>
+    api('POST', '/api/memory/action', { action: 'notes-forget', phrase: word, idempotencyKey: `${Date.now()}-mcscrub-unlocked` }) },
 ];
 const UNLOCKED_ANSWER: Record<string, unknown> = { 'W-UNLOCKED chat delete': [200, false], 'W-UNLOCKED phrase Forget': [200, true] };
 for (const row of UNLOCKED) it(`${row.name}: the win_fts segment rewrite runs outside the messages.db write lock, and the token still leaves the core file set`, async () => {
@@ -476,11 +542,17 @@ for (const row of UNLOCKED) it(`${row.name}: the win_fts segment rewrite runs ou
   const probe = join(fixture.info.dataDir, 'mcscrub-lock-probe');
   rmSync(`${probe}.seen`, { force: true });
   writeFileSync(probe, '');
-  let answer: unknown;
-  try { answer = await row.act(bot, chat, word); } finally { rmSync(probe, { force: true }); }
+  let first: Awaited<ReturnType<typeof api>>;
+  try { first = await row.act(bot, chat, word); } finally { rmSync(probe, { force: true }); }
   const seen = existsSync(`${probe}.seen`) ? readFileSync(`${probe}.seen`, 'utf8').split('\n').filter(Boolean) : [];
-  await settle(() => coreBytesHolding(tail).length === 0 && coreBytesHolding(word).length === 0);
-  const after = { postings: postings(`direct:${bot.id}`, word), files: coreBytesHolding(tail), plain: coreBytesHolding(word) };
+  const coreAfter = () => ({ postings: postings(`direct:${bot.id}`, word), files: coreBytesHolding(tail), plain: coreBytesHolding(word) });
+  if (row.chatDelete) {
+    expectAcceptedDelete(first, coreAfter);
+    await waitForCleanup();
+  } else await settle(() => coreBytesHolding(tail).length === 0 && coreBytesHolding(word).length === 0);
+  const after = coreAfter();
+  const settled = row.chatDelete ? await settledDeleteReply(() => row.act(bot, chat, word)) : first;
+  const answer = row.chatDelete ? [settled.status, (settled.body.leftovers ?? []).some((item: any) => item?.what === MEMORY_LEFT.what && item?.where === MEMORY_LEFT.where)] : ownerAnswer(settled);
   expect({ unsettled, indexed, answer, rewrites: seen.length > 0 ? 'ran' : 'none', lock: [...new Set(seen)], ...after })
     .toEqual({ unsettled: 0, indexed: { postings: 1, bytes: true }, answer: UNLOCKED_ANSWER[row.name], rewrites: 'ran', lock: ['free'], postings: 0, files: [], plain: [] });
 }, 300000);
@@ -581,8 +653,8 @@ it('W-SWEEP-BACKOFF: the start sweep backs off after a failed segment rewrite, a
 }, 300000);
 // BUSY-RESTART (MAIN-RULING :44009): the rewrite succeeded and committed (no tombstone left), but a reader held the core file, so the truncate was
 // busy and the old pages still hold the token; the reader holds through the stop and the start, then lets go: only the start sweep's truncate
-// (chatWindowsSweepAtStart -> recut -> wal_checkpoint(TRUNCATE), retried while busy) takes the token out, with no call from the owner
-it('D-OWED-RESTART-BUSY: a chat delete whose truncate was busy answers with the local memory leftover, and after a restart the token leaves the core file set with no call from the owner', async () => {
+// (chatWindowsSweepAtStart -> recut -> wal_checkpoint(TRUNCATE), retried while busy) takes the token out without help from the retry.
+it('D-OWED-RESTART-BUSY: repeated Delete after restart warns until the held truncate completes and the word leaves the core files', async () => {
   const word = 'zqfennirocate3418';
   const tail = Buffer.from(word.slice(1), 'utf8').toString('hex');
   const bot = await make('Mcscrub D-OWED-RESTART-BUSY', 'no-limits', 'memcoreseen');
@@ -593,16 +665,35 @@ it('D-OWED-RESTART-BUSY: a chat delete whose truncate was busy answers with the 
   const indexed = { postings: postings(`direct:${bot.id}`, word), bytes: coreBytesHolding(tail).length > 0 };
   const reader = openSqlite(join(fixture.info.dataDir, 'memcore.db'), { readOnly: true });
   reader.exec('BEGIN'); reader.prepare('SELECT count(*) AS n FROM win').get();
-  let answer: { status: number; body: any };
+  const taskUrl = `/api/bots/${bot.id}/tasks/${chat.threadId}`;
+  let answer: Awaited<ReturnType<typeof api>>, retry: Awaited<ReturnType<typeof api>>, heldStatus: Awaited<ReturnType<typeof cleanupStatus>>;
   try {
-    answer = await api('DELETE', `/api/bots/${bot.id}/tasks/${chat.threadId}`);
+    answer = await api('DELETE', taskUrl);
     await fixture.restart(); await proveOwner();
+    retry = await api('DELETE', taskUrl);
+    heldStatus = await cleanupStatus();
+    // A raw read in this process can release SQLite's locks when the descriptor closes.
+    const heldBytes = execFileSync(process.execPath, ['-e', `
+      const { existsSync, readFileSync } = require('node:fs');
+      const [db, token] = process.argv.slice(1);
+      process.stdout.write(String(['', '-wal', '-shm'].some(suffix => existsSync(db + suffix) && readFileSync(db + suffix).includes(token))));
+    `, join(fixture.info.dataDir, 'memcore.db'), tail], { encoding: 'utf8' });
+    expect(heldBytes).toBe('true');
   } finally { reader.exec('COMMIT'); reader.close(); }
   const told = { status: answer.status, memory: (answer.body?.leftovers ?? []).some((item: any) => item?.what === MEMORY_LEFT.what && item?.where === MEMORY_LEFT.where) };
-  await settle(() => coreBytesHolding(tail).length === 0 && coreBytesHolding(word).length === 0);
+  // The checkpoint can remove the bytes before the server clears its cleanup status.
+  await waitForCleanup();
   const after = { postings: postings(`direct:${bot.id}`, word), files: coreBytesHolding(tail), plain: coreBytesHolding(word) };
   expect({ unsettled, indexed, told, ...after })
     .toEqual({ unsettled: 0, indexed: { postings: 1, bytes: true }, told: { status: 200, memory: true }, postings: 0, files: [], plain: [] });
+  expect(retry.status).toBe(200);
+  expect(retry.body.leftovers).toContainEqual(MEMORY_LEFT);
+  expect(deletionNote(retry.body)?.cleanup).toBe('memory');
+  expect(heldStatus).toEqual({ status: 200, body: { cleanup: { memory: true, search: false } } });
+  const clean = await settledDeleteReply(() => api('DELETE', taskUrl));
+  expect(clean.status).toBe(200);
+  expect(deletionNote(clean.body)).toBeNull();
+  await waitForCleanup();
 }, 300000);
 // OTHER-RESTART (Astra cd4b43b1fa High): after a start, the sweep owed for chat A keeps failing; meanwhile the owner deletes chat B and B's own
 // recut proves itself. That proof says nothing of A: the sweep stays owed and, once the fault is gone, A's token leaves with no call from the owner

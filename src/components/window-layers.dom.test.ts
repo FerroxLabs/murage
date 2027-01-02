@@ -135,8 +135,10 @@ it('R3d fixture desktop Settings stays mounted after its General replies settle'
   fixture.state = { ...initialState, appSettingsSection: 'general' };
   try {
     mount(h(LazyOverlay, { name: 'settings', kind: 'window', covers: 'always', onDismiss: vi.fn(), onRetry: vi.fn() }, h(SettingsModal)));
+    await act(async () => { await vi.dynamicImportSettled(); });
     await settle();
     expect(document.querySelector('#settings-search')).not.toBeNull();
+    expect(document.querySelector('[data-testid="about-me-length"]')).not.toBeNull();
     await vi.waitFor(() => expect(document.querySelector('#about-me-heading')).not.toBeNull());
     expect(openLayers()[0].container).toBe(document.querySelector('.settings-dialog'));
   } finally { fixture.desktop = false; }

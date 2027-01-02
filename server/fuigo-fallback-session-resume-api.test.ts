@@ -6,7 +6,7 @@
 // the REAL route (booted server, real fuigoAgent driver, the server's session.started bookkeeping in server/index.ts sessionStartOf) the
 // next message must resume it. Before: the server counted it as the resumed session, the send-replay pool never held its key, and the
 // next message failed closed ("send-replay-changed"), started over and re-ran the memory rebuild: messages 3, 5, 7 ... of every Cloud chat.
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -36,7 +36,7 @@ beforeAll(async () => {
       const { customAcpSupport } = await import(${JSON.stringify(new URL("./drivers/acp/custom.ts", import.meta.url).href)});
       customAcpSupport.fluxReach = () => "elsewhere";
       const data = process.env.MURAGE_DATA_DIR;
-      const env = { FAKE_ACP_LOAD_NULL: '1', FAKE_ACP_UNIQUE_SESSIONS: '1', FAKE_ACP_MCP_READY: '1', FAKE_ACP_MCP_LIST: 'all:ready', FAKE_ACP_RPC_FULL_LOG: join(data, 'fallback-rpc.jsonl') };
+      const env = { FAKE_ACP_LEFT_OUT_FILE: join(data, 'omission'), FAKE_ACP_LOAD_NULL: '1', FAKE_ACP_UNIQUE_SESSIONS: '1', FAKE_ACP_MCP_READY: '1', FAKE_ACP_MCP_LIST: 'all:ready', FAKE_ACP_RPC_FULL_LOG: join(data, 'fallback-rpc.jsonl') };
       const cli = join(data, 'fallback-fuigo.mjs');
       writeFileSync(cli, [
         '#!/usr/bin/env -S node --experimental-strip-types',
@@ -97,7 +97,7 @@ async function newChat(instanceId: string, model: string) {
         .all(threadId, instanceId);
     } finally { db.close(); }
   };
-  return { select, send, births };
+  return { select, send, births, bot, threadId };
 }
 
 describe("a fallback session the engine opened in place of a lost one is resumed by the next message", () => {
@@ -213,3 +213,91 @@ it("both room members load their own previous session and receive each line once
     }
   }
 }, 180_000);
+
+it("only Fuigo's unanswered message omission marks the final answer", async () => {
+  const chat = await newChat("fuigo", model);
+  const sample = join(fixture.info.dataDir, "omission");
+  const kinds = ["unansweredMessage", "questionImages", "history"];
+  for (const kind of kinds) {
+    writeFileSync(sample, kind);
+    await chat.send("Continue the explanation");
+  }
+  expect(readFileSync(sample + ".sent", "utf8").trim().split("\n")).toEqual(kinds);
+  const { messages } = await api("GET", `/api/threads/${chat.threadId}/messages?limit=200`);
+  const replies = messages.filter((row: any) => row.role === "bot" && row.kind === "text");
+  expect(replies.filter((row: any) => row.turnTerminal)).toHaveLength(3);
+  expect(replies.filter((row: any) => row.unansweredMessageLeftOut)).toEqual([replies.find((row: any) => row.turnTerminal)]);
+});
+
+it("reports Fuigo omissions only on the answer that carries them", async () => {
+  const chat = await newChat("fuigo", model);
+  const sample = join(fixture.info.dataDir, "omission");
+  const samples = [
+    // Fuigo 1.0.57 prompt results. A later successful turn reports the earlier unanswered message.
+    { totalTokens: 2001, modelId: "m", projectTrusted: false, leftOut: ["questionImages"] },
+    { totalTokens: 280, modelId: "m", projectTrusted: false, leftOut: ["history", "unansweredMessage"] },
+    { leftOut: ["unknown", "history", "history"] },
+    { leftOut: ["unknown"] },
+    {},
+  ];
+  writeFileSync(sample + ".sent", "");
+  for (const meta of samples) {
+    writeFileSync(sample, JSON.stringify(meta));
+    await chat.send("Continue the explanation");
+  }
+  expect(readFileSync(sample + ".sent", "utf8").trim().split("\n").map(line => JSON.parse(line))).toEqual(samples);
+  const { messages } = await api("GET", `/api/threads/${chat.threadId}/messages?limit=200`);
+  const replies = messages.filter((row: any) => row.role === "bot" && row.kind === "text");
+  const final = replies.filter((row: any) => row.turnTerminal);
+  expect(final.map((row: any) => [row.questionImagesLeftOut, row.historyLeftOut, row.unansweredMessageLeftOut])).toEqual([
+    [true, undefined, undefined], [undefined, true, true], [undefined, true, undefined],
+    [undefined, undefined, undefined], [undefined, undefined, undefined],
+  ]);
+  expect(replies.filter((row: any) => row.questionImagesLeftOut || row.historyLeftOut || row.unansweredMessageLeftOut)).toEqual(final.slice(0, 3));
+});
+
+it("Fuigo continues with conversation text without loading a refused screenshot", async () => {
+  const chat = await newChat("fuigo", model);
+  const { threadId, bot } = chat;
+  await chat.send("earlier fixture context");
+  const file = join(fixture.info.dataDir, "fallback-rpc.jsonl");
+  const frames = () => readFileSync(file, "utf8").trim().split("\n").map(line => JSON.parse(line));
+  const start = frames().length;
+  await api("POST", `/api/bots/${bot.id}/messages`, { threadId, text: "fixture-screen-refusal" });
+  await expect.poll(async () => JSON.stringify((await api("GET", `/api/threads/${threadId}/messages?limit=50`)).messages)
+    .includes("image input is not supported"), { timeout: 30_000 }).toBe(true);
+  await expect.poll(async () => (await api("GET", `/api/bots/${bot.id}`)).bot.busy, { timeout: 30_000 }).toBe(false);
+  const failed = frames().slice(start).filter(row => row.method === "session/prompt");
+  expect(failed).toHaveLength(1);
+  const offset = frames().length;
+  await chat.send("next fixture question");
+  const next = frames().slice(offset);
+  expect(next.filter(row => row.method === "session/load").map(row => row.params.sessionId)).not.toContain(failed[0].params.sessionId);
+  const prompt = next.find(row => row.method === "session/prompt").params.prompt;
+  expect(prompt[0].text).toContain("earlier fixture context");
+  expect(prompt[0].text).toContain("next fixture question");
+}, 120_000);
+
+it("Fuigo continues with conversation text in a room after a refused screenshot", async () => {
+  const { bot } = await api("POST", "/api/bots", { name: "Reader", modelSelection: { instanceId: "fuigo", model } });
+  const { group } = await api("POST", "/api/groups", {
+    name: "Review", memberIds: [bot.id], setup: { bulletin: "", defaultResponder: { kind: "member", botId: bot.id } },
+  });
+  const log = join(fixture.info.dataDir, "fallback-rpc.jsonl");
+  const frames = () => existsSync(log) ? readFileSync(log, "utf8").trim().split("\n").map(line => JSON.parse(line)) : [];
+  const send = async (text: string) => {
+    const start = frames().length;
+    await api("POST", `/api/groups/${group.id}/messages`, { threadId: group.threadId, text });
+    await expect.poll(async () => {
+      const room = (await api("GET", "/api/bots?messages=0")).groups.find((g: any) => g.id === group.id);
+      return !room.working && !room.busyBotId && frames().slice(start).some(row => row.method === "session/prompt");
+    }, { timeout: 30_000 }).toBe(true);
+    return frames().slice(start);
+  };
+  const failed = await send("fixture-room-refusal");
+  const prompts = failed.filter(row => row.method === "session/prompt");
+  expect(prompts).toHaveLength(1);
+  const next = await send("next room question");
+  expect(next.filter(row => row.method === "session/load").map(row => row.params.sessionId)).not.toContain(prompts[0].params.sessionId);
+  expect(next.find(row => row.method === "session/prompt").params.prompt[0].text).toContain("next room question");
+}, 120_000);

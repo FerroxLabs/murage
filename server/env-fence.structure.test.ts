@@ -46,9 +46,31 @@ describe("environment generation structure (Rules 74a, 74d)", () => {
     const body = envPath.slice(envPath.indexOf("export function invalidateEnvCapture("));
     expect(body.slice(0, body.indexOf("\n}\n"))).toMatch(/generation\+\+/);
     expect(envPath).toMatch(/^let generation = 0;$/m);
-    // the let is module-private: no other module can move it; engine-env.ts and the drivers keep no generation of their own
+    // A module or turn counter can shadow the capture generation. Broker-local counters track connections.
     expect(envPath).not.toMatch(/export let generation/);
-    for (const file of ["engine-env.ts", ...DRIVERS]) expect(stripComments(read(file)), file).not.toMatch(/\bgeneration\s*(\+\+|\+=|=[^=])/);
+    for (const file of ["engine-env.ts", ...DRIVERS]) {
+      const sf = ts.createSourceFile(file, read(file), ts.ScriptTarget.Latest, true);
+      const visit = (node: ts.Node) => {
+        const counter = /^(envGeneration|generation)$/;
+        if (ts.isVariableDeclaration(node) && counter.test(node.name.getText(sf))) {
+          const fn = enclosingFunction(node);
+          expect(fn && !isTurnScope(fn, sf), `${file}:${lineOf(sf, node)}`).toBe(true);
+        }
+        // A field can be updated in a method that never spawns the engine itself.
+        const target = ts.isPostfixUnaryExpression(node) || (ts.isPrefixUnaryExpression(node)
+          && (node.operator === ts.SyntaxKind.PlusPlusToken || node.operator === ts.SyntaxKind.MinusMinusToken)) ? node.operand
+          : ts.isBinaryExpression(node) && node.operatorToken.kind >= ts.SyntaxKind.FirstAssignment
+            && node.operatorToken.kind <= ts.SyntaxKind.LastAssignment ? node.left : undefined;
+        const key = ts.isPropertyDeclaration(node) ? node.name
+          : target && ts.isPropertyAccessExpression(target) ? target.name
+          : target && ts.isElementAccessExpression(target) ? target.argumentExpression : undefined;
+        if (key && (ts.isIdentifier(key) || ts.isStringLiteral(key))) {
+          expect(key.text, `${file}:${lineOf(sf, node)}`).not.toMatch(counter);
+        }
+        ts.forEachChild(node, visit);
+      };
+      visit(sf);
+    }
   });
 
   it("has no other way to drop the capture or the checks", () => {

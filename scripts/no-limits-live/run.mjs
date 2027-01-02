@@ -338,6 +338,7 @@ async function seed(fixture, engine, spec) {
   }
   mkdirSync(join(cwd, 'dir')); writeFileSync(join(cwd, 'dir', 'sample.txt'), 'fixture\n');
   writeFileSync(join(cwd, 'notes.txt'), 'before\n'); writeFileSync(join(cwd, 'temp.txt'), 'temporary\n');
+  if (spec.id === 'cd') return cwd;
   await scenarioGit(['init', '-q', '-b', 'main'], cwd, fixture.gitEnv);
   await scenarioGit(['config', '--local', 'user.name', 'No limits fixture'], cwd, fixture.gitEnv);
   await scenarioGit(['config', '--local', 'user.email', 'fixture@example.invalid'], cwd, fixture.gitEnv);

@@ -148,6 +148,11 @@ describe("parsePiCatalog", () => {
 });
 
 describe("buildMcpServers", () => {
+  it("constructor is an owner mount, not a built-in", () => {
+    const custom = { constructor: { command: "node", args: [], env: {} } };
+    const servers = buildMcpServers({ threadId: "fixture", text: "hi", integrations: { custom } });
+    expect(Object.keys(servers ?? {})).toEqual(["constructor"]);
+  });
   it("P2 mounts the built-in browser with its own identity and reserves its name", () => {
     const browser = {command:"node",args:["browser-proxy"],env:{MURAGE_BROWSER_TOKEN:"fixture"}};
     const turn = {threadId:"p2",text:"browse",integrations:{browser}};
@@ -581,6 +586,47 @@ describe("PiDriver turns (fake CLI)", () => {
           .map((line) => JSON.parse(line) as { setModel?: { provider: string; modelId: string }; prompt?: boolean })
       : [];
   const turnEventTypes = (turnId: string) => recorder.events.filter((e) => e.turnId === turnId).map((e) => e.type);
+
+  it.each(["model", "team::model", "team/model"])("selection at startup on Pi for %s", async model => {
+    const home = mkdtempSync(join(tmpdir(), "pi-start-"));
+    const id = "srv_abcdef012345";
+    let removed = false;
+    const server = createServer((req, res) => {
+      if (req.url === "/props") { writeLocalServers([]); removed = true; }
+      res.end("{}");
+    });
+    await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+    try {
+      configureLocalServerStore(join(home, "data"));
+      await create(undefined, { HOME: home, USERPROFILE: home, MURAGE_PROBE_LOCAL_INJECT: "1" });
+      writeLocalServers([{ id, name: "Fixture", kind: "llamacpp", apiBase: `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`, createdAt: 1, updatedAt: 1 }]);
+      const threadId = newId();
+      const { turnId } = await instance.adapter.sendTurn({ cwd: fixtureBotFolder(), threadId, text: "hi", model: encodeInjectId(id, model) });
+      const done = await recorder.until(e => e.type === "turn.completed" && e.turnId === turnId);
+      expect(removed).toBe(true);
+      expect(outboundCommands(threadId)).not.toContain("prompt");
+      expect(done).toMatchObject({ ok: false });
+      expect(recorder.events.find(e => e.type === "runtime.error")).toMatchObject({ message: expect.stringContaining(model) });
+    } finally {
+      configureLocalServerStore(null);
+      clearLocalContextCacheForTests();
+      await new Promise<void>(resolve => server.close(() => resolve()));
+      removeTempDirSync(home);
+    }
+  });
+
+  it.each(["team::model", "team/model"])("selection at startup on Pi with a different reply for %s", async model => {
+    const home = mkdtempSync(join(tmpdir(), "pi-start-"));
+    try {
+      await create(undefined, { HOME: home, USERPROFILE: home, FAKE_PI_SET_MODEL: "different" });
+      const threadId = newId();
+      const { turnId } = await instance.adapter.sendTurn({ cwd: fixtureBotFolder(), threadId, text: "hi", model: encodeInjectId("omlx", model) });
+      const done = await recorder.until(e => e.type === "turn.completed" && e.turnId === turnId);
+      expect(outboundCommands(threadId)).toEqual(["new_session", "set_model"]);
+      expect(done).toMatchObject({ ok: false });
+      expect(recorder.events.find(e => e.type === "runtime.error")).toMatchObject({ message: expect.stringContaining(model) });
+    } finally { removeTempDirSync(home); }
+  });
 
   it("fails before the prompt when pi rejects the selected model", async () => {
     const dump = join(mkdtempSync(join(tmpdir(), "murage-pi-model-reject-")), "dump.jsonl");
@@ -1589,13 +1635,17 @@ describe("PiDriver turns (fake CLI)", () => {
         mkdirSync(join(home, ".pi", "agent"), { recursive: true });
         writeFileSync(join(home, ".pi", "agent", "models.json"), JSON.stringify({ providers: { [id]: { models: [{ id: model, name: model, ...row }] } } }));
       }
-      await create(undefined, { HOME: home, USERPROFILE: home, MURAGE_PROBE_LOCAL_INJECT: "1" });
+      const dump = join(home, "selection.jsonl");
+      await create(undefined, { HOME: home, USERPROFILE: home, MURAGE_PROBE_LOCAL_INJECT: "1", FAKE_PI_DUMP: dump });
       const { turnId } = await instance.adapter.sendTurn({ cwd: fixtureBotFolder(), threadId: `t-maxtok-${newId()}`, text: "hi", model: encodeInjectId(id, model) });
       await recorder.until((e) => e.type === "turn.completed" && e.turnId === turnId);
       const written = JSON.parse(readFileSync(join(home, ".pi", "agent", "models.json"), "utf8")) as {
         providers: Record<string, { models: Array<{ id: string; contextWindow: number; maxTokens: number }> }>;
       };
-      const entry = written.providers[id]!.models.find((m) => m.id === model);
+      const selected = row ? `${id}-2` : id;
+      expect(readFileSync(dump, "utf8").trim().split("\n").map(line => JSON.parse(line).setModel)).toContainEqual({ provider: selected, modelId: model });
+      if (row) expect(written.providers[id]).toStrictEqual({ models: [{ id: model, name: model, ...row }] });
+      const entry = written.providers[selected]!.models.find((m) => m.id === model);
       expect({ contextWindow: entry?.contextWindow, maxTokens: entry?.maxTokens }).toEqual({ contextWindow: window ?? nCtx ?? 131_072, maxTokens: expected }); // PIMAXTOK-row
     } finally {
       configureLocalServerStore(null);
@@ -1709,11 +1759,12 @@ describe("ensurePiInjectModel", () => {
         },
       }),
     );
+    const before = JSON.parse(readFileSync(join(home, ".pi/agent/models.json"), "utf8")).providers.omlx;
     const split = ensurePiInjectModel("omlx::MiniMax-M3-4bit", { HOME: home });
-    expect(split).toEqual({ provider: "omlx", modelId: "MiniMax-M3-4bit" });
+    expect(split).toEqual({ provider: "omlx-2", modelId: "MiniMax-M3-4bit" });
     const written = JSON.parse(readFileSync(join(home, ".pi", "agent", "models.json"), "utf8")) as {
       providers: {
-        omlx: {
+        [id: string]: {
           baseUrl: string;
           api: string;
           apiKey: string;
@@ -1724,7 +1775,9 @@ describe("ensurePiInjectModel", () => {
     expect(written.providers.omlx.baseUrl).toBe("http://127.0.0.1:8080/v1");
     expect(written.providers.omlx.api).toBe("openai-completions");
     expect(written.providers.omlx.apiKey).toBe("omlx");
-    expect(written.providers.omlx.models.map((m) => m.id)).toEqual(["keep-me", "MiniMax-M3-4bit"]);
+    expect(written.providers.omlx).toStrictEqual(before);
+    expect(written.providers["omlx-2"]).toMatchObject({ baseUrl: before.baseUrl, apiKey: before.apiKey, models: [{ id: "MiniMax-M3-4bit" }] });
+    expect(Object.values(written.providers).flatMap(provider => provider.models.map(m => m.id))).toEqual(["keep-me", "MiniMax-M3-4bit"]);
     expect(written.providers.omlx.models[0]).toMatchObject({ id: "keep-me", contextWindow: 8192 });
   });
 

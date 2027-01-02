@@ -1,6 +1,8 @@
 import { it, expect } from "vitest";
 import { spawnBoundProxy, boundProxyState } from "../testing/bound-proxy-fixture.ts";
-import { mkdtempSync, writeFileSync, readFileSync, existsSync, unlinkSync } from "node:fs";
+import { chmodSync, copyFileSync, mkdtempSync, writeFileSync, readFileSync, existsSync, unlinkSync } from "node:fs";
+import { once } from "node:events";
+import { createInterface } from "node:readline";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -136,11 +138,16 @@ it.each(["remote", "vpsRelay"] as const)("renderer compatibility: Claude rendere
     writeFileSync(rig.manifest, JSON.stringify(manifest));
     const env = { MURAGE_MCP_LISTED_FILE: "/not-mounted/generation.proxy", MURAGE_MCP_LISTED_URL: publication.endpoint,
       ...(kind === "remote" ? { MURAGE_HARNESS_URL: origin, MURAGE_MCP_TOKEN: publication.token } : { MURAGE_CONTROL_URL: origin, MURAGE_CONTROL_TOKEN: publication.token }) };
-    const mcp = cloudRenderMcp({ fixture: { command: process.execPath, args: kind === "remote" ? [SPAWNED_PROXIES.remoteMcp, "--server", "fixture"] : [SPAWNED_PROXIES.vpsRelayMcp], env } });
-    const plan = rig.plan(rig.request("claudeAgent", { render: { mcp } }), { set: { NODE: process.execPath } });
+    // The test runner's Node may live under a group-writable tool cache.
+    const node = join(rig.root, "bin", "node");
+    copyFileSync(process.execPath, node);
+    chmodSync(node, 0o755);
+    const mcp = cloudRenderMcp({ fixture: { command: node, args: kind === "remote" ? [SPAWNED_PROXIES.remoteMcp, "--server", "fixture"] : [SPAWNED_PROXIES.vpsRelayMcp], env } });
+    const plan = rig.plan(rig.request("claudeAgent", { render: { mcp } }), { set: { NODE: node } });
     expect(plan.error).toBeUndefined();
     const config = Object.values(plan.ok!.files).map(text => { try { return JSON.parse(text); } catch { return null; } }).find(value => value?.mcpServers?.fixture);
     const descriptor = config.mcpServers.fixture;
+    expect(descriptor.command).toBe(node);
     expect(descriptor.env.MURAGE_MCP_LISTED_URL).toBe(publication.endpoint);
     expect(descriptor.args[0]).toBe(bundled);
     const release = join(rig.root, "release"), held = join(rig.root, "held"), preload = join(rig.root, "hold.mjs");
@@ -200,7 +207,7 @@ it.each(["remote", "vpsRelay"] as const)("renderer compatibility: Claude rendere
   }
 }, 60000);
 
-it("VPS outer bridge charges each raw UTF-8 frame before final delivery", async () => {
+it("VPS outer bridge charges each raw UTF-8 frame before final delivery", async ({ signal }) => {
   const root = mkdtempSync(join(tmpdir(), "vps-raw-charge-"));
   const charges = join(root, "charges.jsonl"), preload = join(root, "observe.mjs");
   writeFileSync(preload, `import { appendFileSync } from 'node:fs';
@@ -221,32 +228,35 @@ globalThis.fetch = async function(input, init) {
     rawBytes.push(Buffer.byteLength(response + "\n"));
     socket.send(response);
   }));
+  const connected = once(ws, "connection", { signal });
   const child = await spawnBoundProxy("vpsRelayMcp", process.execPath, ["--import", preload, fileURLToPath(new URL("./vps-relay-mcp.ts", import.meta.url))], {
     env: { MURAGE_CONTROL_URL: `http://127.0.0.1:${(ws.address() as { port: number }).port}`, MURAGE_CONTROL_TOKEN: "fixture-token" },
   });
-  const frames: any[] = []; let buffered = "";
-  child.stdout.on("data", chunk => {
-    buffered += chunk; let newline: number;
-    while ((newline = buffered.indexOf("\n")) >= 0) { frames.push(JSON.parse(buffered.slice(0, newline))); buffered = buffered.slice(newline + 1); }
-  });
+  const output = createInterface({ input: child.stdout, signal });
+  const frames = output[Symbol.asyncIterator]();
   try {
+    await connected;
     for (let id = 0; id < 3; id++) {
       child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method: "initialize" }) + "\n");
-      await expect.poll(() => frames.length).toBe(id + 1);
-      expect(frames[id]).toMatchObject({ id, result: { serverInfo: { name: "fixture-é" } } });
+      const frame = await frames.next();
+      expect(frame.done, "the bridge delivered the reply").toBe(false);
+      expect(JSON.parse(frame.value!)).toMatchObject({ id, result: { serverInfo: { name: "fixture-é" } } });
       const debits = readFileSync(charges, "utf8").trim().split("\n").map(line => JSON.parse(line));
       expect(debits.every(row => row.pipe === false)).toBe(true);
       expect(debits.filter(row => row.bytes === rawBytes[id])).toHaveLength(1);
     }
     expect(boundProxyState(child)).toEqual({ sealed: false, refusals: 0 });
+    child.stdin.end();
+    expect((await frames.next()).done, "the bridge delivered exactly three replies").toBe(true);
   } finally {
+    output.close();
     child.kill(); for (const socket of ws.clients) socket.terminate();
     await new Promise<void>(resolve => ws.close(() => resolve()));
     removeTempDirSync(root);
   }
 });
 
-it("VPS raw pipe refuses a WebSocket message carrying multiple JSON-RPC lines", async () => {
+it("VPS raw pipe refuses a WebSocket message carrying multiple JSON-RPC lines", async ({ signal }) => {
   const ws = new WebSocketServer({ host: "127.0.0.1", port: 0 });
   await new Promise<void>(resolve => ws.once("listening", resolve));
   ws.on("connection", socket => socket.on("message", raw => {
@@ -255,15 +265,20 @@ it("VPS raw pipe refuses a WebSocket message carrying multiple JSON-RPC lines", 
     socket.send(frame + "\n" + frame);
     socket.send(frame); // Already queued transport work must stop with the invalid message.
   }));
+  const connected = once(ws, "connection", { signal });
   const child = await spawnBoundProxy("vpsRelayMcp", process.execPath, [fileURLToPath(new URL("./vps-relay-mcp.ts", import.meta.url))], {
     env: { MURAGE_CONTROL_URL: `http://127.0.0.1:${(ws.address() as { port: number }).port}`, MURAGE_CONTROL_TOKEN: "fixture-token" },
   });
   let delivered = "";
   child.stdout.on("data", chunk => { delivered += chunk; });
   try {
+    await connected;
+    const terminal = once(child, "message", { signal });
+    const closed = once(child.stdout, "end", { signal });
     child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: 0, method: "initialize" }) + "\n");
     // MAIN RULING INT-CONFLICT-DEFAULT, legacy proxy consumers: 50e3a4474c adds the authenticated terminal receipt.
-    await expect.poll(() => boundProxyState(child)).toEqual({ sealed: true, refusals: 1,
+    await Promise.all([terminal, closed]);
+    expect(boundProxyState(child)).toEqual({ sealed: true, refusals: 1,
       terminal: { jsonrpc: "2.0", id: null, error: { code: -32099, message: LEDGER_REFUSAL_LINE,
         data: { code: "MEMORY_CONTEXT_REVOKED", terminal: true } } } });
     expect(delivered).toBe("");

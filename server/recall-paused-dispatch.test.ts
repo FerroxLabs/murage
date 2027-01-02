@@ -2,10 +2,11 @@
 // GrokBuild Critical 2 at dispatch: once the owner pauses memory, a retained session that already carried recall must not be resumed.
 // The first paused turn, direct or in a room, replaces it for 'held-session-holds-recall'; later paused turns keep the replacement.
 import {expect,it} from 'vitest';
+import {readFileSync} from 'node:fs';
 import {proofWorld} from './session-proof-world.ts';
 
 for(const engine of ['claude','acp'] as const)for(const venue of ['direct','room'] as const)it(`C2 dispatch ${engine} ${venue}: a paused turn replaces a session that carried recall, then keeps the replacement`,async()=>{
- const w=await proofWorld(engine,'none');
+ const w=await proofWorld(engine,'none',"process.env.FAKE_CLAUDE_DUMP_EACH_TURN='1';");
  try {
   const bot=await w.bot(),room=venue==='room'?(await w.api('POST','/api/groups',{name:'Fixture room',memberIds:[bot.id],setup:{bulletin:'',defaultResponder:{kind:'member',botId:bot.id}}})).group:undefined;
   const thread=room?.threadId??bot.threadId;
@@ -30,13 +31,27 @@ for(const engine of ['claude','acp'] as const)for(const venue of ['direct','room
   // Direct: the paused rule decides. Room: the session-lineage verdict is still 'checking' at that turn and refuses first
   // (fail-closed, seen with capture settled or not); the room paused rule itself is proven in memory/recall-paused-privacy.test.ts.
   expect(first[0]).toMatch(venue==='room'?/ reason=room-memory-paused (held-session-holds-recall|checking)$/:/ reason=memory-paused held-session-holds-recall$/);
-  const started=(from:number)=>w.log().slice(from).split('\n').filter(l=>l.includes(`claude first-token thread=${thread} `));
-  if(engine==='claude')expect(started(at)).toEqual([expect.stringContaining(' resumed=false ')]);
   const cursors=w.read(db=>db.prepare('SELECT native_session FROM memory_session_lineage WHERE thread_id=?').all(thread).map(r=>String(r.native_session)));
   expect(cursors.some(s=>s!==carried)).toBe(true);
   const kept=w.log().length;
   await send('Paused ordinary turn 2.');await send('Paused ordinary turn 3.');
   expect(resets(kept)).toEqual([]);
-  if(engine==='claude')expect(started(kept)).toEqual([expect.stringMatching(/process=reused|resumed=true/),expect.stringMatching(/process=reused|resumed=true/)]);
+  if(engine==='claude'){
+   const dumps=readFileSync(w.fixture.fixtureDumpLogPath,'utf8').trimEnd().split('\n')
+    .map(line=>JSON.parse(line) as {argv:string[];pid:number;prompt:unknown});
+   const prompt=(n:number)=>dumps.find(dump=>JSON.stringify(dump.prompt)?.includes(`Paused ordinary turn ${n}.`));
+   const replacement=prompt(1);
+   expect(replacement?.argv.includes('--resume')).toBe(false);
+   expect(replacement?.argv.includes('--session-id')).toBe(true);
+   const newSession=replacement!.argv[replacement!.argv.indexOf('--session-id')+1];
+   expect(newSession).toBeTruthy();
+   expect(newSession).not.toBe(carried);
+   for(const n of [2,3]){
+    const next=prompt(n);
+    expect(next,`engine received paused turn ${n}`).toBeDefined();
+    const resume=next!.argv.indexOf('--resume');
+    expect(next!.pid===replacement!.pid||resume>=0&&next!.argv[resume+1]===newSession).toBe(true);
+   }
+  }
  }finally{await w.fixture.close();}
 },240000);

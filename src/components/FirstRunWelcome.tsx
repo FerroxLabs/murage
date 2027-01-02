@@ -36,7 +36,7 @@ export function FirstRunWelcome() {
   const [leaving, setLeaving] = useState(false);
   const still = useLockupReducedMotion();
   const button = useRef<HTMLButtonElement>(null);
-  const show = welcomeShouldShow(view, seen);
+  const show = !view?.shortStart && welcomeShouldShow(view, seen);
 
   // The rule is the current one: if the view stops being a first run (or hello is answered) the welcome goes with it.
   const visible = show;

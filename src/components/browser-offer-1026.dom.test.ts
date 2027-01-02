@@ -4,14 +4,22 @@
 // q1026-browser-offer (B1, MAIN-RULING BROWSER SWARM n4:13493; DESIGN-JOURNEY-1024 sections 0C, 5, 7). Owners: these rows and the two UI
 // pieces = q1026-browser-offer; the line and the grant are written by the server (witnesses O1-O2c in server/journey-ladder-1025-api.test.ts).
 // U1: the request's server-written line under a mounted ChatView, with the one-click OK and the screen helper in the same row; U2: the
-// per-bot switch "Can use your browser" on the real Computer & browser page card. Only the store hook and its api (the network) are replaced.
+// per-bot switch "Can use your browser" on the real Browser page. Only the store hook and its api (the network) are replaced.
 import { act, createElement as h } from "react";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
+import { setLocale } from "../lib/i18n";
+import "../lib/settings-copy";
 import { cleanup, installDOMHarness, mount, settle } from "../testing/dom-harness";
 import { initialState, type AppState, type Bot } from "../state/store";
 import { teachConfig, teachGateOn } from "../testing/teach-gate-fixture";
 
-const fixture = vi.hoisted(() => ({ state: {} as AppState, dispatch: vi.fn(), api: vi.fn(async () => ({})) }));
+const fixture = vi.hoisted(() => ({
+  state: {} as AppState,
+  dispatch: vi.fn(),
+  api: vi.fn(async (path: string) => path === "/api/bots/dax/browser-extension"
+    ? { profiles: [], bindings: [], helper: { running: false }, storeUrl: null }
+    : {}),
+}));
 vi.mock("@/state/store", async (original) => ({
   ...(await original<typeof import("../state/store")>()),
   useStore: () => ({ state: fixture.state, dispatch: fixture.dispatch, refreshInstances: vi.fn(async () => {}), refreshAfterKey: vi.fn() }),
@@ -29,7 +37,8 @@ vi.mock("./ChatHeader", () => ({ ChatHeader: () => null }));
 vi.mock("./PendingApprovalQueue", () => ({ PendingApprovalQueue: () => null }));
 vi.mock("./PushToTalk", () => ({ PushToTalk: () => null, browserPushToTalkFacts: () => ({}) }));
 const { ChatView } = await import("./ChatView");
-const { computerCards } = await import("./settings/pages/ComputerPage");
+const { default: BrowserPage } = await import("./settings/pages/BrowserPage");
+const browserPageProps = { page: "browser", mode: "simple", desktop: true, cloud: false, anchor: null } as const;
 
 const HELPER = "Includes your screen as a last resort.";
 let restore: () => void;
@@ -76,11 +85,12 @@ it("U1b the confirmation's Undo puts the grant back to not decided", async () =>
   expect(patches(), "U1b Undo did not clear the grant").toEqual([{ chrome: null }]);
 });
 
-it("U2 Settings > Computer & browser: each bot has one switch Can use your browser; unset shows Off with both helpers, a click stores On, On flips to Off", async () => {
+it("U2 Settings > Browser: each bot has one switch Can use your browser; unset shows Off with both helpers, a click stores On, On flips to Off", async () => {
   const unset = daxWith({});
   fixture.state = { ...initialState, bots: [unset], instances: [], config: teachConfig(teachGateOn()) as AppState["config"] };
-  const card = computerCards(fixture.state.bots).find((entry) => entry.id === "companion.browser")!;
-  const first = mount(h(() => card.render()));
+  const first = mount(h(BrowserPage, browserPageProps));
+  await settle();
+  await click(Array.from(first.container.querySelectorAll("button")).find(button => button.textContent?.trim() === "1 bot") ?? null);
   const row = first.container.querySelector('[data-testid="browser-grant-dax"]');
   expect(row?.textContent ?? "", "U2 no per-bot switch on the page").toContain("Can use your browser");
   expect(row!.textContent).toContain("Dax asks the first time a site needs it.");
@@ -92,11 +102,32 @@ it("U2 Settings > Computer & browser: each bot has one switch Can use your brows
   first.unmount();
   fixture.api.mockClear();
   fixture.state = { ...fixture.state, bots: [daxWith({ chrome: "on" })] };
-  const second = mount(h(() => card.render()));
+  const second = mount(h(BrowserPage, browserPageProps));
+  await settle();
+  await click(Array.from(second.container.querySelectorAll("button")).find(button => button.textContent?.trim() === "1 bot") ?? null);
   const on = second.container.querySelector('[data-testid="browser-grant-dax"] button[role="switch"]');
   expect(on?.getAttribute("aria-checked")).toBe("true");
   await click(on);
   // Off goes through the route the paired phone may use too (POST browser-off), never the desktop-only PATCH (Astra r3 p1).
-  const writes = (fixture.api.mock.calls as unknown as [string, RequestInit | undefined][]).map(([path, init]) => `${init?.method ?? "GET"} ${path}`).filter((call) => call.includes("/api/bots/dax"));
+  const writes = (fixture.api.mock.calls as unknown as [string, RequestInit | undefined][])
+    .filter(([path, init]) => path.startsWith("/api/bots/dax") && init?.method && init.method !== "GET")
+    .map(([path, init]) => `${init?.method} ${path}`);
   expect(writes, "U2 the switch did not turn Off through the phone-safe route").toEqual(["POST /api/bots/dax/browser-off"]);
+});
+
+it("opens the Browser grant with a German accessible name and stores the same grant", async () => {
+  await setLocale("de");
+  try {
+    fixture.state = { ...initialState, bots: [daxWith({})], instances: [], config: teachConfig(teachGateOn()) as AppState["config"] };
+    const { container } = mount(h(BrowserPage, browserPageProps));
+    await settle();
+    await click(Array.from(container.querySelectorAll("button")).find(button => button.textContent?.trim() === "1 Bot") ?? null);
+    const row = container.querySelector('[data-testid="browser-grant-dax"]');
+    const control = row?.querySelector('button[role="switch"]');
+    expect(control?.getAttribute("aria-label")).toBe("Dax: Darf deinen Browser verwenden");
+    await click(control ?? null);
+    expect(patches()).toEqual([{ chrome: "on" }]);
+  } finally {
+    await setLocale("en");
+  }
 });

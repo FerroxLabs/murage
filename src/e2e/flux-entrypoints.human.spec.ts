@@ -66,7 +66,16 @@ test.beforeAll(async () => {
   });
   await server.listen(0);const address=server.httpServer!.address();if(!address||typeof address==='string')throw Error('No fixture port');origin=`http://127.0.0.1:${address.port}`;
 });
-test.beforeEach(async ({page}) => { writes=[];failStatus=false;boxConfigured=false;pageErrors=[];page.on('pageerror',error=>pageErrors.push(error.message));await page.route('https://**/*',route=>route.abort()); });
+test.beforeEach(async ({page}) => {
+  writes=[];failStatus=false;boxConfigured=false;pageErrors=[];page.on('pageerror',error=>pageErrors.push(error.message));
+  await page.route('https://**/*',route=>route.abort());
+  await page.route('**/api/memory/action', route => {
+    const request = route.request();
+    const body = request.method() === 'POST' && request.postDataJSON();
+    if (body?.action !== 'waiting-summary' || Object.keys(body).length !== 1) return route.fallback();
+    return route.fulfill({ json: { subjects: [], total: 0, later: 0 } });
+  });
+});
 test.afterEach(()=>{expect(pageErrors).toEqual([]);});
 test.afterAll(async()=>{await server?.close();if(cache)safeWipeSync(cache);});
 
@@ -91,12 +100,12 @@ test('Models Flux paste navigates without saving or carrying the pasted key',asy
   const key='sk-flux-'+ 'F'.repeat(40);
   await page.getByLabel('Paste keys to look through').fill(`FLUX_API_KEY=${key}\nBOX_TOKEN=box_${'c'.repeat(32)}`);
   await page.getByRole('button',{name:'Look for keys',exact:true}).click();
-  await expect(page.getByText('Manage Flux Router in Models.',{exact:false})).toBeVisible();
+  await expect(page.getByText('Manage Flux Router on its own page.',{exact:false})).toBeVisible();
   expect(writes).toEqual([]);
-  // The pasted Flux row's own button: the Models page can also show the Fuigo engine's "Open Flux Router in Models"
+  // The pasted Flux row's own button: the Models page can also show the Fuigo engine's "Open Flux Router"
   // (EngineSetup's FluxKeyCard) while Fuigo waits on a key, so the name alone is not one element.
   const fluxPasteRow=page.getByTestId('paste-key-row').filter({hasText:'FLUX_API_KEY'});
-  await fluxPasteRow.getByRole('button',{name:'Open Flux Router in Models',exact:true}).click();
+  await fluxPasteRow.getByRole('button',{name:'Open Flux Router',exact:true}).click();
   await expect(page.getByRole('alert').filter({hasText:'Save or dismiss the other pasted keys'})).toBeVisible();
   await expect(page.getByTestId('paste-key-row')).toHaveCount(2);
   // nothing moved: the cursor stays with the pasted keys
@@ -105,7 +114,7 @@ test('Models Flux paste navigates without saving or carrying the pasted key',asy
   await page.screenshot({path:testInfo.outputPath('tools-pending-keys-390.png')});
   await page.getByTestId('paste-key-row').filter({hasText:'BOX_TOKEN'}).getByRole('button',{name:'Ignore',exact:true}).click();
   await expect(page.getByTestId('paste-key-row')).toHaveCount(1);
-  await fluxPasteRow.getByRole('button',{name:'Open Flux Router in Models',exact:true}).click();
+  await fluxPasteRow.getByRole('button',{name:'Open Flux Router',exact:true}).click();
   await expect(page.getByLabel('Flux Router key',{exact:true})).toHaveValue('');
   await expect(page.getByLabel('Flux Router key',{exact:true})).toBeFocused();
   expect(writes).toEqual([]);expect(await page.content()).not.toContain(key);
@@ -150,7 +159,7 @@ test('ambiguous nonFlux keys retain provider choice; failure has no legacy Flux 
   await page.getByRole('button',{name:'Add connection',exact:true}).click();
   await expect.poll(()=>writes.length).toBe(1);
   expect(writes[0].body).toMatchObject({action:'create',preset:'openai'});
-  await page.locator('[data-settings-page-body]').getByRole('button',{name:'Set in Advanced',exact:true}).click();
+  await page.locator('#advanced-mode-heading').click();
   failStatus=true;await page.getByRole('button',{name:'Refresh connections',exact:true}).click();
   await expect(page.getByText('Flux Router setup is unavailable.',{exact:false})).toBeVisible();
   await expect(page.getByLabel('Flux Router key',{exact:true})).toBeDisabled();

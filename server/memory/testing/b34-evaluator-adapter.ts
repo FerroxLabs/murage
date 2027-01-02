@@ -704,15 +704,18 @@ async function runQ14(ctx: B34AdapterContext): Promise<AdapterArtifactsFor<"Q14"
     `base instruction restored as a new revision ${flag(routine9?.prompt === routineBase && K !== L && K !== B0)}; entry rollbackOf base without evidence ${flag(rollbackEntry?.rollbackOf === B0 && rollbackEntry?.evidence === undefined)}; other ${ROUTINE_FIELDS.length} fields unchanged ${flag(routineFields(routine9) === FIELDS0)}`);
 
   // D6. A post-rollback routine run pins the rollback revision.
+  // The Run now route returns the prior manual run within its one-second repeat window.
+  await ctx.until("Q14 prior manual run is outside the repeat window", () => Date.now() - run2.createdAt >= 1_000 ? true : undefined);
   const run3 = await runRoutine(ctx, state, routineId, "Q14 post rollback routine run completed", diag);
   const R3: string = run3.threadId;
   const r3Pin = await waitPin(ctx, botB.id, R3, "Q14 post rollback routine run pinned", diag);
   const r3Bundle = bundleAt(ctx.dataDir, botB.id, R3, r3Pin.bundleId);
   const r1Later = { bundle: bundleAt(ctx.dataDir, botB.id, R1, R1_BUNDLE) }, r2Later = { bundle: bundleAt(ctx.dataDir, botB.id, R2, r2Pin.bundleId) };
-  gate(ctx, "q14-routine-post-rollback-run-uses-rollback", run3.instructionRevision === K && run3.prompt === routineBase && run3.instructionEvidence === undefined
+  gate(ctx, "q14-routine-post-rollback-run-uses-rollback", run3.id !== run2.id
+    && run3.instructionRevision === K && run3.prompt === routineBase && run3.instructionEvidence === undefined
     && r3Bundle?.routine?.id === routineId && r3Bundle.routine.instructionRevision === K && R3 === R1 && r1Later.bundle?.routine?.instructionRevision === B0
     && r2Later.bundle?.routine?.instructionRevision === L,
-    `post-rollback run uses rollback revision ${flag(run3.instructionRevision === K && run3.prompt === routineBase)}; run bundle pins it ${flag(r3Bundle?.routine?.instructionRevision === K)}; earlier runs kept base and published ${flag(r1Later.bundle?.routine?.instructionRevision === B0 && r2Later.bundle?.routine?.instructionRevision === L)}`);
+    `new run ${flag(run3.id !== run2.id)}; post-rollback run uses rollback revision ${flag(run3.instructionRevision === K && run3.prompt === routineBase)}; run bundle pins it ${flag(r3Bundle?.routine?.instructionRevision === K)}; earlier runs kept base and published ${flag(r1Later.bundle?.routine?.instructionRevision === B0 && r2Later.bundle?.routine?.instructionRevision === L)}`);
 
   // D7. Later turns settle; their reviews are never evaluated.
   await stalled(ctx, "Q14 later turns and reviews quiesced", async () => {

@@ -39,8 +39,13 @@ export function recallViewHasScope(db: DatabaseSync, view: RecallViewHandle, sco
   const held=scopeSetOf(view);
   if(!held)return false;
   counters.membershipProbes++;
-  return held.epoch===recallAuthorityEpoch(db) && recallScopesHave(held.set,scope,lineage,personOnly);
+  if(held.epoch!==recallAuthorityEpoch(db))return false;
+  if(personOnly)return recallScopesHave(held.set,scope,lineage,true);
+  return held.set.scopes.includes(scope)||lineage&&held.set.lineage.includes(scope)||recallViewLateScope(view,scope);
 }
+const lateByView = new WeakMap<RecallViewHandle, (scope: string) => boolean>();
+export function bindRecallViewLate(view: RecallViewHandle, allows: (scope: string) => boolean): void { lateByView.set(view,allows); }
+export function recallViewLateScope(view: RecallViewHandle, scope: string): boolean { return lateByView.get(view)?.(scope)===true; }
 /** H218 (q1026-scopememo): whether the access a lineage audience was issued from (policy.ts memoryAccess, lineageReaderAudience; the person
  *  reader of preparationLineageAudience by its roster seat) is still live, by its
  *  view handle: an issued handle is frozen (oneindex.ts scopeSetHandle) and freezeLineageReader keeps a frozen handle as it is, so every

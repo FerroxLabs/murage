@@ -50,6 +50,7 @@ async function withServer(env: Record<string, string>, reply: string, run: (h: {
     env: { ...(process.env.PATH ? { PATH: process.env.PATH } : {}), HOME: home, USERPROFILE: home, TZ: "UTC", MURAGE_PORT: String(port), MURAGE_WEBHOOK_PORT: String(port + 1), MURAGE_DEV_DESKTOP_SECRET: SECRET, ...env },
     stdio: ["ignore", "pipe", "pipe"],
   });
+  child.stdout!.resume(); // unread, a full pipe stops the server on Windows
   child.stderr!.on("data", (chunk) => (stderr += chunk));
   const api = async (method: string, path: string, body?: unknown) => {
     const res = await fetch(`${base}${path}`, { method, headers: { ...HEADERS, ...(body === undefined ? {} : { "content-type": "application/json" }) }, body: body === undefined ? undefined : JSON.stringify(body) });
@@ -99,10 +100,11 @@ posixOnly("C04 a bot recalls its own reply from the previous chat", () => {
       const bot = await create("Recall Wren");
       await turn(bot, ASK);
       // MAIN r1263: the owner's own chat is verbatim. Readers without owner proof get the shared text.
+      // RE-PINNED 1.0.29 (MAIN r2304): the owner reads every word as written, and only a clear key is masked in place
       const path = `/api/threads/${bot.threadId}/messages?limit=200`;
       const lines = (await api("GET", path)).body.messages as Array<{ id: string; role: string; text?: string }>;
       const answer = lines.find(line => line.role === "bot" && line.text?.includes(REPLY));
-      expect(answer?.text, "the owner sees the original answer").toBe(reply);
+      expect(answer?.text, "the owner sees the original answer").toBe(reply.replace(KEY, `«redacted ${KEY.length} chars»`));
       // A browser needs the sending profile to see this turn, but has no owner proof.
       const shared = await fetch(base + path, { headers: pairedProfileHeaders("GET", path, process.env.MURAGE_TEST_DOOR_TOKEN) });
       expect(shared.status).toBe(200);

@@ -1,3 +1,4 @@
+import { prepareFluxPage } from "./flux-page.ts";
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
@@ -10,7 +11,8 @@
 // Target (FLUX-SPACES-CAPTURE-FORGET-106 R4): the replying bot's space, POST /v1/memory/spaces/bot:<hmac>/events, with the
 // conversation named in metadata.thread (an HMAC tag), so deleting the conversation asks Flux to forget that thread and deleting the
 // bot deletes its space (flux-memory-forget.ts). The space and tag are noted in the ledger before the request leaves; the receipt
-// after a 202. An older proxy without the route (404/405) means "not available": nothing is sent anywhere else. A 409 means Flux
+// after a 202. Only the owner's own words are sent, never the bot's reply: a reply can repeat anything the bot was given (a recall, another
+// chat, another bot's work), and a copy of it would outlive a Forget of the line it came from. An older proxy without the route (404/405) means "not available": nothing is sent anywhere else. A 409 means Flux
 // Memory is off for this key (or the thread was forgotten); a 429 memory_end_user_limit means the account is full; a 404
 // memory_not_found means the bot's space was shredded. A bot set to "Ask me before it changes anything" sends nothing.
 //
@@ -18,12 +20,19 @@
 // can send only from an entry. A guest, background, prewarm, asks-first, kill-switch, "Use Flux memory" off,
 // memory-off or excluded-thread turn has no entry, so there is nothing to send.
 import { createHash } from "node:crypto";
+import { readBoundedBytes } from "./bounded-body.ts";
+import { onlyChatHistory } from "./harness/memory-adapter.ts";
+import { markTurnEmailDerived } from "./email/external-marks.ts";
+import { fluxMemoryFrame, pinBudget } from "./memory/bundle.ts";
+import { recordFluxMemoryReport } from "./flux-memory-envelope.ts";
+import { memoryRequestPrefix } from "../shared/memory.ts";
 import { turnSucceeded } from "./turn-outcome.ts";
 import { fluxUsageHeaders } from "./flux-usage-tags.ts";
 
 import type { SendTurnInput } from "./contracts.ts";
-import { FLUX_MEMORY_APP, FLUX_MEMORY_APP_HEADER, fluxMemoryContextForTurn, fluxMemoryDecision, type FluxMemoryContext } from "./flux-memory-headers.ts";
-import { FLUX_FORGET_GRACE_MS, FLUX_KEY_BOUND_CODE, FLUX_SPACE, FLUX_SPACE_GONE_CODE, fluxKeyFingerprint, type FluxCaptureTarget } from "./flux-memory-spaces.ts";
+import { FLUX_MEMORY_APP, FLUX_MEMORY_APP_HEADER, fluxMemoryContextForTurn, fluxMemoryDecision, fluxMemorySettings, type FluxMemoryContext } from "./flux-memory-headers.ts";
+import { FLUX_CAPTURE_TIMEOUT_MS, FLUX_FORGET_GRACE_MS, FLUX_KEY_BOUND_CODE, FLUX_SPACE, FLUX_SPACE_GONE_CODE, fluxKeyFingerprint, fluxThreadOpen, type FluxAttempt, type FluxCaptureTarget } from "./flux-memory-spaces.ts";
+import type { FluxPair, FluxPairAnswer } from "./flux-memory-pair.ts";
 import { redactSecretsInText } from "./redact.ts";
 import { readBotLearning } from "./bot-learning.ts";
 import { readMemoryLearning } from "./memory/learning-policy.ts";
@@ -38,7 +47,7 @@ export function fluxBotCapturePaused(db: DatabaseSync, bot: { id: string; learni
 
 /** The Flux Memory API base (FluxMain: direct calls under /v1/memory from Murage's process). */
 export const FLUX_MEMORY_API_BASE = "https://api.fluxrouter.ai/v1/memory";
-/** Each side of a captured turn is cut to this many UTF-8 bytes. */
+/** The owner's words of a captured turn are cut to this many UTF-8 bytes. */
 export const FLUX_CAPTURE_SIDE_MAX_BYTES = 32 * 1024;
 const RETRY_DELAYS_MS = [1_000, 4_000] as const;
 /** A 429 memory_rate_limit window reopens at the minute boundary: its Retry-After (whole seconds) is waited out, bounded. */
@@ -48,8 +57,7 @@ const retryAfterMs = (response: Response | undefined): number | null => {
   const raw = response?.headers.get("retry-after")?.trim();
   return raw && /^\d{1,6}$/.test(raw) ? Number(raw) * 1000 : null;
 };
-/** Each capture attempt gives up after this long (FLUX-SPACES-CAPTURE-FORGET-106 R3.1). */
-export const FLUX_CAPTURE_TIMEOUT_MS = 30_000;
+export { FLUX_CAPTURE_TIMEOUT_MS };
 /** An older proxy without the spaces route (404/405): no capture is tried again for this long. */
 export const FLUX_SPACES_UNAVAILABLE_MS = 6 * 60 * 60_000;
 
@@ -63,15 +71,17 @@ export function fluxMemoryCaptureUrl(space: string): string | null {
   return `${FLUX_MEMORY_API_BASE}/spaces/${encodeURIComponent(space)}/events`;
 }
 
-const cut = (text: string): string => {
-  if (Buffer.byteLength(text, "utf8") <= FLUX_CAPTURE_SIDE_MAX_BYTES) return text;
+const cut = (text: string, limit = FLUX_CAPTURE_SIDE_MAX_BYTES): string => {
+  if (Buffer.byteLength(text, "utf8") <= limit) return text;
   const bytes = Buffer.from(text, "utf8");
-  let end = FLUX_CAPTURE_SIDE_MAX_BYTES;
+  let end = limit;
   while ((bytes[end]! & 0xc0) === 0x80) end--;
   return bytes.subarray(0, end).toString("utf8");
 };
 
 export interface FluxCaptureDeps {
+  database?: typeof import("./database.ts").database;
+  notice?: (threadId: string) => void;
   /** The Flux key, read fresh each time (flux-config.ts fluxKey). */
   key: () => string | null;
   /** Murage's own memory captures this thread now (memory mode, hold, excluded threads: memory/capture.ts). */
@@ -84,16 +94,24 @@ export interface FluxCaptureDeps {
   botCaptures?: (botId: string) => boolean;
   /** The bot's capture space when Flux's route is proven for it and this key (flux-memory-spaces.ts), else null. */
   readSpace?: (botId: string, keyFp: string) => string | null;
+  /** May this saved pair be recalled for a request in this thread (flux-memory-pair.ts)? Absent: nothing is recalled. */
+  pairAnswer?: (pair: FluxPair, requestThreadId: string) => FluxPairAnswer;
+  /** The owner took a half of this pair back: owe its delete at Flux (flux-memory-spaces.ts oweFluxMessageForget). */
+  pairGone?: (pair: FluxPair) => void;
+  /** Record these saved lines as what the turn's reply rests on (the turn's memory receipt), so a Forget of one withholds the reply here as well.
+   * Anything but true: nothing is recalled. */
+  recalled?: (threadId: string, lines: Array<{ threadId: string; messageId: string }>) => boolean;
   /** The spaces ledger (flux-memory-spaces.ts), over messages.db. */
   ledger: {
     /** Written before the request leaves; the bot space and thread tag to send, or null when nothing may be sent (bot or thread
      * deleted, thread forgotten, space tombstoned or at the limit). */
     noteUsed: (threadId: string, botId: string, keyFp: string) => FluxCaptureTarget | null;
+    attempt?: (threadId: string, keyFp: string, target: FluxCaptureTarget, messageId: string, turnId: string) => FluxAttempt | null;
     keyOff: (keyFp: string) => boolean;
     setKeyOff: (keyFp: string, code: string | null) => void;
     /** Flux accepted the capture (2xx): the receipt; a late 2xx on a tombstoned space or thread re-owes its forget, and answers
      * true then (the forget worker is woken: `onReowe`). */
-    accepted: (input: { threadId: string; botId: string; keyFp: string; space: string; tag: string; sourceId: unknown; messageId?: string; turnId?: string }) => boolean | void;
+    accepted: (input: { threadId: string; botId: string; keyFp: string; space: string; tag: string; sourceId: unknown; messageId?: string; turnId?: string; settleAttempt?: FluxAttempt }) => boolean | void;
     /** Flux's spaces route is proven for this space and key (an earlier 2xx or a receipt): any 404 there means the space is gone. */
     routeProven?: (space: string, keyFp: string) => boolean;
     /** 409 memory_thread_forgotten: the thread is never captured again. */
@@ -114,9 +132,9 @@ export interface FluxCaptureDeps {
   now?: () => number;
 }
 
-interface Pending { context: FluxMemoryContext; botId: string; userText: string; userTruncated: boolean; reply: string[]; messageId: string }
+interface Pending { keyFp: string; context: FluxMemoryContext; botId: string; userText: string; userTruncated: boolean; replied: boolean; messageId: string }
 
-type TurnStart = Pick<SendTurnInput, "threadId" | "background" | "prewarm" | "warmIdentity" | "engineCommand" | "fluxCaptureHold" | "ownerMessageId">;
+type TurnStart = Pick<SendTurnInput, "integrations" | "fluxSourceThreads" | "fluxReturnThread" | "fluxPage" | "threadId" | "background" | "prewarm" | "warmIdentity" | "engineCommand" | "fluxCaptureHold" | "ownerMessageId">;
 const BODY_MAX = 65_536;
 const readBody = async (response: Response): Promise<unknown> => {
   try {
@@ -155,15 +173,15 @@ export class FluxMemoryCapture {
   private now(): number { return (this.deps.now ?? Date.now)(); }
 
   /** Every check is fail closed: a lookup that throws means no capture. */
-  private capturing(context: FluxMemoryContext, threadId: string, botId: string | undefined): boolean {
-    if (fluxMemoryDecision(context).capture !== "on") return false;
+  private captureKey(context: FluxMemoryContext, threadId: string, botId: string | undefined): string | null {
+    if (fluxMemoryDecision(context).capture !== "on") return null;
     try {
       const key = this.deps.key();
-      if (!key) return false;
-      if (!botId || this.deps.asksFirst(botId) || this.deps.botCaptures?.(botId) === false) return false;
-      if (this.deps.ledger.keyOff(fluxKeyFingerprint(key))) return false;
-      return this.deps.threadCaptures(threadId);
-    } catch { this.logFailure("admission"); return false; }
+      if (!key) return null;
+      if (!botId || this.deps.asksFirst(botId) || this.deps.botCaptures?.(botId) === false) return null;
+      if (this.deps.ledger.keyOff(fluxKeyFingerprint(key))) return null;
+      return this.deps.threadCaptures(threadId) ? key : null;
+    } catch { this.logFailure("admission"); return null; }
   }
 
   /** A capture for this thread is in flight, or settled less than the grace ago (the forget worker waits). */
@@ -183,26 +201,97 @@ export class FluxMemoryCapture {
   readSpace(turn: TurnStart): string | undefined {
     if (turn.prewarm || turn.background || turn.engineCommand) return undefined;
     const botId = turn.warmIdentity?.botId;
-    if (!this.capturing(fluxMemoryContextForTurn(turn), turn.threadId, botId)) return undefined;
+    const key = this.captureKey(fluxMemoryContextForTurn(turn), turn.threadId, botId);
     try {
-      const key = this.deps.key();
       return key && botId ? this.deps.readSpace?.(botId, fluxKeyFingerprint(key)) ?? undefined : undefined;
     } catch { this.logFailure("read-space"); return undefined; }
   }
 
+  /** The query comes from the admitted owner message, never from a composed prompt or a tool. */
+  async prepareRecall(turn: SendTurnInput, available: number, db: DatabaseSync): Promise<Partial<SendTurnInput> & { checkRecall?: () => void }> {
+    const local = { fluxMemoryDisabled: true, fluxReadSpaces: undefined, fluxMemory: undefined };
+    const bundle = turn.memoryContext;
+    const entry = this.pending.get(turn.threadId);
+    if (!entry || !bundle || (bundle.recordVersions.length && !onlyChatHistory(turn))) return local;
+    if (bundle.degradedReason && !["local-model-unavailable", "semantic-skipped"].includes(bundle.degradedReason)) return local;
+    try {
+      const currentSpace = () => {
+        if (this.pending.get(turn.threadId) !== entry || !fluxMemorySettings().spaces || fluxMemoryDecision(entry.context).inject !== "on") return;
+        const key = this.deps.key();
+        if (key && fluxKeyFingerprint(key) === entry.keyFp) return this.readSpace(turn);
+      };
+      const space = currentSpace(), key = this.deps.key();
+      if (!key || !space || !FLUX_SPACE.test(space) || fluxKeyFingerprint(key) !== entry.keyFp) return local;
+      // What Flux remembers joins what this turn already carries of its own chat, inside the one memory budget.
+      const own = bundle.recordVersions.length ? bundle.text : "";
+      const budget = pinBudget(available);
+      const url = `${FLUX_MEMORY_API_BASE}/spaces/${encodeURIComponent(space)}/recall`;
+      const signal = AbortSignal.timeout(1000);
+      const response = await (this.deps.fetch ?? globalThis.fetch)(url, {
+        method: "POST", redirect: "error", signal,
+        headers: { authorization: `Bearer ${key}`, "content-type": "application/json", [FLUX_MEMORY_APP_HEADER]: FLUX_MEMORY_APP },
+        body: JSON.stringify({ query: cut(entry.userText, 1024), limit: 20, max_bytes: Math.min(16384, budget) }),
+        ...(this.deps.dispatcher ? { dispatcher: this.deps.dispatcher(url) } : {}),
+      } as RequestInit);
+      if (response.status !== 200) return local;
+      const bytes = await readBoundedBytes(response, BODY_MAX, () => new Error("Memory response too large"));
+      const { results } = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+      if (!Array.isArray(results) || results.length > 20 || !results.every(row => typeof row?.text === "string")) return local;
+      const answer = recallPermission(db, space, entry, turn.threadId, this.deps);
+      const allowed = (hit: RecallHit) => answer(hit).verdict === "allowed";
+      const gone: FluxPair[] = [];
+      const accepted: RecallHit[] = results.filter((hit: RecallHit) => {
+        const { verdict, pair } = answer(hit);
+        if (verdict === "gone" && pair) gone.push(pair);
+        return verdict === "allowed";
+      });
+      for (const pair of gone) { try { this.deps.pairGone?.(pair); } catch { this.logFailure("ledger-pair"); } }
+      const hits = accepted.map((row: RecallHit) => ownerWords(row.text).words);
+      const present = new Set(db.prepare("SELECT DISTINCT text FROM messages WHERE thread_id=? AND text IN (SELECT value FROM json_each(?))")
+        .all(turn.threadId, JSON.stringify(hits)).map(row => row.text));
+      const { text, kept } = fluxMemoryFrame(hits.map(hit => present.has(hit) ? "" : hit), budget, own);
+      if (!text || signal.aborted || currentSpace() !== space) return local;
+      const used = new Map(accepted.flatMap((hit, i) => { const pair = answer(hit).pair; return pair && kept.has(hits[i]!) ? [[pair.threadId + "\0" + pair.messageId, pair] as const] : []; }));
+      if (this.deps.recalled?.(turn.threadId, [...used.values()].map(({ threadId, messageId }) => ({ threadId, messageId }))) !== true) return local;
+      // The service supplies no proof that a hit is free of outside mail.
+      markTurnEmailDerived(turn.threadId);
+      let written = false;
+      return {
+        ...local,
+        memoryContext: { ...bundle, text, tokenCount: Buffer.byteLength(memoryRequestPrefix(text)) },
+        // Asked until the engine has the turn's first write: onEngineWrite here, engineWriter (drivers/engine-input.ts) for the drivers that
+        // write through it. The running answer then finishes; a Forget, the switch or a new key applies from the next turn (memory/send-fence.ts).
+        checkRecall: () => {
+          if (written) return;
+          if (currentSpace() !== space || !accepted.every(allowed)) {
+            throw Object.assign(new Error("MEMORY_CONTEXT_REVOKED"), { code: "MEMORY_CONTEXT_REVOKED" });
+          }
+        },
+        onEngineWrite: () => {
+          written = true;
+          turn.onEngineWrite?.();
+          recordFluxMemoryReport(turn.threadId, { source: "flux" }, bundle.bundleId);
+        },
+      };
+    } catch { return local; }
+  }
+
   /** A turn is being dispatched (index.ts sendProjectUsageTurn). Only a capture-on turn gets an entry. */
-  begin(turn: TurnStart): void {
+  begin(turn: TurnStart): boolean {
     this.pending.delete(turn.threadId);
-    if (turn.prewarm || turn.background || turn.engineCommand) return;
+    if (!turn.prewarm && this.deps.database && prepareFluxPage(turn, this.deps.database, this.deps.notice)) return false;
+    if (turn.prewarm || turn.background || turn.engineCommand) return false;
     const context = fluxMemoryContextForTurn(turn);
     const botId = turn.warmIdentity?.botId;
-    if (!this.capturing(context, turn.threadId, botId)) return;
+    const key = this.captureKey(context, turn.threadId, botId);
+    if (!key) return false;
     let userText: string | undefined;
     try { userText = this.deps.userText(turn.threadId, turn.ownerMessageId); } catch { this.logFailure("user-text"); userText = undefined; }
-    if (!userText?.trim()) return;
+    if (!userText?.trim()) return false;
     // secrets are redacted as Murage's own capture redacts them (memory/capture.ts captureSource)
     const redacted = redactSecretsInText(userText), excerpt = cut(redacted);
-    this.pending.set(turn.threadId, { context, botId: botId!, userText: excerpt, userTruncated: excerpt !== redacted, reply: [], messageId: turn.ownerMessageId ?? "" });
+    this.pending.set(turn.threadId, { keyFp: fluxKeyFingerprint(key), context, botId: botId!, userText: excerpt, userTruncated: excerpt !== redacted, replied: false, messageId: turn.ownerMessageId ?? "" });
+    return true;
   }
 
   /** The conversation was deleted (memory/capture.ts captureThreadDeletion): drop its entry and abort its request in flight. It
@@ -224,7 +313,7 @@ export class FluxMemoryCapture {
     const entry = this.pending.get(threadId);
     if (!entry) return;
     if (texts === null) this.pending.delete(threadId);
-    else entry.reply.push(...texts);
+    else if (texts.some(text => text.trim())) entry.replied = true;
   }
 
   /** Every runtime event passes through here, after the reply guard has cut any line. */
@@ -232,19 +321,17 @@ export class FluxMemoryCapture {
     const entry = this.pending.get(event.threadId);
     if (!entry) return;
     if (event.type === "item.completed" && event.itemType === "assistant_text" && event.origin === "engine" && typeof event.text === "string") {
-      entry.reply.push(event.text);
+      if (event.text.trim()) entry.replied = true;
     } else if (event.type === "session.exited") {
       this.pending.delete(event.threadId);
     } else if (event.type === "turn.completed") {
       this.pending.delete(event.threadId);
       if (!turnSucceeded({ ok: event.ok === true, stopReason: event.stopReason })) return;
-      const completeReply = redactSecretsInText(entry.reply.join("\n\n")).trim();
-      const reply = cut(completeReply);
-      if (!reply) return;
+      if (!entry.replied) return;
       for (const other of this.jobs) if (other.threadId === event.threadId) other.controller.abort();
       const record: Job = { threadId: event.threadId, botId: entry.botId, controller: new AbortController() };
       this.jobs.add(record);
-      const job = this.send(event.threadId, event.turnId, entry, reply, record.controller.signal, reply !== completeReply).catch(() => {
+      const job = this.send(event.threadId, event.turnId, entry, record.controller.signal).catch(() => {
         this.logFailure("unexpected");
       }).finally(() => {
         // only once send() has settled: until then the forget of this thread or bot waits
@@ -262,12 +349,10 @@ export class FluxMemoryCapture {
     try { (this.deps.log ?? console.info)(`[flux] memory-capture failed stage=${stage}`); } catch { /* logging cannot admit a capture */ }
   }
 
-  private async send(threadId: string, turnId: string | undefined, entry: Pending, reply: string, signal: AbortSignal, replyTruncated = false): Promise<void> {
-    // decided again now: a switch turned off since dispatch reaches the capture (the dispatch decision is the ceiling)
-    if (!this.capturing(entry.context, threadId, entry.botId)) return;
+  private async send(threadId: string, turnId: string | undefined, entry: Pending, signal: AbortSignal): Promise<void> {
     const log = this.deps.log ?? ((line: string) => { try { console.info(line); } catch { /* ignore */ } });
-    const id = createHash("sha256").update(`${threadId}:${turnId ?? entry.userText}:${reply}`).digest("hex");
-    const text = `User: ${entry.userText}\n\nAssistant: ${reply}`;
+    const id = createHash("sha256").update(`${threadId}:${turnId ?? entry.userText}`).digest("hex");
+    const text = `User: ${entry.userText}`;
     const doFetch = this.deps.fetch ?? globalThis.fetch;
     // the default wait ends when the capture is aborted (conversation or bot deleted): a 65 s Retry-After never holds a deleted capture open
     const sleep = this.deps.sleep ?? ((ms: number) => new Promise<void>(resolve => {
@@ -277,9 +362,9 @@ export class FluxMemoryCapture {
     }));
     for (let attempt = 0; ; attempt++) {
       // the key is read again for every attempt, and only while capture is still on
-      const key = this.deps.key();
-      if (signal.aborted || !key || !this.capturing(entry.context, threadId, entry.botId)) return;
-      const keyFp = fluxKeyFingerprint(key);
+      const key = this.captureKey(entry.context, threadId, entry.botId);
+      const { keyFp } = entry;
+      if (signal.aborted || !key || fluxKeyFingerprint(key) !== keyFp) return;
       // Ledger first, in the same synchronous step as the check above: from here a deletion of this thread owes a thread forget in
       // this space for this key, and a deletion of the bot owes the space's DELETE. A deleted bot or thread, a tombstoned or full
       // space, or a ledger that cannot be written sends nothing.
@@ -292,7 +377,9 @@ export class FluxMemoryCapture {
       const url = (this.deps.url ?? fluxMemoryCaptureUrl)(space);
       if (!url) { this.warnOnce("no-target", log); return; }
       const body = JSON.stringify({ client_event_id: id, text, metadata: { app: FLUX_MEMORY_APP, kind: "turn", thread: tag,
-        ...(entry.userTruncated || replyTruncated ? { incomplete: true, user_truncated: entry.userTruncated, assistant_truncated: replyTruncated } : {}) } });
+        ...(entry.userTruncated ? { incomplete: true, user_truncated: true } : {}) } });
+      const settleAttempt = this.deps.ledger.attempt?.(threadId, keyFp, target, entry.messageId, turnId ?? "");
+      if (settleAttempt === null) return;
       let status = 0;
       let response: Response | undefined;
       try {
@@ -314,12 +401,13 @@ export class FluxMemoryCapture {
         const sourceId = answer && typeof answer === "object" ? (answer as { source_id?: unknown }).source_id : undefined;
         this.proven.add(`${keyFp} ${space}`);
         let reowed = false;
-        try { reowed = this.deps.ledger.accepted({ threadId, botId: entry.botId, keyFp, space, tag, sourceId, messageId: entry.messageId, turnId: turnId ?? "" }) === true; }
+        try { reowed = this.deps.ledger.accepted({ threadId, botId: entry.botId, keyFp, space, tag, sourceId, messageId: entry.messageId, turnId: turnId ?? "", settleAttempt }) === true; }
         catch { this.logFailure("ledger-receipt"); return; }
         if (reowed) { try { this.deps.onReowe?.(); } catch { /* the worker's own timer still runs */ } }
         log(`[flux] memory-capture ok status=${status}`);
         return;
       }
+      if (status >= 400 && status < 500 && status !== 408) settleAttempt?.("refused");
       if (status === 409) {
         if (code === "memory_thread_forgotten") {
           // the conversation was forgotten at Flux (deleted): never captured again, no retry; Settings shows the line from the thread tombstone (threadForgottenText)
@@ -390,4 +478,38 @@ export class FluxMemoryCapture {
       : kind === "key-bound" ? "[flux] memory-capture key-bound status=409"
       : `[flux] memory-capture failed status=${status}`);
   }
+}
+
+type RecallHit = { text: string; thread?: unknown; source_id?: unknown; metadata?: { thread?: unknown } };
+
+/** The receipt names the pair a hit came from; the pair's own answer decides (flux-memory-pair.ts). No receipt, no recall. */
+function recallPermission(db: DatabaseSync, space: string, entry: Pending, requestThreadId: string, deps: FluxCaptureDeps) {
+  const refused: { verdict: FluxPairAnswer; pair?: FluxPair } = { verdict: "refused" };
+  const receipt = db.prepare(`SELECT r.thread_id, r.message_id, r.turn_id, u.thread_tag
+    FROM flux_mem_receipt r JOIN flux_mem_used u USING(space,key_fp,thread_id)
+    WHERE r.space=? AND r.key_fp=? AND r.source_id=? AND u.bot_id=? AND r.message_id<>''
+      AND NOT EXISTS (SELECT 1 FROM flux_mem_forget_msg f WHERE f.thread_id=r.thread_id
+        AND (f.message_id=r.message_id OR (r.turn_id<>'' AND f.turn_id=r.turn_id)))`);
+  return (hit: RecallHit): { verdict: FluxPairAnswer; pair?: FluxPair } => {
+    if (typeof hit.source_id !== "string") return refused;
+    const row = receipt.get(space, entry.keyFp, hit.source_id, entry.botId);
+    if (!row?.thread_tag || (hit.thread != null && hit.thread !== row.thread_tag)
+      || (hit.metadata?.thread != null && hit.metadata.thread !== row.thread_tag)) return refused;
+    const pair = { botId: entry.botId, threadId: String(row.thread_id), messageId: String(row.message_id), turnId: String(row.turn_id), withReply: ownerWords(hit.text).withReply };
+    if (!fluxThreadOpen(db, pair.threadId) || !deps.threadCaptures(pair.threadId)) return refused;
+    return { verdict: deps.pairAnswer?.(pair, requestThreadId) ?? "refused", pair };
+  };
+}
+
+/** What of a hit may be recalled: the owner's words. An earlier build saved the reply too (`withReply`); it is never given to a bot. */
+function ownerWords(text: string): { words: string; withReply: boolean } {
+  try {
+    const message = JSON.parse(text);
+    if (typeof message?.role === "string" && typeof message.content === "string") {
+      if (message.role !== "user") return { words: "", withReply: true };
+      text = message.content;
+    }
+  } catch { /* Events may be plain text. */ }
+  const end = text.indexOf("\n\nAssistant: ");
+  return { words: (end < 0 ? text : text.slice(0, end)).replace(/^User: /, ""), withReply: end >= 0 };
 }

@@ -44,6 +44,7 @@ const WORDS_A = "RBA cash rate 3.60 percent, last changed 2026-02-18, rba.gov.au
 const WITHHELD = `[${ROOM_REPLY_WITHHELD}]`;
 const CHECKING = `[${ROOM_REPLY_CHECKING}]`;
 const NO_ANSWER = "(no answer: that memory is still being checked, try again later)";
+const NOTICE = "That reply isn't ready to share yet. Ask again in a minute.";
 let inlineMs: number;
 
 beforeEach(() => {
@@ -153,12 +154,12 @@ function world(options: { waitMs?: number } = {}) {
   ports.askerWake = askerWake;
   const asked = (taskId: string) => askerWake.register(taskId, { botId: leader.id, threadId: leader.threadId, depth: 0, notOwnerAudience: false, unattended: false });
   /** check_delegation / wait_delegation as the leader calls it: the body it is sent. */
-  const check = async (taskId: string) => {
+  const check = async (taskId: string, notOwnerAudience = false) => {
     const sent: Array<{ status: number; body: { status?: string; result?: string } }> = [];
     configureBotEgress((_res, code, body) => { sent.push({ status: code, body: body as never }); });
     await checkDelegationRoute({
       askerWake, connectorThread: () => ({ bot: leader, group: undefined }), delegationMatch: ["", taskId] as unknown as RegExpMatchArray,
-      internalClaim: { botId: leader.id, threadId: leader.threadId, generation: "g", depth: 0, kind: "handoff", skillAuthoring: false, expiresAt: Date.now() + 60_000 },
+      internalClaim: { botId: leader.id, threadId: leader.threadId, generation: "g", depth: 0, kind: "handoff", skillAuthoring: false, ...(notOwnerAudience ? { notOwnerAudience } : {}), expiresAt: Date.now() + 60_000 },
       requireActiveInternal: () => undefined, res: {} as never, resultEgressDeps: deps, store: boundaryStore(store),
       taskResolutionDeps: { receipt: (id: string) => findDelegationReceipt(id), pending: () => null, request: () => null, requestSourceThread: () => null, delivered: "delivered", watches: () => [], started: (id: string) => startedTicket(id) },
       url: new URL(`http://127.0.0.1/api/internal/delegations/${taskId}?fromBotId=${leader.id}&fromThreadId=${leader.threadId}&wait_ms=0`),
@@ -426,6 +427,8 @@ it("a reply still checking when the wait runs out ends with a line that names th
   expect(w.wakeCalls).toEqual([`task-b:${row.id}`]);
   expect(w.checks.has("task-b")).toBe(false);
   expect((await w.check("task-b")).result).toBe(line);
+  // a later caller whose turn is not the owner's cannot open that conversation and gets the plain notice
+  expect((await w.check("task-b", true)).result).toBe(NOTICE);
   // the pair room reads the same line, never the bare checking placeholder, never the words
   expect(w.mirrored()).toEqual([line]);
   expect(storesText(w)).not.toContain("RESEARCHER_A_WORDS");

@@ -157,6 +157,7 @@ const PAIRED_CHAT_ROUTES = [
   { method: "POST", path: /^\/api\/groups\/[\w-]+\/interrupt$/ },
   { method: "GET", path: /^\/api\/bots\/[\w-]+\/earlier-run$/ },
   { method: "POST", path: /^\/api\/bots\/[\w-]+\/earlier-run$/ },
+  { method: "GET", path: /^\/api\/bots\/[\w-]+\/start-route$/ },
 ] as const;
 
 /** SWEEP-1210 SC01/SC02: owner routes the harness classes "companion" (server/route-policy.ts) that the app reaches from a paired
@@ -168,6 +169,7 @@ const PHONE_OWNER_ROUTES = [
   SUGGESTED_NEXT_ROUTE,
   // What one step was asked and answered: the harness answers only the owner, in his own conversation (index.ts ownerOnlyTranscript).
   { method: "GET", path: /^\/api\/threads\/[\w-]+\/steps\/[\w-]+\/detail$/ },
+  { method: "GET", path: /^\/api\/threads\/[\w-]+\/step-labels$/ },
   { method: "GET", path: /^\/api\/room-shares\/[\w-]+$/ },
   { method: "POST", path: /^\/api\/room-shares\/[\w-]+\/(?:share|decline)$/ },
   { method: "GET", path: /^\/api\/groups\/[\w-]+\/room-shares$/ },

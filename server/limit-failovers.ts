@@ -42,6 +42,11 @@ export interface FailoverRow {
   botId: string;
   threadId: string;
   from: ModelSelection;
+  /** the login that was refused, and the one that took over; absent: it cannot be named */
+  limitAccount?: string;
+  toAccount?: string;
+  /** by queue id: the logins a message sent on this backup is for, as digests. It outlives the backup, so a later pick cannot release it. */
+  meant?: Record<string, string[]>;
   was: "following" | ModelSelection;
   to: ModelSelection;
   resetsAt: number | null;
@@ -81,6 +86,7 @@ export class LimitFailoverStore {
   private readonly now: () => number;
   private readonly database?: () => DatabaseSync;
   private indexed?: DatabaseSync;
+  private meantById?: Map<string, string[]>;
   private legacyRows: FailoverRow[] = [];
   private legacyUnreadable = false;
   constructor(dataDir: () => string, now: () => number = Date.now, database?: () => DatabaseSync) { this.dataDir = dataDir; this.now = now; this.database = database; }
@@ -168,6 +174,24 @@ export class LimitFailoverStore {
     if (rows) this.write(rows); else this.saveIndexed(row);
     return row;
   }
+  /** The owner sent words to the backup's present login: what waits behind them is meant for that one. */
+  setToAccount(rowId: string, account: string | undefined): void {
+    const rows = this.db() ? undefined : this.list();
+    const row = rows ? rows.find(item => item.rowId === rowId) : this.get(rowId);
+    if (!row || row.toAccount === account) return;
+    row.toAccount = account;
+    if (rows) this.write(rows); else this.saveIndexed(row);
+  }
+  /** `waits`: whether a line still waits. The others' digests go. */
+  setMeant(row: FailoverRow, queueId: string, logins: string[], waits: (queueId: string) => boolean): void {
+    for (const id of Object.keys(row.meant ?? {})) if (!waits(id)) { delete row.meant![id]; this.waiting().delete(id); }
+    row.meant = { ...row.meant, [queueId]: logins };
+    this.waiting().set(queueId, logins);
+    if (this.db()) this.saveIndexed(row); else this.write(this.list().map(item => item.rowId === row.rowId ? row : item));
+  }
+  meant(queueId: string): string[] | undefined { return this.waiting().get(queueId); }
+  /** Read from the rows once after a start, not for every line. */
+  private waiting(): Map<string, string[]> { return this.meantById ??= new Map(this.list().flatMap(row => Object.entries(row.meant ?? {}))); }
   cancel(rowId: string): FailoverRow | undefined { return this.setState(rowId, "cancelled"); }
   /** The refusal's commit point, one write. A pending row its chat carries is applied by then (see the header), and turn selection reads that. */
   markRefusing(rowId: string, reason: BackupRefusal, chatCarries: boolean): FailoverRow | undefined {

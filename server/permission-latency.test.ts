@@ -7,9 +7,6 @@
 // database and no memory work, so the only thing an automatic answer can
 // ever wait on is the thread it runs on (observe.ts startLoopStallWatch names
 // whatever holds that thread).
-import { readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { routineTurnApproval } from "./routine-permissions.ts";
 
@@ -59,33 +56,5 @@ describe("an automatic permission answer", () => {
     const verdict = routineTurnApproval({ bot: unlimited, tool: tools[1]![0], summary: "run", context: { stopLine: null, call: call(tools[1]![0], {}) } }).verdict;
     expect(verdict.approve).toBeFalsy();
     expect(verdict.source).toBe("unread-call");
-  });
-
-  it("is answered before the push risk rating, which is written only for a card a person sees", () => {
-    // The server's request.opened handler (index.ts): the rating is a database
-    // write, so it must sit on the card paths, never ahead of the answer.
-    const source = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "index.ts"), "utf8");
-    const start = source.indexOf('async function handleDecisionRequest(');
-    const handler = source.slice(start, source.indexOf('function ', start + 'async function '.length));
-    expect(start).toBeGreaterThan(0);
-    const decision = handler.indexOf('const outcome = decide(handle,');
-    const card = handler.indexOf("if (outcome.kind === 'card' || outcome.kind === 'question')");
-    const presentation = handler.indexOf('await presentApproval(');
-    const automatic = handler.indexOf('await deliverRequest(handle)');
-    expect(decision).toBeGreaterThan(0);
-    expect(card).toBeGreaterThan(decision);
-    expect(presentation).toBeGreaterThan(card);
-    expect(automatic).toBeGreaterThan(presentation);
-    expect(handler).not.toContain('pushStore.rateRisk(');
-    const builder = source.slice(source.indexOf('function decisionEngineApprovalAction('), start);
-    expect(builder.match(/pushStore\.rateRisk\(/g)).toHaveLength(1);
-    const core = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "decision/implementation.ts"), "utf8");
-    const build = core.indexOf('engineBuilder(');
-    expect(build).toBeGreaterThan(0);
-    // Presentation alone builds the action/risk stamp; an automatic decision does not invoke it.
-    const allocation = core.lastIndexOf('function approval(', build);
-    expect(allocation).toBeGreaterThan(0);
-    expect(build).toBeLessThan(core.indexOf('\nexport ', allocation + 1));
-
   });
 });

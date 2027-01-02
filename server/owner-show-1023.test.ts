@@ -19,6 +19,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { launchVerificationServer, type VerificationServer } from "../scripts/control-murage.ts";
 import { POWER_BLOCK_UNWRAP_SOURCE } from "./testing/power-block-test.ts";
 import { r1Providers } from "./testing/r1-provider-fixtures.ts";
+import { REPLY_WITHHELD } from "./owner-display.ts";
 import { openSse, type SseRecorder } from "./testing/sse.ts";
 
 const SERVER_DIR = dirname(fileURLToPath(import.meta.url));
@@ -121,7 +122,7 @@ async function turn(threadId: string, send: () => Promise<{ status: number; body
   const frameOf = (id: string) => stream.frames.slice(framesFrom).filter(f => (f?.kind === "message" || f?.kind === "message.patch") && f.threadId === threadId && f.message?.id === id).at(-1)?.message?.text;
   // stored: what the owner's own read of the saved row starts from (store.ts ownerText when the row has an owner view, else its text);
   // strict: the saved row's `text`, which every other reader of a stored row takes (search, recall, quotes, summaries, memory)
-  return { ended: ended !== null, read: read.map(m => String(m.text ?? "")), stored: stored.map(m => String(m.ownerText?.text ?? m.text ?? "")), strict: stored.map(m => String(m.text ?? "")), live: read.map(m => String(frameOf(m.id) ?? "<no frame>")),
+  return { ended: ended !== null, read: read.map(m => String(m.text ?? "")), stored: stored.map(m => String(m.ownerText?.text ?? m.text ?? "")), originals: stored.map(m => String(m.ownerText?.raw ?? m.ownerText?.text ?? m.text ?? "")), strict: stored.map(m => String(m.text ?? "")), live: read.map(m => String(frameOf(m.id) ?? "<no frame>")),
     diag: JSON.stringify({ read: read.map(m => m.text), stored: stored.map(m => m.text) }).slice(0, 1500) };
 }
 const LINE = "Read the file and quote its line word for word.";
@@ -193,15 +194,17 @@ describe("q1023-ownershow, real turn path: the owner's own direct chat shows his
     }
   }, 180_000);
 
-  it("OS3 owner chat: an sk- key, a ghp_ token and an AKIA key id show as written to the owner; the strict text masks them", async () => {
+  it("OS3 owner chat: an sk- key, a ghp_ token and an AKIA key id are masked in place for the owner, every other word shows as written; the strict text masks them", async () => {
     const t = await direct("os3", 3);
     expect(t.ended, t.diag).toBe(true);
-    for (const where of ownerViews(t)) expect(where, t.diag).toEqual([quoted(`token: ${SK}`, 1), quoted(`token2: ${GHP}`, 2), quoted(`aws: ${AKIA}`, 3)]);
+    expect(t.originals, t.diag).toEqual([quoted(`token: ${SK}`, 1), quoted(`token2: ${GHP}`, 2), quoted(`aws: ${AKIA}`, 3)]); // the stored original survives the masking
+    for (const where of [t.read, t.live]) expect(where, t.diag).toEqual([quoted(`token: «redacted ${SK.length} chars»`, 1), quoted(`token2: «redacted ${GHP.length} chars»`, 2), quoted(`aws: «redacted ${AKIA.length} chars»`, 3)]); // RE-PINNED 1.0.29: a reply whose strict text is the held line shows the owner its clear keys masked in place; every other word stays as written
     for (const where of [t.strict]) {
       expect(where.length, t.diag).toBe(3);
       const all = where.join("\n");
       for (const key of [SK, GHP, AKIA, SK.slice(8, 28), GHP.slice(4, 24), AKIA.slice(4)]) expect(all, t.diag).not.toContain(key);
-      expect(where.map(text => /«redacted \d+ chars»/.test(text)), t.diag).toEqual([true, true, true]);
+      expect(where.slice(0, 2), t.diag).toEqual([REPLY_WITHHELD, REPLY_WITHHELD]);
+      expect(where[2], t.diag).toMatch(/`aws: «redacted 20 chars»`$/);
     }
   }, 180_000);
 
@@ -228,19 +231,21 @@ describe("q1023-ownershow, real turn path: the owner's own direct chat shows his
     expect(u.strict[0], u.diag).toMatch(/^token: «redacted \d+ chars»$/);
   }, 180_000);
 
-  it("R1 the PIN and provider credential show as written in the owner's storage, read and live delivery; the strict text masks them", async () => {
+  it("R1 the PIN shows as written in the owner's storage, read and live delivery, the provider credential masked in place; the strict text masks both", async () => {
     const t = await direct("osR1", 1);
     expect(t.ended, t.diag).toBe(true);
-    for (const where of ownerViews(t)) expect(where, t.diag).toEqual([R1_REPLY]);
+    expect(t.originals, t.diag).toEqual([R1_REPLY]); // the stored original survives the masking
+    for (const where of [t.read, t.live]) expect(where, t.diag).toEqual([R1_REPLY.replace(R1_SECRET, `«redacted ${R1_SECRET.length} chars»`)]); // RE-PINNED 1.0.29 (MAIN r2304): the owner reads every word as written, and only a clear key is masked in place
     // an undelimited value under a must-mask label is its whole phrase up to the punctuation after it (`4721 is saved` is one value)
     expect(t.strict, t.diag).toEqual([R1_REPLY.replace(`token: ${SHORT}`, `token: «redacted ${SHORT.length} chars»`).replace("4721 is saved", "«redacted 13 chars»").replace(R1_SECRET, `«redacted ${R1_SECRET.length} chars»`)]);
     for (const value of [SHORT, "4721", R1_SECRET]) expect(t.strict.some(text => text.includes(value))).toBe(false);
   }, 180_000);
 
-  it.each(r1Providers)("R1 %s shows as written to the owner and is masked on the strict text", async (name, value) => {
+  it.each(r1Providers)("R1 %s is masked in place for the owner and on the strict text", async (name, value) => {
     const t = await direct(`r1-${name}`, 1);
     expect(t.ended, t.diag).toBe(true);
-    for (const where of ownerViews(t)) expect(where, t.diag).toEqual([`Before ${value}, after.`]);
+    expect(t.originals, t.diag).toEqual([`Before ${value}, after.`]); // the stored original survives the masking
+    for (const where of [t.read, t.live]) expect(where, t.diag).toEqual([`Before «redacted ${value.length} chars», after.`]); // RE-PINNED 1.0.29 (MAIN r2304): the owner reads every word as written, and only a clear key is masked in place
     expect(t.strict, t.diag).toEqual([`Before «redacted ${value.length} chars», after.`]);
     expect(t.strict.some(text => text.includes(value))).toBe(false);
   }, 180_000);

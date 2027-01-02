@@ -10,6 +10,8 @@ import { sameNameBots } from "@/lib/duplicate-bot-names";
 import { BOT_ROLE_TITLE, botRole } from "@/lib/bot-role";
 import { useStoreIfAny } from "@/state/store";
 import { browsableBots } from "@/lib/settings-shell-bots";
+import { useSettingsProblems } from "./settings-problems";
+import { BotProblemMark } from "./SettingsProblemRows";
 
 type Row = BotAvatarProps["bot"] & { id: string; name: string; hidden?: boolean; section?: string; chiefOfStaff?: boolean; chiefScope?: "workspace"; individual?: boolean };
 
@@ -30,6 +32,7 @@ export function BrowseBotsPage({ bots, openId, onOpen }: { bots: readonly Row[];
   // H105: no "No bots yet" until the roster has answered once; outside a store the list is what was passed
   const rosterLoaded = useStoreIfAny()?.state.hydrated ?? true;
   const rows = filterBotRows(all, query);
+  const problems = useSettingsProblems()?.botProblems;
   return (
     <div data-settings-browse-bots className="flex flex-col gap-3">
       <input
@@ -47,6 +50,7 @@ export function BrowseBotsPage({ bots, openId, onOpen }: { bots: readonly Row[];
               <span className="min-w-0 flex-1">
                 <span className="block truncate text-[13.5px] font-medium text-ink">{bot.name}</span>
                 <span className="block truncate text-[12px] text-ink-secondary">{botRowDetails(bot, all) ?? BOT_ROLE_TITLE[botRole(bot)]}</span>
+                {problems?.has(bot.id) && <span className="block break-words text-[12px] text-ink"><BotProblemMark problem={problems.get(bot.id)!} /></span>}
               </span>
               <button
                 type="button"

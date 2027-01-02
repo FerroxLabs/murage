@@ -76,7 +76,12 @@ test('a foreign temp mutation forces a full security reread before our content w
 });
 test('a foreign change after the write event triggers a separate full security reread',()=>{
  const {root,io,calls}=fixture();calls.length=0;
- io.options.after=(op,path)=>{if(op==='write'){const stat=lstatSync(path);utimesSync(path,stat.atime,new Date(stat.mtimeMs+2000));}};
+ io.options.after=(op,path)=>{
+  if(op!=='write')return;
+  for(const entry of [path,root]){
+   const stat=lstatSync(entry);utimesSync(entry,stat.atime,new Date(stat.mtimeMs+2000));
+  }
+ };
  const path=join(root,'metadata.json');io.write(path,{});
  expect(io.checked(path)?.isFile()).toBe(true);expect(calls).toEqual([[root],[root],[path]]);
 });

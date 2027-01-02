@@ -37,7 +37,7 @@ const BUSY_MS = 50;
  * was read and nothing is said about what lies past it.
  * `bounded`: the words were common enough that the scan read only the newest matches (a cap per query) and more matches remain
  * unread, so the page is the newest readable matches, not the whole answer, and coverage is not complete. */
-export type LexicalPage = { hits: IndexHit[]; more: boolean; partial?: true; bounded?: true };
+export type LexicalPage = { hits: IndexHit[]; more: boolean; partial?: true; bounded?: true; matchedTerms?: number[][] };
 export type IndexReaderState = "ready" | "missing" | "unreadable" | "blocked";
 
 interface Open { release?: () => void; path: string; ino: number; dev: number; authIno: number; eligible: boolean; db: DatabaseSync; statement: StatementSync }
@@ -153,29 +153,39 @@ async function planRecall(probe: StatementSync, tokens: readonly string[], keys:
   return null;
 }
 /** The record versions of these postings, in the order given (a posting whose entry is gone in this snapshot is skipped). */
-function resolvePostings(resolve: StatementSync, seqs: readonly number[], rank: (seq: number) => number): Array<Record<string, unknown>> {
+function resolvePostings(resolve: StatementSync, seqs: readonly number[], scores?: Map<number, { rank: number; terms: number[] }>): Array<Record<string, unknown>> {
   const out: Array<Record<string, unknown>> = [];
   for (let at = 0; at < seqs.length; at += 2048) {
     const part = seqs.slice(at, at + 2048);
     recallWork.statements++;
     const rows = resolve.all(JSON.stringify(part)) as Array<Record<string, unknown>>;
     const byKey = new Map(rows.map(row => [Number(row.k), row]));
-    part.forEach((seq, index) => { const row = byKey.get(index); if (row) out.push({ id: row.id, version: row.version, rank: rank(seq) }); });
+    part.forEach((seq, index) => {
+      const row = byKey.get(index);
+      const score = scores?.get(seq);
+      if (row) out.push({ id: row.id, version: row.version, rank: score?.rank ?? 0, terms: score?.terms });
+    });
   }
   return out;
 }
-/** Narrow words: every readable posting, scored by the words it holds, each weighted by how rare it is for this reader (counts of the
- * reader's own postings only), best first; equal scores by (id, version). */
+export const termWeight = (count: number) => Math.log(1 + RECALL_COMMON_POSTINGS / count);
+
+/** Rank before paging. Keep the matched term positions so a complete page can use its final access decisions. */
 function rankedPostings(list: StatementSync, resolve: StatementSync, plan: RecallPlan, keys: readonly number[]): Array<Record<string, unknown>> {
-  const score = new Map<number, number>();
-  for (const { term, mine } of plan.terms) {
-    const weight = Math.log(1 + RECALL_COMMON_POSTINGS / mine);
+  const scores = new Map<number, { rank: number; terms: number[] }>();
+  for (const [i, { term, mine }] of plan.terms.entries()) {
+    const weight = termWeight(mine);
     for (const key of keys) {
       recallWork.statements++;
-      for (const row of list.all(term, key)) { const seq = Number(row.seq); score.set(seq, (score.get(seq) ?? 0) + weight); }
+      for (const row of list.all(term, key)) {
+        const seq = Number(row.seq);
+        const score = scores.get(seq);
+        if (score) { score.rank -= weight; score.terms.push(i); }
+        else scores.set(seq, { rank: -weight, terms: [i] });
+      }
     }
   }
-  return resolvePostings(resolve, [...score.keys()], seq => -score.get(seq)!).sort(before);
+  return resolvePostings(resolve, [...scores.keys()], scores).sort(before);
 }
 /** Common words: the postings of every (word, scope) list merged newest first, each record once, a page of lists at a time. */
 function* newestPostings(page: StatementSync, resolve: StatementSync, plan: RecallPlan, keys: readonly number[]): Generator<Record<string, unknown>> {
@@ -202,7 +212,7 @@ function* newestPostings(page: StatementSync, resolve: StatementSync, plan: Reca
       last = bestSeq; seqs.push(bestSeq);
     }
     if (!seqs.length) return;
-    yield* resolvePostings(resolve, seqs, () => 0);
+    yield* resolvePostings(resolve, seqs);
   }
 }
 
@@ -630,6 +640,7 @@ export async function lexicalPageSliced(query: string, scopeIds: readonly string
   let bounded = false;
   const toPage = (rows: Array<Record<string, unknown>>, cut = bounded): LexicalPage => ({
     hits: rows.slice(offset, offset + limit).map((row, index) => ({ id: String(row.id), version: Number(row.version), score: 1 / (60 + offset + index + 1), lexical: true as const })),
+    ...eligible && !cut && !offset && rows.length <= limit && rows[0]?.terms ? { matchedTerms: rows.map(row => row.terms as number[]) } : {},
     more: rows.length > offset + limit,
     ...cut ? { bounded: true as const } : {},
   });
@@ -731,7 +742,9 @@ export async function lexicalPageSliced(query: string, scopeIds: readonly string
         if (pastDeadline()) { partial = true; break; }
         if (performance.now() - since >= SLICE_BUDGET_MS) { await yieldTurn(); since = performance.now(); continue; }
         const started = performance.now();
-        const chunk = batch.slice(at, at + size);
+        // Stop at the same minimum-chunk boundary regardless of how quickly prior chunks ran.
+        const remaining = Math.ceil((keep - best.length) / CHUNK_MIN) * CHUNK_MIN;
+        const chunk = batch.slice(at, at + Math.min(size, remaining));
         at += chunk.length;
         recallWork.judged += chunk.length;
         const kept = judge.all(JSON.stringify(chunk.map(row => [row.id, Number(row.version)])), scopes) as Array<Record<string, unknown>>;

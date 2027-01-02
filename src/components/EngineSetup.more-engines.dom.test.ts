@@ -55,3 +55,20 @@ describe("an engine opened from More engines", () => {
     expect(document.querySelector("[data-show-install-command]")).toBeNull();
   });
 });
+
+it.each([
+  ["minimax", "MiniMax", "API key"],
+  ["qwenAgent", "Qwen", "/auth"],
+  ["deepseekAgent", "DeepSeek", "Settings"],
+])("%s explains the setup step for missing credentials", (driverKind, displayName, step) => {
+  const instance = { ...missing, driverKind, displayName,
+    snapshot: { state: driverKind === "minimax" ? "unavailable" as const : "available" as const, authenticated: false } };
+  mount(createElement(EngineSetup, { instance, intent: "cloud" }));
+  expect(text()).toContain(step);
+  expect(text()).not.toContain("Install " + displayName);
+});
+
+it("MiniMax without credentials stays with the current accounts", async () => {
+  const { engineNotInstalled } = await import("./EnginesSettings");
+  expect(engineNotInstalled({ ...missing, driverKind: "minimax", snapshot: { state: "unavailable", authenticated: false } })).toBe(false);
+});

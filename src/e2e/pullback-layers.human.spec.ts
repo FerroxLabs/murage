@@ -360,9 +360,10 @@ test('BF-23 / H1 / D2: full App app-to-bot-to-app Settings remount retains the o
     const returnTarget = settingsReturnTarget(page);
     await returnTarget.evaluate(node => { node.setAttribute('data-focus-count', '0'); if (!node.hasAttribute('data-focus-watch')) { node.setAttribute('data-focus-watch', ''); node.addEventListener('focus', () => node.setAttribute('data-focus-count', String(Number(node.getAttribute('data-focus-count')) + 1))); } });
     await dispatch(page, { type: 'toggleSettings', open: true, botId: BOT });
-    await expect.poll(() => names(page)).toEqual(['bot-settings']);
-    await expect(page.getByRole('dialog', { name: 'Bot settings: Pullback bot' }).getByText('No pending approvals', { exact: true })).toBeVisible();
-    await expect.poll(async () => (await layers(page))[0].focused).toBe(true);
+    const pane = page.getByRole("region", { name: "Pullback bot's settings" });
+    await expect(pane.getByText('No pending approvals', { exact: true })).toBeVisible();
+    await expect.poll(() => names(page)).toEqual([]);
+    await expect(pane.getByRole("heading", { level: 1 })).toBeFocused();
     await expect(returnTarget, temperature).toHaveAttribute('data-focus-count', '0');
     await dispatch(page, { type: 'toggleAppSettings', open: true });
     await expect(page.getByRole('textbox', { name: 'Search settings', exact: true })).toBeVisible();
@@ -388,7 +389,7 @@ for (const offline of [false, true]) test(offline ? 'B10 retry: Close keeps focu
       return;
     }
     await expect(retry).toBeFocused();
-    await retry.click(); expect(await page.evaluate(() => window.pullbackReloads)).toBe(1);
+    await retry.click(); await expect.poll(() => page.evaluate(() => window.pullbackReloads)).toBe(1);
     await page.reload(); await expect.poll(() => page.evaluate(() => window.pullback?.state.hydrated)).toBe(true);
     expect(await layers(page)).toEqual([]); await expect(page.locator('[data-layer-surface]')).toHaveCount(0);
     const opener = page.getByRole('button', { name: 'App settings', exact: true }); await openSidebar(page); await opener.click();
@@ -737,7 +738,7 @@ for (const group of [false, true]) test(`R22-OWNERS: actual ${group ? 'group' : 
   await expect.poll(() => page.evaluate(() => window.pullback.state.selectedId)).toBe(id);
   await expect(page.getByRole('log', { name: group ? 'Channel Pullback channel' : 'Conversation with Pullback bot', exact: true })).toBeVisible();
   const menuFind = !group;
-  const opener = menuFind ? headerMoreButton(page) : page.getByRole('button', { name: 'Find in conversation', exact: true });
+  const opener = menuFind ? headerMoreButton(page) : page.getByRole('button', { name: 'Find in this chat', exact: true });
   await expect(opener).toBeVisible();
   const release = await hold(page, 'ChatFindBar.tsx');
   try {
@@ -833,32 +834,45 @@ test('R5-M7: actual approval sheet Tab and Shift+Tab stay inside at both ends', 
   await page.keyboard.press('Escape'); await expect.poll(() => names(page)).toEqual([]);
 });
 
+async function openDoor(page: Page, door: 'chats' | 'routines') {
+  const tab = page.locator(`[data-phone-tab="${door}"]`);
+  if (await tab.isVisible()) await tab.click();
+  else await (await openSidebar(page)).locator(`[data-door="${door}"]`).click();
+}
+
 async function quickFromRail(page: Page) {
-  await page.locator('[data-door="routines"]').first().click();
+  await openDoor(page, 'routines');
   await expect(page.getByRole('button', { name: 'Watch a file', exact: true })).toBeEnabled();
   await page.getByRole('main').getByRole('button', { name: 'Today', exact: true }).click();
   return openQuickForm(page);
 }
 
-for (const destination of ['bot', 'chats'] as const) test(`BF-25: Quick draft returns after Settings and sidebar ${destination}`, async ({ page }) => {
+for (const destination of ['bot', 'chats', 'back'] as const) test(`BF-25: Quick draft returns after Settings via ${destination}`, async ({ page }) => {
   const quick = await quickFromRail(page);
   const words = 'Keep these instructions\nincluding the second line.';
   await quick.locator('textarea').fill(words);
-  if (destination === 'chats') {
+  if (destination !== 'bot') {
     await quick.getByPlaceholder('Add title').fill('Morning notes');
     await quick.getByLabel('Repeat').selectOption('daily');
   }
   await page.keyboard.press('Control+,');
-  await expect(page.locator('[data-settings-frame]')).toBeVisible();
-  await page.locator(destination === 'bot' ? `[data-sidebar-bot-row="${BOT}"]` : '[data-door="chats"]').first().click();
-  if (destination === 'bot') await expect(page.getByRole('log', { name: 'Conversation with Pullback bot' })).toBeVisible();
-  await expect(page.locator('[aria-label="Quick create"]')).toHaveCount(0);
-  await expect(page.locator('[data-settings-frame]')).toHaveCount(0);
-  await page.locator('[data-door="routines"]').first().click();
+  const settings = page.locator('[data-settings-frame]');
+  await expect(settings).toBeVisible();
+  if (destination === 'back') {
+    await settings.locator('[data-settings-back]').click();
+    await expect(settings).toHaveCount(0);
+  } else {
+    await page.keyboard.press(destination === 'bot' ? 'Control+1' : 'Control+Shift+K');
+    if (destination === 'bot') await expect(page.getByRole('log', { name: 'Conversation with Pullback bot' })).toBeVisible();
+    else await expect(page.getByRole('main', { name: /^All chats\b/ })).toBeVisible();
+    await expect(page.locator('[aria-label="Quick create"]')).toHaveCount(0);
+    await expect(settings).toHaveCount(0);
+    await openDoor(page, 'routines');
+  }
   await expect(page.getByRole('button', { name: 'Watch a file', exact: true })).toBeEnabled();
   expect(await page.evaluate(() => document.querySelector<HTMLTextAreaElement>('[aria-label="Quick create"] textarea')?.value)).toBe(words);
   await expect(quick).toBeVisible();
-  if (destination === 'chats') {
+  if (destination !== 'bot') {
     await expect(quick.getByPlaceholder('Add title')).toHaveValue('Morning notes');
     await expect(quick.getByLabel('Repeat')).toHaveValue('daily');
   }
@@ -869,8 +883,8 @@ for (const destination of ['bot', 'chats'] as const) test(`BF-25: Quick draft re
   page.once('dialog', dialog => dialog.accept());
   await close.click();
   await expect(quick).toHaveCount(0);
-  await page.locator('[data-door="chats"]').first().click();
-  await page.locator('[data-door="routines"]').first().click();
+  await openDoor(page, 'chats');
+  await openDoor(page, 'routines');
   await expect(page.getByRole('button', { name: 'Watch a file', exact: true })).toBeEnabled();
   await expect(quick).toHaveCount(0);
 });
@@ -890,7 +904,7 @@ test('BF-25: Quick fits after resizing under Settings', async ({ page }) => {
 });
 
 test('BF-24: after Watch is cancelled Edit returns to Paused routines', async ({ page }) => {
-  await page.locator('[data-door="routines"]').first().click();
+  await openDoor(page, 'routines');
   const watch = page.getByRole('button', { name: 'Watch a file', exact: true });
   await watch.click();
   await page.getByRole('dialog', { name: 'Watch a file' }).getByRole('button', { name: 'Cancel' }).click();

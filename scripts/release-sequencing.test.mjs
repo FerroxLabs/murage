@@ -1,6 +1,6 @@
 import { fileURLToPath } from 'node:url';
 import { expect, it } from 'vitest';
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -47,7 +47,7 @@ it('reports the current attempt CI failure when staging was skipped', () => {
    .toThrow('stage skipped; release stopped');
 });
 // Production entry: the `run:` text of the release.yml assemble wait-stage step, executed by sh from the
-// repo root exactly as the runner does, with only the jobs API faked by a gh executable on PATH. SITES.md
+// repo root exactly as the runner does, with only the gh jobs lookup faked in the Node process. SITES.md
 // lists every site; each row below drives one. Asserts the diagnostic line and the process exit status.
 const root = fileURLToPath(new URL('..', import.meta.url));
 const release = parse(readFileSync(new URL('../.github/workflows/release.yml', import.meta.url), 'utf8'));
@@ -57,17 +57,23 @@ const SITES = [
  ['release-guard.mjs command dispatch wait-stage', () => 'node scripts/release-guard.mjs wait-stage'],
 ];
 function waitStageCli(run, jobs) {
- const dir = mkdtempSync(join(tmpdir(), 'rseq-'));
- try {
-  writeFileSync(join(dir, 'jobs.json'), JSON.stringify({total_count: jobs.length, jobs}));
-  writeFileSync(join(dir, 'gh'), '#!/bin/sh\nprintf "HTTP/2.0 200 OK\\r\\n\\r\\n"\ncat "$JOBS_FILE"\n');
-  chmodSync(join(dir, 'gh'), 0o755);
-  const r = spawnSync('sh', ['-c', run], {
-   cwd: root, encoding: 'utf8', timeout: 20000,
-   env: {PATH: `${dir}:${process.env.PATH}`, JOBS_FILE: join(dir, 'jobs.json'), GITHUB_REPOSITORY: 'o/r', GITHUB_RUN_ID: '123', GITHUB_RUN_ATTEMPT: '2'},
-  });
-  return {status: r.status, stderr: r.stderr};
- } finally { rmSync(dir, {recursive: true, force: true}); }
+ const preload = `
+  import cp from 'node:child_process';
+  import { syncBuiltinESMExports } from 'node:module';
+  const spawn = cp.spawnSync;
+  cp.spawnSync = (command, args, options) => {
+    if (command !== 'gh') return spawn(command, args, options);
+    if (args.join(' ') !== 'api --include --method GET repos/o/r/actions/runs/123/attempts/2/jobs?per_page=100&page=1')
+      throw new Error('Unexpected jobs API arguments');
+    return { status: 0, stdout: ${JSON.stringify('HTTP/2.0 200 OK\r\n\r\n' + JSON.stringify({total_count: jobs.length, jobs}))} };
+  };
+  syncBuiltinESMExports();
+ `;
+ return spawnSync('bash', ['-c', run], {
+  cwd: root, encoding: 'utf8', timeout: 20000,
+  env: {PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, ...env,
+    NODE_OPTIONS: '--import=data:text/javascript;base64,' + Buffer.from(preload).toString('base64')},
+ });
 }
 it('release.yml has exactly one wait-stage step, in the assemble job', () => {
  expect(waitStep).toHaveLength(1);

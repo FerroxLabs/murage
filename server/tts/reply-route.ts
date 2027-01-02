@@ -1,3 +1,4 @@
+import { FluxCreditCheck } from "../../shared/flux-refusal-copy.ts";
 import type { ServerResponse } from "node:http";
 import { once } from "node:events";
 import { AUDIO_MIMES, MAX_REPLY_AUDIO, MAX_REPLY_FRAME, REPLY_AUDIO_MIME, replyFrame } from "../../shared/reply-speech.ts";
@@ -76,6 +77,7 @@ export async function handleReplyRoute(path: string, res: ServerResponse, deps: 
     if (!res.destroyed && !res.writableEnded) {
       if (started) { if (!terminal) res.end(replyFrame({ type: "failed", code: "speech_failed" })); }
       else {
+        if (error instanceof FluxCreditCheck) return send(402, { error: error.reason });
         let metadata: unknown;
         if (budget && targetIdentity && !job) { try { metadata = coordinator.metadata(targetIdentity.threadId, targetIdentity.messageId); } catch { /* fixed refusal */ } }
         if (budget && job) { try { metadata = state.accountStatus(job.attempt.accountScopeId, job.attempt.planVersion); } catch { /* fixed refusal */ } }

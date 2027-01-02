@@ -14,6 +14,7 @@ const preload = (file: string) => `await import(${JSON.stringify(new URL("./test
 
 it.skipIf(process.platform !== "linux")("a channel run's line after an older owner desktop line: the navigation has no owner instruction", async () => {
   const server = await launchVerificationServer(process.env, undefined, {
+    env: { FAKE_CLAUDE_DUMP_EACH_TURN: "1" },
     instrumentationSource: `process.env.FAKE_TELEGRAM_DIR = process.env.MURAGE_DATA_DIR; ${preload("telegram-fetch-preload")};\n${OWNER_INSTRUCTION_READER}`,
   });
   try {
@@ -72,7 +73,15 @@ it.skipIf(process.platform !== "linux")("a channel run's line after an older own
     await api("POST", `/api/bots/${bot.id}/messages`, { threadId, text: ownerWords });
     await expect.poll(async () => (await userLines(threadId!)).some(line => line.text === ownerWords && line.origin === "desktop"), wait).toBe(true);
     await expect.poll(async () => (await api("GET", `/api/fixture/owner-instruction?thread=${threadId}`)).instruction?.text, wait).toBe(ownerWords);
-    await api("POST", `/api/bots/${bot.id}/interrupt`, { threadId });
+    let ownerEnginePid: number | undefined;
+    await expect.poll(() => {
+      try {
+        const dump = JSON.parse(readFileSync(server.fixtureDumpPath, "utf8")) as { pid: number; prompt: unknown };
+        if (JSON.stringify(dump.prompt).includes(ownerWords)) ownerEnginePid = dump.pid;
+      } catch { /* the engine has not written its dump yet */ }
+      return ownerEnginePid;
+    }, wait).toBeTypeOf("number");
+    writeFileSync(join(server.fixtureFinishGateDir, String(ownerEnginePid)), "finish");
     await idle(bot.id);
     expect((await api("GET", `/api/fixture/owner-instruction?thread=${threadId}`)).instruction).toBeNull();
 

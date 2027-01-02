@@ -35,11 +35,44 @@ const BUSY_STATE = /busy|acting|pending|working|saving|running|submitting|sendin
 const isUndefinedLike = (node: ts.Node) =>
   (ts.isIdentifier(node) && node.text === "undefined") || (ts.isVoidExpression(node) && ts.isNumericLiteral(node.expression));
 
+// Each DOM witness replaces one finding at its own call. A second copy still counts.
+const witnessed: Record<string, string[]> = {
+  // answer-card-1029.dom.test.ts — the card stays with its error, and the answer can be given again
+  "AnswerCard.tsx": ["await requestCardNow(one.ask).catch(() => undefined)"],
+  "EngineChoice.tsx": [
+    // EngineChoice.dom.test.ts — a failed home lookup keeps Retry and withholds unverified sign-in options
+    'api("/api/cloud/engine-signins").then(result => { if (live) setHome(result); }).catch(() => {})',
+    // EngineChoice.dom.test.ts — the signed-in card forwards reply proof and points to the message box when unsent
+    "refreshInstances().catch(() => {})",
+  ],
+  // EngineSignInDialog.dom.test.ts — a failed confirmation and refresh leave Send to the owner
+  "EngineSignInDialog.tsx": [
+    "await onSignedIn(signal, next.freshLogin, next.replyProof).catch(() => undefined)",
+    "refresh?.().catch(() => {})",
+  ],
+  // EngineAccount.dom.test.ts — a failed account lookup gives sign-out instructions and a refused sign-out keeps its error after refresh fails
+  "EnginesSettings.tsx": [
+    'command("account").then(result => { if (!active) return; setKey(result.key === true); if (result.name && result.account) setShown(result); }).catch(() => {})',
+    "refreshInstances().catch(() => {})",
+  ],
+  // SkillRecorderPage.teach.dom.test.ts — picker refused after the card's start
+  "SkillRecorderPage.tsx": ["await bridge.stop().catch(() => {})"],
+  // EngineManagement.older.test.ts — a refused Update Cline / Use this Claude Code shows the failure and lets the owner try again
+  "EngineManagement.tsx": ['void perform("update-npm")', 'void perform("use-managed")'],
+};
+
 export function scanSource(file: string, source: string): Finding[] {
   const sf = ts.createSourceFile(file, source, ts.ScriptTarget.ES2022, true, ts.ScriptKind.TSX);
   const out: Finding[] = [];
   const lineOf = (node: ts.Node) => sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1;
-  const add = (rule: Finding["rule"], node: ts.Node) => out.push({ rule, line: lineOf(node), text: node.getText(sf).replace(/\s+/g, " ").slice(0, 100) });
+  const covered = new Set(witnessed[file]);
+  const add = (rule: Finding["rule"], node: ts.Node) => {
+    const text = node.getText(sf).replace(/\s+/g, " ");
+    const call = ts.isAwaitExpression(node.parent) ? "await " + text : text;
+    const managed = call === 'void perform("use-managed")';
+    if ((!managed || ts.findAncestor(node, ts.isJsxElement)?.getText(sf).includes(">Use this Claude Code</button>")) && covered.delete(call)) return;
+    out.push({ rule, line: lineOf(node), text: text.slice(0, 100) });
+  };
   const emptyBlock = (block: ts.Block) => block.statements.length === 0 && source.slice(block.getStart(sf) + 1, block.end - 1).trim() === "";
   let hasBusyState = false;
   const refs: ts.VariableDeclaration[] = [];
@@ -102,7 +135,7 @@ export const ALLOWED: Allowed[] = [
   // MAIN RULING INT-CONFLICT-DEFAULT d99d2625800 / 2542ea3407: lower the allowance to the remaining background catch.
   { file: "EnginesSettings.tsx", swallowed: 1, reason: "Refresh after a save that already reported its result; a failed refresh keeps the last list." },
   { file: "FirstRunFluxCard.tsx", voidOnClick: 1, reason: "Audit Medium (FirstRunFluxCard.tsx:357): opening the browser to get a key has no 'could not open, copy the link' line yet." },
-  { file: "FirstRunJobsCard.tsx", swallowed: 2, reason: "Audit Medium (FirstRunJobsCard.tsx:941,1074): browser open and job start follow-ups; the 'could not open' line is the open Medium row." },
+  { file: "FirstRunJobsCard.tsx", swallowed: 1, reason: "Audit Medium (FirstRunJobsCard.tsx:941,1074): browser open and job start follow-ups; the 'could not open' line is the open Medium row." },
   { file: "FirstRunPhoneCard.tsx", voidOnClick: 1, reason: "Audit Medium (FirstRunPhoneCard.tsx:239): Download Tailscale opens the browser with no failure line yet." },
   { file: "GroupCallView.tsx", swallowed: 1, reason: BACKGROUND },
   { file: "ImageMedia.tsx", swallowed: 1, reason: "Audit Medium (ImageMedia.tsx:565): full-size image fetch has no Loading full size line or failure note yet." },

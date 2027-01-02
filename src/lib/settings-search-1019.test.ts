@@ -92,6 +92,7 @@ describe("the 1019 40-row table (kill criterion)", () => {
     const permission = searchSettingsIndex("permission", CONTEXT.app).hits.map(idOf).slice(0, 5);
     expect(permission[0]).toBe("bot.permissions.level@Nova");
     expect(permission).toContain("explainer.approve-all");
+    expect(searchSettingsIndex("mac permissions", CONTEXT.app).hits.map(idOf)[0]).toBe("computer.permissions");
   });
 });
 
@@ -256,9 +257,8 @@ describe("Can't find it? Ask {Chief}.", () => {
   });
   it("renders on every app page and every bot section pane", () => {
     expect(MODAL).toMatch(/<SettingsAskLine\b/);
-    // The bot window's sections all render through SettingsSection, which ends with the line.
-    const section = read("../components/bot-pages/section.tsx");
-    expect(section).toMatch(/<SettingsAskLine\b/);
+    // The common bot panel puts the same footer after whichever section is open.
+    expect(read("../components/bot-pages/BotPanel.tsx")).toMatch(/<SettingsAskLine botId=\{bot\.id\}/);
   });
 });
 
@@ -274,7 +274,7 @@ describe("the 17 settings.stub.* keys are frozen", () => {
     "settings.stub.couldNotCheck": "Could not check {feature} just now. Close Settings and open it again to try again.",
     "settings.stub.readingBot": "Reading {botName}'s email.",
     "settings.stub.couldNotRead": "Could not read {botName}'s email just now. Open another section and come back to try again.",
-    "settings.stub.openModels": "Open Models & engines",
+    "settings.stub.openModels": "Open Flux Router",
     "settings.stub.copyPath": "Copy the path",
     "settings.stub.botEmail": "bot email",
     "settings.stub.botEmailTitle": "Bot email",

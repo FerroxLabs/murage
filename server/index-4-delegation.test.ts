@@ -9,13 +9,17 @@
 // This file fires many revokes within a minute (bots, rooms and settings changes). The revoke marker's per-minute write budget and the drain pace
 // (server/memory/revoke-budget.ts) have their own tests; here both are lifted in the server child, exactly as index-2.test.ts does, so a turn is not
 // held behind marker work they are pacing. Set before the harness module starts the child.
-vi.hoisted(() => { process.env.MURAGE_TEST_UNBOUNDED_REVOKE_BUDGET = "1"; });
+vi.hoisted(() => {
+  process.env.MURAGE_TEST_UNBOUNDED_REVOKE_BUDGET = "1";
+  // The tests use the mounted HTTP routes and permission pipe directly.
+  vi.stubEnv("FAKE_CLAUDE_MCP_CATALOG_ONLY", "1");
+});
 import { readRoutinesWithRuns } from "./routine-runs-journal.ts";
 import { once } from "node:events";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { describe, expect, it, vi } from "vitest";
+import { afterAll, describe, expect, it, vi } from "vitest";
 import { LEDGER_REFUSAL_LINE } from "./ledger-refusal.ts";
 
 // These cases need connected apps, which run through Flux Router only: the
@@ -26,6 +30,7 @@ import { fixtureExecutionMessage } from "./testing/display-fixture.ts";
 import { brokerPathAccepted, brokerPathFromArgv } from "./permission-pipe.ts";
 // MAIN RULING 2026-11-14 INT-CONFLICT-DEFAULT c9db6389b64 a62419d6d5 3ad2b8f428: native execution evidence belongs to durable rows actually displayed; normal actions use their opaque public handles.
 const { api, desktopApi } = indexDisplayApis();
+afterAll(() => { vi.unstubAllEnvs(); });
 const messageEvidence = (displayed: any[] | undefined) => (displayed ?? []).map(fixtureExecutionMessage);
 
 describe("internal capability authority", () => {
@@ -590,8 +595,11 @@ describe("internal capability authority", () => {
       expect(foreign.status).toBe(403);
       expect(await foreign.json()).not.toHaveProperty("result");
       const unknown = await fetch(`${BASE}/api/internal/delegations/unknown-fixture-task?fromBotId=${source.id}&fromThreadId=${source.threadId}&wait_ms=0`, { headers: second.headers });
-      expect(unknown.status).toBe(409);
-      expect(await unknown.text()).toBe(LEDGER_REFUSAL_LINE);
+      // no record of that id: this one check is answered, and the turn that asked still holds its authority
+      expect(unknown.status).toBe(404);
+      expect((await unknown.json() as { error: string }).error).toContain("unknown task id");
+      expect((await fetch(url, { headers: second.headers })).status).toBe(200);
+      expect((await api("GET", "/api/bots?messages=0")).body.bots.find((bot: { id: string }) => bot.id === source.id)?.busy).toBe(true);
       expect((await api("GET", "/api/health")).status).toBe(200);
     } finally {
       await api("POST", `/api/bots/${source.id}/interrupt`);

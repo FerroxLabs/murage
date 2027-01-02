@@ -127,7 +127,7 @@ export function normalizeState(value: string | null | undefined): EmberState | n
  * Across all 39 states there are only 11 distinct resting faces, so this is one
  * state per face, chosen for the clearest name. Every swatch looks different.
  */
-export const PICKABLE_STATES: EmberState[] = [
+export const PICKABLE_STATES = [
   "idle", // expression 0
   "happy", // 2
   "curious", // 3
@@ -138,7 +138,7 @@ export const PICKABLE_STATES: EmberState[] = [
   "sleeping", // 13
   "suspicious", // 14
   "proud", // 15
-];
+] satisfies EmberState[];
 
 type MascotMessage = {
   kind: string;

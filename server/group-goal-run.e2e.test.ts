@@ -1,9 +1,10 @@
-import { spawn, type ChildProcess } from "node:child_process";
+import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, readdirSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { promisify } from "node:util";
 
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
@@ -12,7 +13,9 @@ import { freePortBlock } from "./testing/ports.ts";
 import { pollWhileProgressing } from "./testing/progress-poll.ts";
 import { redactSecrets } from "./redact.ts";
 import { fakeEngineImportArgs, powerBlockTestEnv } from "./testing/power-block-test.ts";
+import { awaitFixtureServer, FIXTURE_STARTUP_MS } from "./testing/fake-engine-server.ts";
 import { memoryVerificationMeter } from "./testing/memory-verification-fixture.ts";
+import { fixturePlatformEnv } from "./testing/platform-fixtures.ts";
 import { openSse } from "./testing/sse.ts";
 
 /** A goal run is finished once it leaves "working". Each turn taken buys another
@@ -29,6 +32,7 @@ const GOAL_RUN_WAIT = (maxMs: number) => ({
 const FENCE_QUESTION = { questions: [{ question: "Which fixture channel should I use?", options: [{ label: "Alpha" }, { label: "Beta" }] }] };
 const FENCE_REPLY = `Before I go on:\n\n\`\`\`murage-question\n${JSON.stringify(FENCE_QUESTION)}\n\`\`\`\n`;
 const SERVER_DIR = dirname(fileURLToPath(import.meta.url));
+const SERVER_ENTRY = join(SERVER_DIR, "index.ts");
 const ROOT = join(SERVER_DIR, "..");
 const FAKE_CLAUDE = join(SERVER_DIR, "testing", "fake-claude-cli.ts");
 const DESKTOP_SECRET = "0123456789abcdef".repeat(4);
@@ -67,6 +71,11 @@ const loopReplies = Array.from({ length: 13 }, (_, index) =>
     : `Approach ${Math.ceil(index / 2)} did not finish the task.`,
 );
 
+const refusedStartReplies = [
+  'Check the work.\n<murage-goal>{"status":"continue","next":"Steady worker","instruction":"Check the draft","detail":"Still working"}</murage-goal>',
+  'The work is done.\n<murage-goal>{"status":"completed","detail":"Finished the goal."}</murage-goal>',
+];
+
 const api = async (method: string, path: string, body?: unknown): Promise<{ status: number; body: any }> => {
   const response = await fetch(`${base}${path}`, {
     method,
@@ -93,8 +102,29 @@ const desktopApi = async (method: string, path: string, body?: unknown): Promise
   return { status: response.status, body: await response.json() };
 };
 
+const goalStream = () => openSse(`${base}/api/events`, {
+  "x-murage-surface": "desktop", "x-murage-surface-secret": DESKTOP_SECRET,
+});
+const goalPatch = (frame: any, threadId: string) =>
+  frame.kind === "message.patch" && frame.threadId === threadId ? frame.message?.goalRun : undefined;
+
 beforeAll(async () => {
   home = mkdtempSync(join(tmpdir(), "murage-goal-run-"));
+  if (process.platform !== "win32") return;
+  // Prepare the fixture's source graph before the separate real server boot.
+  const prepared = await promisify(execFile)(process.execPath, [...fakeEngineImportArgs(), SERVER_ENTRY], {
+    cwd: ROOT, windowsHide: true, timeout: 18_000,
+    env: { ...fixturePlatformEnv(), HOME: home, USERPROFILE: home, MURAGE_DATA_DIR: join(home, ".murage"),
+      NODE_ENV: "test", MURAGE_LOAD_CHECK: "1", NODE_COMPILE_CACHE: join(home, "compile-cache") },
+  }).catch(error => {
+    // The source cache is optional. The real server must still listen and answer health.
+    if (error.killed && error.signal === "SIGTERM") return undefined;
+    throw error;
+  });
+  if (prepared) expect(prepared.stdout).toMatch(/^server load-ok\r?$/m);
+}, 30_000);
+
+beforeAll(async () => {
   const data = join(home, ".murage");
   const staticDir = join(home, "static");
   mkdirSync(data, { recursive: true });
@@ -243,6 +273,22 @@ beforeAll(async () => {
         },
         config: { cli: FAKE_CLAUDE },
       },
+      refusedStart: {
+        driver: "claudeAgent",
+        displayName: "Refused start fixture",
+        environment: {
+          FAKE_CLAUDE_MODE: "happy",
+          FAKE_CLAUDE_REPLIES: JSON.stringify(refusedStartReplies),
+          FAKE_CLAUDE_REPLY_STATE: join(home, "refused-start-replies.txt"),
+        },
+        config: { cli: FAKE_CLAUDE },
+      },
+      refusedWorker: {
+        driver: "claudeAgent",
+        displayName: "Held worker fixture",
+        environment: { FAKE_CLAUDE_REPLIES: JSON.stringify(["The draft is ready."]) },
+        config: { cli: FAKE_CLAUDE },
+      },
       crash: {
         driver: "claudeAgent",
         displayName: "Failing fixture",
@@ -256,6 +302,8 @@ beforeAll(async () => {
           FAKE_CLAUDE_MODE: "slow",
           FAKE_CLAUDE_REPLIES: JSON.stringify(["first response", "second response"]),
           FAKE_CLAUDE_REPLY_STATE: join(home, "slow-replies.txt"),
+          FAKE_CLAUDE_REPLY_GATE: join(home, "slow-replies-go.txt"),
+          FAKE_CLAUDE_SLOW_REPLY_LAST: "1",
         },
         config: { cli: FAKE_CLAUDE },
       },
@@ -357,13 +405,51 @@ beforeAll(async () => {
   // Observe the real dispatch and exact child's close receipt without changing either.
   const observer = join(home, "routine-observer.mjs");
   writeFileSync(observer, `
-    import { appendFileSync } from 'node:fs';
+    import { appendFileSync, existsSync, readFileSync, renameSync, unlinkSync, watch, writeFileSync } from 'node:fs';
     import { ClaudeDriver } from ${JSON.stringify(pathToFileURL(join(SERVER_DIR, "drivers/claude.ts")).href)};
+    import { CliMountRelay } from ${JSON.stringify(pathToFileURL(join(SERVER_DIR, "drivers/cli-mount-relay.ts")).href)};
     import { Store } from ${JSON.stringify(pathToFileURL(join(SERVER_DIR, "store.ts")).href)};
+    // Hold the worker's first mount request until the owner has deleted the copied source's bot.
+    const mountPlan = ${JSON.stringify(join(home, "mount-plan.json"))};
+    const mountHeld = ${JSON.stringify(join(home, "mount-held.json"))};
+    const mountGo = ${JSON.stringify(join(home, "mount-go"))};
+    const createRelay = CliMountRelay.create;
+    CliMountRelay.create = async function(...args) {
+      const relay = await createRelay.apply(this, args);
+      const binding = relay.turn.releaseBinding;
+      if (!binding || !existsSync(mountPlan)) return relay;
+      const plan = JSON.parse(readFileSync(mountPlan, 'utf8'));
+      if (plan.workerId !== binding.identity.botId || plan.threadId !== relay.turn.threadId) return relay;
+      let held;
+      for (const mount of relay.mounts.values()) {
+        const request = mount.request;
+        mount.request = function(frame, ...rest) {
+          if (!held && existsSync(mountPlan) && JSON.parse(frame).method === 'initialize') {
+            unlinkSync(mountPlan);
+            held = new Promise(resolve => {
+              const ready = () => { if (existsSync(mountGo)) { watcher.close(); resolve(); } };
+              const watcher = watch(${JSON.stringify(home)}, ready);
+              ready();
+            });
+            const sourcePresent = binding.turn.parents.some(ref => ref.kind === 'line' &&
+              ref.threadId === plan.copyOf.threadId && ref.messageId === plan.copyOf.messageIds[0]);
+            writeFileSync(mountHeld + '.tmp', JSON.stringify({ botId: binding.identity.botId, sourcePresent }));
+            renameSync(mountHeld + '.tmp', mountHeld);
+          }
+          if (held) { void held.then(() => request.call(this, frame, ...rest)); return; }
+          return request.call(this, frame, ...rest);
+        };
+      }
+      return relay;
+    };
     // Fail the first coordinator write before it commits, then let the real fold write the reply.
     let coordinatorWriteFault;
     const appendMessage = Store.prototype.appendMessage;
     Store.prototype.appendMessage = function(threadId, row, ...rest) {
+      if (row.role === 'user' && existsSync(mountPlan)) {
+        const plan = JSON.parse(readFileSync(mountPlan, 'utf8'));
+        if (threadId === plan.threadId && row.text === plan.text) row = { ...row, copyOf: plan.copyOf };
+      }
       if (threadId === coordinatorWriteFault && row.role === 'bot' && row.kind === 'text') {
         coordinatorWriteFault = undefined;
         appendFileSync(${JSON.stringify(join(home, "coordinator-write-fault.txt"))}, 'coordinator write failed before commit');
@@ -393,6 +479,8 @@ beforeAll(async () => {
             return listener({ ...event, title: 'COMPOSIO_MULTI_EXECUTE_TOOL', toolKind: undefined, toolIdentity: undefined,
               input: { tools: [{ tool_slug: 'GMAIL_SEND_EMAIL', call_id: 'fixture-call' }] } }, source);
           if (event.type !== 'item.completed') return listener(event, source);
+          const foldTiming = ${JSON.stringify(join(home, "fold-timing.txt"))};
+          if (${process.env.MURAGE_PERF_QUIET_HOST === "1"} && existsSync(foldTiming)) appendFileSync(foldTiming, event.threadId + ' ' + Date.now() + '\\n');
           // A labelled synthetic value exceeds the real recorder's per-value bound.
           const value = ${JSON.stringify(FOLD_VALUE)}.repeat(700);
           listener({ ...event, detail: 'password: ' + value, result: { results: [{ call_id: 'fixture-call', response: { successful: true } }] } }, source);
@@ -454,12 +542,13 @@ beforeAll(async () => {
   `);
   const port = await freePortBlock([0, 1]);
   base = `http://127.0.0.1:${port}`;
-  child = spawn(process.execPath, [...fakeEngineImportArgs(), "--import", pathToFileURL(observer).href, join(SERVER_DIR, "index.ts")], {
+  child = spawn(process.execPath, [...fakeEngineImportArgs(), "--import", pathToFileURL(observer).href, SERVER_ENTRY], {
     windowsHide: true,
     cwd: ROOT,
     env: {
       ...(process.env.PATH ? { PATH: process.env.PATH } : {}),
       ...(process.env.SystemRoot ? { SystemRoot: process.env.SystemRoot } : {}),
+      ...(process.platform === "win32" ? { NODE_COMPILE_CACHE: join(home, "compile-cache") } : {}),
       ...powerBlockTestEnv(),
       MURAGE_ENGINE_EXCLUSION_PATH: memoryVerificationMeter(),
       HOME: home,
@@ -474,18 +563,11 @@ beforeAll(async () => {
   child.stderr!.on("data", (chunk) => (stderr += chunk));
   child.stdout!.on("data", (chunk) => (stdout += chunk));
 
-  const deadline = Date.now() + 20_000;
-  for (;;) {
-    if (child.exitCode !== null) throw new Error(`server exited ${child.exitCode}: ${stderr}`);
-    try {
-      if ((await fetch(`${base}/api/health`)).status === 200) break;
-    } catch {
-      // Still starting.
-    }
-    if (Date.now() >= deadline) throw new Error(`server never became healthy: ${stderr}`);
-    await new Promise((resolve) => setTimeout(resolve, 100));
-  }
-}, 30_000);
+  await awaitFixtureServer(child, base, () => stderr);
+  const health = await fetch(`${base}/api/health`);
+  expect(health.status).toBe(200);
+  expect(await health.json()).toMatchObject({ app: "murage", pid: child.pid, static: true });
+}, FIXTURE_STARTUP_MS + 20_000);
 
 afterAll(async () => {
   if (child) await waitForExit(child, { signal: "SIGTERM" });
@@ -496,10 +578,10 @@ afterAll(async () => {
 // reply BEFORE the tool whose summary prints the value (RF order, F-a), so the value is recorded only after the reply item ended.
 const F1_VALUE = "Fx7Qp2Lm9Rt4Vb8N3Kd";
 const F1_HELD = "Murage held back this message because it may repeat something that must stay hidden.";
-async function f1DirectTurn(instanceId: string, name: string, owner: boolean) {
+async function f1DirectTurn(instanceId: string, name: string, owner: boolean, text = "Say the value") {
   const bot = (await api("POST", "/api/bots", { name, modelSelection: { instanceId, model: "claude-sonnet-5" }, requireAvailableModel: true })).body.bot;
   // owner = the owner sends from his own desktop (his own chat); otherwise the turn is not proven his and every reader is strict
-  expect((await (owner ? desktopApi : api)("POST", `/api/bots/${bot.id}/messages`, { text: "Say the value" })).status).toBe(202);
+  expect((await (owner ? desktopApi : api)("POST", `/api/bots/${bot.id}/messages`, { text })).status).toBe(202);
   let reply: { text: string; ownerMasked?: true } | undefined;
   // the strict row leaves the held-back line only when its turn ends (or never, when it stays held)
   for (let i = 0; i < 60 && !(reply && reply.text !== F1_HELD); i++) {
@@ -629,15 +711,22 @@ describe("F1 a reply is released to strict readers at the turn's end", () => {
       let replay: Awaited<ReturnType<typeof openSse>> | undefined;
       try {
         const { bot } = await f1DirectTurn("thinkRepeat", `F1 think ${owner}`, owner);
-        await strict.until(frame => frame.kind === "message.patch" && frame.threadId === bot.threadId, 10_000);
-        await own.until(frame => frame.kind === "message.patch" && frame.threadId === bot.threadId, 10_000);
+        const patched = (frame: any) => frame.kind === "message.patch" && frame.threadId === bot.threadId;
+        const finished = (frame: any) => frame.kind === "runtime" && frame.event?.threadId === bot.threadId && frame.event.type === "turn.completed";
+        await Promise.all([strict.until(patched), own.until(patched), strict.until(finished), own.until(finished)]);
         replay = await openSse(`${base}/api/events?since=${encodeURIComponent(since)}`, keyStream());
-        const hello = await replay.until(frame => frame.kind === "hello");
-        await replay.until(frame => frame.kind === "message.patch" && frame.threadId === bot.threadId, 10_000);
-        const thinking = (frames: any[]) => ofThread(frames, bot.threadId).filter(frame => frame.event?.streamKind === "reasoning_text").length;
+        // A patch can precede the reasoning. Read through the turn's end on both streams.
+        const [hello] = await Promise.all([replay.until(frame => frame.kind === "hello"), replay.until(patched), replay.until(finished)]);
+        const thinking = (frames: any[]) => ofThread(frames, bot.threadId)
+          .filter(frame => frame.event?.streamKind === "reasoning_text").map(frame => frame.seq);
         const carried = (frames: any[]) => JSON.stringify(ofThread(frames, bot.threadId)).includes(F1_VALUE);
         // the thinking frames reached the strict streams (a dropped frame cannot pass), with no words
-        expect({ resumed: hello.resumed, live: thinking(strict.frames) > 0, replayed: thinking(replay.frames) > 0 }).toEqual({ resumed: true, live: true, replayed: true });
+        const live = thinking(strict.frames);
+        const replayed = thinking(replay.frames);
+        expect(hello.resumed).toBe(true);
+        expect(live.length).toBeGreaterThan(0);
+        expect(replayed).toEqual(live);
+        expect(Math.max(...replayed)).toBeLessThanOrEqual(Number(String(hello.cursor).split(":").at(-1)));
         expect({ live: carried(strict.frames), replayed: carried(replay.frames) }, "W-THINK no strict stream carries the value").toEqual({ live: false, replayed: false });
         // C-OWNER-THINK: the owner's own stream reads the thinking as written; the reply row holds no value, so only the live frame can pass this
         if (owner) expect(JSON.stringify(ofThread(own.frames, bot.threadId).filter(frame => frame.event?.streamKind === "reasoning_text")), "C-OWNER-THINK").toContain(F1_VALUE);
@@ -687,17 +776,17 @@ describe("F1 a reply is released to strict readers at the turn's end", () => {
     }
   }, 40_000);
 
-  it("W-FLUX-RF an owner turn captured to Flux Memory sends its reply as released at the turn's end, never a value its tool printed after the reply", async () => {
-    const { bot, ownerRead } = await f1DirectTurn("fluxRepeat", "F1 flux probe", true);
+  it("W-FLUX-RF an owner turn captured to Flux Memory sends the owner's words, never its reply or a value its tool printed", async () => {
+    const { bot, ownerRead } = await f1DirectTurn("fluxRepeat", "F1 flux probe", true, "Say the value for the Flux probe");
     // the owner's own chat still reads the reply as written (the capture is a separate copy)
     expect(ownerRead.some((text: string) => text.includes(`The value is ${F1_VALUE}.`)), JSON.stringify(ownerRead)).toBe(true);
     const file = join(home, "flux-captures.jsonl");
     const sent = () => (existsSync(file) ? readFileSync(file, "utf8").split("\n").filter(Boolean).map(line => JSON.parse(line) as { path: string; body: string }) : [])
-      .map(row => ({ ...row, event: JSON.parse(row.body) as { text: string } })).filter(row => row.event.text.startsWith("User: Say the value") && row.event.text.includes("Flux reply."));
-    // the turn was captured with its reply (a dropped capture cannot pass)
+      .map(row => ({ ...row, event: JSON.parse(row.body) as { text: string } })).filter(row => row.event.text.startsWith("User: Say the value for the Flux probe"));
+    // the turn was captured (a dropped capture cannot pass)
     await expect.poll(() => sent().length, { timeout: 15_000 }).toBeGreaterThan(0);
     expect(sent().length, bot.threadId).toBe(1);
-    expect(sent()[0]!.event.text.includes(F1_VALUE), sent()[0]!.event.text).toBe(false);
+    expect({ value: sent()[0]!.event.text.includes(F1_VALUE), reply: sent()[0]!.event.text.includes("Flux reply.") }, sent()[0]!.event.text).toEqual({ value: false, reply: false });
   }, 40_000);
 
   it("C-ORDINARY a turn that withholds nothing ends with its reply stored byte for byte, as a plain row", async () => {
@@ -770,7 +859,10 @@ describe("swap fold F1 audience controls", () => {
     }
   }, 30_000);
 
-  it.each(FOLD_DIRECT)("%s booted incomplete turn keeps the owner's words and holds strict rows", async (instance) => {
+  for (const terminalBudgetMs of [undefined, 10_000]) it.for(FOLD_DIRECT)(
+    "%s booted incomplete turn keeps the owner's words and holds strict rows" +
+      (terminalBudgetMs === undefined ? "" : " (terminal within 10 seconds of the last provider answer)"),
+    { timeout: 30_000, tags: terminalBudgetMs === undefined ? [] : ["perf-budget"] }, async (instance, { signal }) => {
     const ownerBot = await createBot(instance, `Owner ${instance}`);
     const strictBot = await createBot(instance, `Strict ${instance}`);
     const prior = new Set((await Promise.all([readThread(ownerBot.threadId, true), readThread(strictBot.threadId, false)]))
@@ -778,15 +870,29 @@ describe("swap fold F1 audience controls", () => {
     const replies = (rows: import("./store.ts").Message[]) => rows
       .filter(row => row.role === "bot" && row.kind === "text" && !row.murageLine && !prior.has(row.id))
       .map(row => row.text);
-    const strict = await openSse(`${base}/api/events`, strictHeaders());
-    const owner = await openSse(`${base}/api/events`, ownerHeaders);
+    const strict = await openSse(`${base}/api/events`, strictHeaders(), signal);
+    const owner = await openSse(`${base}/api/events`, ownerHeaders, signal);
+    const foldTiming = join(home, "fold-timing.txt");
     try {
-      expect((await desktopApi("POST", `/api/bots/${ownerBot.id}/messages`, { text: "Read the notes." })).status).toBe(202);
-      expect((await api("POST", `/api/bots/${strictBot.id}/messages`, { text: "Read the notes." })).status).toBe(202);
-      const completed = (threadId: string) => (frame: any) => frame.kind === "runtime"
-        && frame.event.threadId === threadId && frame.event.type === "turn.completed" && frame.event.ok === true;
-      await owner.until(completed(ownerBot.threadId));
-      await strict.until(completed(strictBot.threadId));
+      if (terminalBudgetMs !== undefined) writeFileSync(foldTiming, "");
+      const submit = async () => {
+        expect((await desktopApi("POST", `/api/bots/${ownerBot.id}/messages`, { text: "Read the notes." })).status).toBe(202);
+        expect((await api("POST", `/api/bots/${strictBot.id}/messages`, { text: "Read the notes." })).status).toBe(202);
+      };
+      const terminal = async (recorder: Awaited<ReturnType<typeof openSse>>, threadId: string) => {
+        const { event } = await recorder.until(frame => frame.kind === "runtime"
+          && frame.event.threadId === threadId && frame.event.type === "turn.completed");
+        const receivedAt = terminalBudgetMs === undefined ? undefined : Date.now();
+        expect(event).toMatchObject({ ok: true });
+        if (terminalBudgetMs !== undefined) {
+          const lastAnswer = readFileSync(foldTiming, "utf8").split("\n").findLast(line => line.startsWith(`${threadId} `));
+          expect(lastAnswer, "the fixture's final provider answer").toBeDefined();
+          const elapsed = receivedAt! - Number(lastAnswer!.split(" ")[1]);
+          expect(elapsed, "time from provider answer to terminal receipt").toBeGreaterThanOrEqual(0);
+          expect(elapsed, "time from provider answer to terminal receipt").toBeLessThanOrEqual(terminalBudgetMs);
+        }
+      };
+      await Promise.all([terminal(owner, ownerBot.threadId), terminal(strict, strictBot.threadId), submit()]);
       const ownRows = await readThread(ownerBot.threadId, true);
       const ownStrictRows = await readThread(ownerBot.threadId, false);
       const strictRows = await readThread(strictBot.threadId, false);
@@ -822,10 +928,11 @@ describe("swap fold F1 audience controls", () => {
         }
       }
     } finally {
+      if (terminalBudgetMs !== undefined && existsSync(foldTiming)) unlinkSync(foldTiming);
       strict.close();
       owner.close();
     }
-  }, 30_000);
+  });
 
   it("clean completed turn releases the exact strict row after the engine ends", async () => {
     const bot = await createBot("foldCleanDirect", "Clean release");
@@ -1111,7 +1218,7 @@ describe("goal-driven channel runs", () => {
     }
   }, 60_000);
 
-  it("waits for a busy delegated worker, preserves its direct turn, then resumes the goal", async () => {
+  it("waits for a busy delegated worker, preserves its direct turn, then resumes the goal", async ({ onTestFinished }) => {
     const lead = (await api("POST", "/api/bots", {
       name: "Worker coordinator",
       modelSelection: { instanceId: "busyWorkerLead", model: "claude-sonnet-5" },
@@ -1128,6 +1235,8 @@ describe("goal-driven channel runs", () => {
       setup: { bulletin: "", defaultResponder: { kind: "member", botId: lead.id } },
     })).body.group;
 
+    const stream = await goalStream();
+    onTestFinished(() => stream.close());
     try {
       expect((await api("POST", `/api/bots/${worker.id}/messages`, {
         text: "Complete this unrelated direct research first",
@@ -1142,6 +1251,7 @@ describe("goal-driven channel runs", () => {
         mode: "goal",
       })).status).toBe(202);
 
+      await stream.until(frame => /Busy specialist is finishing another conversation/i.test(goalPatch(frame, room.threadId)?.detail ?? ""), 60_000);
       await expect.poll(async () => {
         const state = (await api("GET", "/api/bots?messages=30")).body;
         const current = state.groups.find((group: { id: string }) => group.id === room.id);
@@ -1162,6 +1272,7 @@ describe("goal-driven channel runs", () => {
       });
       writeFileSync(join(home, "release-busy-worker"), "release");
 
+      await stream.until(frame => goalPatch(frame, room.threadId)?.status === "completed", 60_000);
       await expect.poll(async () => {
         const state = (await api("GET", "/api/bots?messages=30")).body;
         const current = state.groups.find((group: { id: string }) => group.id === room.id);
@@ -1470,7 +1581,7 @@ describe("goal-driven channel runs", () => {
     }
   });
 
-  it("stops the coordinator's direct turn without cancelling a routine goal waiting on its worker", async () => {
+  it("stops the coordinator's direct turn without cancelling a routine goal waiting on its worker", async ({ onTestFinished }) => {
     const diagnosticStartedAt = Date.now();
     const leadGate = join(home, "release-stop-scoped-lead");
     const workerGate = join(home, "release-stop-scoped-worker");
@@ -1493,6 +1604,8 @@ describe("goal-driven channel runs", () => {
       setup: { bulletin: "", defaultResponder: { kind: "member", botId: lead.id } },
     })).body.group;
 
+    const stream = await goalStream();
+    onTestFinished(() => stream.close());
     try {
       expect((await api("POST", `/api/bots/${worker.id}/messages`, {
         text: "Finish this unrelated worker task first",
@@ -1526,6 +1639,7 @@ describe("goal-driven channel runs", () => {
       }, { timeout: 10_000 }).toMatchObject({ status: "running", threadId: expect.any(String) });
 
       const opened = await api("POST", `/api/groups/${room.id}/tasks/${backgroundThreadId}`);
+      await stream.until(frame => /Delayed worker is finishing another conversation/i.test(goalPatch(frame, backgroundThreadId)?.detail ?? ""), 45_000);
       expect(opened.status).toBe(200);
       await expect.poll(async () => {
         const state = (await api("GET", "/api/bots?messages=30")).body;
@@ -1641,6 +1755,7 @@ describe("goal-driven channel runs", () => {
       writeFileSync(leadGate, "release");
       writeFileSync(workerGate, "release");
 
+      await stream.until(frame => goalPatch(frame, backgroundThreadId)?.status === "completed", 45_000);
       await expect.poll(async () => {
         const calendar = (await api("GET", "/api/routines")).body;
         const completed = calendar.runs.find((run: { id: string }) => run.id === runId);
@@ -1677,7 +1792,7 @@ describe("goal-driven channel runs", () => {
     }
   });
 
-  it("runs a routine as a goal in a new background room task", async () => {
+  it("runs a routine as a goal in a new background room task", async ({ onTestFinished }) => {
     const lead = (await api("POST", "/api/bots", {
       name: "Scheduled lead",
       modelSelection: { instanceId: "routineGoal", model: "claude-sonnet-5" },
@@ -1690,6 +1805,8 @@ describe("goal-driven channel runs", () => {
     })).body.group;
     const originalThreadId = room.threadId;
 
+    const stream = await goalStream();
+    onTestFinished(() => stream.close());
     try {
       const created = await desktopApi("POST", "/api/routines", {
         name: "Daily team review",
@@ -1743,6 +1860,7 @@ describe("goal-driven channel runs", () => {
         working: true,
       });
 
+      await stream.until(frame => goalPatch(frame, running.threadId)?.status === "completed", 45_000);
       await expect.poll(async () => {
         const calendar = (await api("GET", "/api/routines")).body;
         return calendar.runs.find((run: { id: string }) => run.id === runId);
@@ -1821,10 +1939,55 @@ describe("goal-driven channel runs", () => {
       const current = state.groups.find((candidate: { id: string }) => candidate.id === room.id);
       return current?.messages.find((message: { kind: string }) => message.kind === "goal.run")?.goalRun;
     }, GOAL_RUN_WAIT(85_000));
-    expect(goalRun).toMatchObject({ status: "limit-reached", turnCount: 13, maxTurns: 13 });
+    expect(goalRun, JSON.stringify({ goalRun, stderr: stderr.slice(-2000) })).toMatchObject({ status: "limit-reached", turnCount: 13, maxTurns: 13 });
   }, 90_000);
 
-  it("never treats a failed provider turn as a completed goal", async () => {
+  it("goes on with the goal when a member's start is refused while its tools are starting", async ({ onTestFinished }) => {
+    const lead = (await api("POST", "/api/bots", {
+      name: "Steady lead",
+      modelSelection: { instanceId: "refusedStart", model: "claude-sonnet-5" },
+      requireAvailableModel: true,
+    })).body.bot;
+    const worker = (await api("POST", "/api/bots", {
+      name: "Steady worker",
+      modelSelection: { instanceId: "refusedWorker", model: "claude-sonnet-5" },
+      requireAvailableModel: true,
+    })).body.bot;
+    const room = (await api("POST", "/api/groups", {
+      name: "Steady team",
+      memberIds: [lead.id, worker.id],
+      setup: { bulletin: "", defaultResponder: { kind: "member", botId: lead.id } },
+    })).body.group;
+    const spare = await desktopApi("POST", "/api/bots", { name: "Leaving helper", modelSelection: { instanceId: "refusedStart", model: "claude-sonnet-5" } });
+    expect(spare.status).toBe(201);
+    const source = spare.body.bot;
+    const original = source.messages.find((row: { role: string; kind: string }) => row.role === "bot" && row.kind === "text");
+    expect(original).toMatchObject({ id: expect.any(String), text: expect.any(String) });
+    const errorsFrom = stderr.length;
+    const mountPlan = join(home, "mount-plan.json");
+    const mountHeld = join(home, "mount-held.json");
+    const releaseMount = () => writeFileSync(join(home, "mount-go"), "");
+    const stream = await goalStream();
+    onTestFinished(() => { stream.close(); if (existsSync(mountPlan)) unlinkSync(mountPlan); releaseMount(); });
+    const text = `${original.text}\nKeep going until done`;
+    writeFileSync(mountPlan, JSON.stringify({ workerId: worker.id, threadId: room.threadId, text, copyOf: { threadId: source.threadId, messageIds: [original.id] } }));
+    const deadline = Date.now() + 60_000;
+    expect((await desktopApi("POST", `/api/groups/${room.id}/messages`, { text, mode: "goal" })).status).toBe(202);
+    await expect.poll(() => existsSync(mountHeld), { timeout: Math.max(1, deadline - Date.now()) }).toBe(true);
+    expect(JSON.parse(readFileSync(mountHeld, "utf8"))).toMatchObject({ botId: worker.id, sourcePresent: true });
+    const deleted = await desktopApi("DELETE", `/api/bots/${source.id}`);
+    expect(deleted).toMatchObject({ status: 200, body: { ok: true } });
+    releaseMount();
+    const goalRun = goalPatch(await stream.until(frame => {
+      const goal = goalPatch(frame, room.threadId);
+      return goal && goal.status !== "working";
+    }, Math.max(1, deadline - Date.now())), room.threadId);
+    const told = JSON.stringify({ goalRun, stderr: stderr.slice(errorsFrom).slice(-2000) });
+    expect(stderr.slice(errorsFrom), told).toContain("native fence refusal engine=claudeAgent site=claude.mount kind=turn");
+    expect(goalRun, told).toMatchObject({ status: "completed" });
+  }, 90_000);
+
+  it("never treats a failed provider turn as a completed goal", async ({ onTestFinished }) => {
     const lead = (await api("POST", "/api/bots", {
       name: "Failing lead",
       modelSelection: { instanceId: "crash", model: "claude-sonnet-5" },
@@ -1836,18 +1999,17 @@ describe("goal-driven channel runs", () => {
       setup: { bulletin: "", defaultResponder: { kind: "member", botId: lead.id } },
     })).body.group;
 
+    const stream = await goalStream();
+    onTestFinished(() => stream.close());
     expect((await api("POST", `/api/groups/${room.id}/messages`, {
       text: "Do not claim this succeeded",
       mode: "goal",
     })).status).toBe(202);
 
-    await expect.poll(async () => {
-      const state = (await api("GET", "/api/bots?messages=20")).body;
-      const current = state.groups.find((candidate: { id: string }) => candidate.id === room.id);
-      return current?.messages.find((message: { kind: string }) => message.kind === "goal.run")?.goalRun;
-    // the failed attempt is retried once, and a retry is a model call that
-    // costs a turn like any other — so the honest count is two, still failed
-    }, { timeout: 10_000 }).toMatchObject({ status: "failed", turnCount: 2 });
+    // The failed attempt is retried once, and each dispatch counts as a turn.
+    const run = (frame: any) => goalPatch(frame, room.threadId);
+    const terminal = await stream.until(frame => run(frame) && run(frame).status !== "working", 10_000);
+    expect(run(terminal)).toMatchObject({ status: "failed", turnCount: 2 });
   });
 
   it("validates mode and binds it to the send id", async () => {
@@ -1866,7 +2028,7 @@ describe("goal-driven channel runs", () => {
     if (dm) expect((await api("POST", `/api/groups/${dm.id}/messages`, { text: "goal", mode: "goal" })).status).toBe(400);
   });
 
-  it("automatically dispatches channel messages queued during a running turn", async () => {
+  it("automatically dispatches channel messages queued during a running turn", async ({ onTestFinished }) => {
     const bot = (await api("POST", "/api/bots", {
       name: "Queue worker",
       modelSelection: { instanceId: "slow", model: "claude-sonnet-5" },
@@ -1880,6 +2042,12 @@ describe("goal-driven channel runs", () => {
     const firstSendId = "channel_queue_first_1234";
     const secondSendId = "channel_queue_second_123";
 
+    const stream = await goalStream();
+    onTestFinished(() => stream.close());
+    const queueEvent = (frame: any) => frame.kind === "runtime" && frame.event.threadId === room.threadId &&
+      frame.event.providerInstanceId === "slow" && frame.event.generation > 0;
+    const started = (frame: any) => queueEvent(frame) && frame.event.type === "turn.started";
+
     // Both queued sends carry the same owner proof, including their retries.
     const first = await desktopApi("POST", `/api/groups/${room.id}/messages`, {
       text: "first request",
@@ -1888,10 +2056,13 @@ describe("goal-driven channel runs", () => {
     expect(first.status).toBe(202);
     expect(first.body.message).toMatchObject({ role: "user", text: "first request", sendId: firstSendId });
 
-    await expect.poll(async () => {
-      const state = (await api("GET", "/api/bots?messages=0")).body;
-      return state.groups.find((candidate: { id: string }) => candidate.id === room.id)?.working;
-    }).toBe(true);
+    // the engine has the first request and is held in it, so the second one is sent during a turn that really runs
+    const [firstStart] = await Promise.all([
+      stream.until(started, 10_000),
+      expect.poll(() => existsSync(join(home, "slow-replies.txt")), { timeout: 10_000 }).toBe(true),
+    ]);
+    const active = (await api("GET", "/api/bots?messages=0")).body.groups.find((row: { id: string }) => row.id === room.id);
+    expect(active.workingThreads[room.threadId]).toMatchObject({ botId: bot.id });
 
     const queuedBody = { text: "second request", sendId: secondSendId };
     const queued = await desktopApi("POST", `/api/groups/${room.id}/messages`, queuedBody);
@@ -1902,6 +2073,30 @@ describe("goal-driven channel runs", () => {
 
     const retryWhileQueued = await desktopApi("POST", `/api/groups/${room.id}/messages`, queuedBody);
     expect(retryWhileQueued.body).toMatchObject({ queued: true, queueId: queued.body.queueId });
+    writeFileSync(join(home, "slow-replies-go.txt"), "");
+
+    const reply = (text: string) => stream.until(frame => frame.kind === "message.patch" && frame.threadId === room.threadId &&
+      frame.message?.role === "bot" && frame.message.from?.botId === bot.id && frame.message.text === text && frame.message.turnTerminal, 45_000);
+    const firstEnd = (await reply("first response")).message;
+    const secondEnd = (await reply("second response")).message;
+    // The event stream carries host generations. Stored replies carry provider turn IDs.
+    const secondStart = await stream.until(frame => started(frame) && frame.event.generation !== firstStart.event.generation, 45_000);
+    const completed = (generation: number) => stream.until(frame => queueEvent(frame) &&
+      frame.event.type === "turn.completed" && frame.event.generation === generation, 45_000);
+    const [firstRuntime, secondRuntime] = await Promise.all([completed(firstStart.event.generation), completed(secondStart.event.generation)]);
+    expect(firstRuntime.event).toMatchObject({ ok: true });
+    expect(secondRuntime.event).toMatchObject({ ok: true });
+    expect(stream.frames.indexOf(secondRuntime)).toBeGreaterThan(stream.frames.indexOf(firstRuntime));
+    const db = new DatabaseSync(join(home, ".murage", "messages.db"), { readOnly: true });
+    try {
+      // The public terminal patch omits the persisted success flag.
+      const saved = db.prepare("SELECT json_extract(json, '$.turnSucceeded') AS succeeded, json_extract(json, '$.turnId') AS turnId FROM messages WHERE thread_id=? AND id=?");
+      for (const end of [firstEnd, secondEnd]) {
+        expect(end.turnId).toEqual(expect.any(String));
+        expect(saved.get(room.threadId, end.id)).toEqual({ succeeded: 1, turnId: end.turnId });
+      }
+    } finally { db.close(); }
+    expect(secondEnd.turnId).not.toBe(firstEnd.turnId);
 
     await expect.poll(async () => {
       const state = (await desktopApi("GET", "/api/bots?messages=30")).body;

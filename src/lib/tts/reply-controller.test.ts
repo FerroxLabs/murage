@@ -9,7 +9,7 @@ const packet = (complete = true) => new Response(new Blob([
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 async function fixture(enabled = true) {
   let now = 10_000, budget = false, incomplete = false;
-  const plays: Array<{ ended(): void; failed(): void; play: ReturnType<typeof vi.fn>; stop: ReturnType<typeof vi.fn> }> = [];
+  const plays: Array<{ blob: Blob; ended(): void; failed(): void; play: ReturnType<typeof vi.fn>; stop: ReturnType<typeof vi.fn> }> = [];
   const requests: Array<{ path: string; body: any; signal?: AbortSignal }> = [];
   const post = vi.fn(async (path: string, body: any, signal?: AbortSignal) => {
     requests.push({ path, body, signal });
@@ -21,7 +21,7 @@ async function fixture(enabled = true) {
     return packet(!incomplete);
   });
   const save = vi.fn();
-  const controller = new ReplyController({ post, now: () => now, enabled, saveEnabled: save, player: (_blob, ended, failed) => { const player = { ended, failed, play: vi.fn(async () => {}), stop: vi.fn() }; plays.push(player); return player; } });
+  const controller = new ReplyController({ post, now: () => now, enabled, saveEnabled: save, player: (blob, ended, failed) => { const player = { blob, ended, failed, play: vi.fn(async () => {}), stop: vi.fn() }; plays.push(player); return player; } });
   const context: ReplyContext = { desktop: true, hydrated: true, threadId: "thread", visible: true, call: false };
   controller.configure(context); controller.hello("stream", "boot"); controller.caughtUp();
   await vi.waitFor(() => expect(controller.snapshot.status).toBe("idle"));
@@ -71,6 +71,41 @@ it("switch off drops automatic work but preserves manual playback and later manu
 });
 it("S-drop missing completion cannot create a player even for decodable partial audio", async () => {
   const f = await fixture(); f.incomplete(); f.ready("a"); await vi.waitFor(() => expect(f.controller.snapshot.notice).toBe("failed")); expect(f.plays).toHaveLength(0);
+});
+it("plays complete reply bytes and cancels an interrupted download before playback", async () => {
+  const f = await fixture();
+  const release = vi.fn();
+  const cancel = vi.fn();
+  for (const early of [false, true]) {
+    const bytes = new Uint8Array(await packet(!early).arrayBuffer());
+    const pull = vi.fn();
+    const body = new ReadableStream({
+      start(controller) { controller.enqueue(bytes); if (!early) controller.close(); },
+      pull,
+      cancel,
+    });
+    const getReader = body.getReader.bind(body);
+    vi.spyOn(body, "getReader").mockImplementation(() => {
+      const reader = getReader();
+      vi.spyOn(reader, "releaseLock").mockImplementation(release);
+      return reader;
+    });
+    f.post.mockImplementationOnce(async () => json({ accountScopeId: "scope", planVersion: "plan", holdUntil: 0, serverNow: 10_000 }));
+    f.post.mockResolvedValueOnce(new Response(body, { headers: { "content-type": REPLY_AUDIO_MIME } }));
+    f.ready(early ? "partial" : "complete");
+    if (early) {
+      await vi.waitFor(() => expect(pull).toHaveBeenCalled());
+      f.controller.stop();
+      await new Promise(resolve => setTimeout(resolve, 0));
+    } else {
+      await vi.waitFor(() => expect(f.plays[0]?.play).toHaveBeenCalledOnce());
+      expect(new Uint8Array(await f.plays[0].blob.arrayBuffer())).toEqual(Uint8Array.of(255, 243, 68));
+      f.plays[0].ended();
+    }
+  }
+  expect(f.plays).toHaveLength(1);
+  expect(cancel).toHaveBeenCalledOnce();
+  expect(release).not.toHaveBeenCalled();
 });
 it("P-budget-scope resolves unknown targets independently and expiry does not revive dropped items", async () => {
   const f = await fixture(); f.budget(); f.ready("held"); f.ready("queued"); await vi.waitFor(() => expect(f.controller.snapshot.notice).toBe("budget")); expect(f.syntheses()).toHaveLength(0);

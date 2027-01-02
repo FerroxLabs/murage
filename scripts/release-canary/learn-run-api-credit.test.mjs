@@ -12,6 +12,8 @@ import { pipEpisodeId } from "../../server/memory/pip-kinds.ts";
 import { listed, scenario, teach, withServer } from "./learn-run-api-fixture.mjs";
 import { hasFact, learnRun } from "./learn-scenario.mjs";
 
+const idleHost = `await import(${JSON.stringify(new URL("../../server/testing/idle-load-preload.mjs", import.meta.url).href)});`;
+
 it.skipIf(process.platform !== "linux").each(["checkpoint", "trace"])("H114 does not credit a real %s containing an owner fact", async source => {
   await withServer(async (app, call, home) => {
     const bot = await app.makeBot("Learning canary");
@@ -33,7 +35,7 @@ it.skipIf(process.platform !== "linux").each(["checkpoint", "trace"])("H114 does
     expect(status.dailyRuns).toBe(0);
     expect((await app.learnedRecords(bot, chat, closing.id)).filter(row => row.by === "reflection"), "an owner fact in this row is not model reflection").toEqual([]);
     expect(await app.hasModelEpisode(bot), "a deterministic row is not a model write").toBe(false);
-  }, { managed: true });
+  }, { managed: true, serverProbe: idleHost });
 }, 180_000);
 
 it.skipIf(process.platform !== "linux")("H114 credits only the model episode for the exact teaching chat and owner boundary, and Forget removes it", async () => {
@@ -101,7 +103,7 @@ it.skipIf(process.platform !== "linux")("H114 credits only the model episode for
       }
       expect((await listed(call, bot, ["episode"])).some(row => row.id === episode), "owner Forget removes the real model episode").toBe(false);
       expect((await app.learnedRecords(bot, chat, closing)).filter(row => row.by === "reflection")).toEqual([]);
-    }, { reflectionUrl: `http://127.0.0.1:${provider.address().port}/v1` });
+    }, { reflectionUrl: `http://127.0.0.1:${provider.address().port}/v1`, serverProbe: idleHost });
   } finally { await new Promise(resolve => provider.close(resolve)); }
 }, 240_000);
 

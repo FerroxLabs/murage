@@ -115,6 +115,11 @@ posixOnly("a room member reads every teammate reply after a roster change", () =
       expect(alphaReplies(bravoPrompt)).toBe(2);
       expect(bravoPrompt).not.toContain("Reply withheld");
 
+      // Each of the owner's lines is there once: a reply right under it names whom it answers, not the words again (ROUNDQUOTE-1027).
+      const current = bravoPrompt.split("Current request:").at(-1)!; // (what memory remembers of the room stands above it, as notes)
+      expect([current.split("first question").length - 1, current.split("second question").length - 1]).toEqual([1, 1]);
+      expect(bravoPrompt).toContain("Alpha: [replying to User]\nHello from pi");
+
       // The owner forgets their second message. Alpha's second reply answered
       // it (and rests on the checkpoint); the first reply did not use it. (A
       // reply is generated from the message it answers, so forgetting the
@@ -135,7 +140,9 @@ posixOnly("a room member reads every teammate reply after a roster change", () =
       expect(lastPrompt).toContain("User: first question");
       // the owner keeps the reply, marked; the other reply is not marked
       const shown = await messages(room.threadId);
-      expect(shown.find(message => message.id === second.id)).toMatchObject({ text: "Hello from pi", withheldFromBots: true });
+      const stored = db.prepare("SELECT json FROM messages WHERE thread_id=? AND id=?").get(room.threadId, second.id)!;
+      expect(JSON.parse(String(stored.json))).toMatchObject({ text: "Hello from pi", withheldFromBots: true });
+      expect(shown.find(message => message.id === second.id)).toMatchObject({ text: "Hello from pi", withheldFromBots: "forgotten" });
       expect(shown.find(message => message.id === first.id).withheldFromBots).toBeUndefined();
     } finally { db.close(); }
   }, 180000);

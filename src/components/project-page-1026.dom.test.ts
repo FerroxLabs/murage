@@ -211,7 +211,7 @@ describe("W1 the project page: one header row, the chat, Threads | Context", () 
     expect(fixture.dispatch).toHaveBeenCalledWith({ type: "switchGroupTask", groupId: "proj1", threadId: "room-t1" });
     expect(document.querySelector('[aria-label="Details for Lighthouse Books"]'), "the old Details button").toBeNull();
     await click(button("Thread menu"));
-    expect(button(/Find in this thread/)).toBeDefined();
+    expect(button(/Find in this chat/)).toBeDefined();
   });
 });
 
@@ -555,7 +555,7 @@ describe("W13 the thread menu", () => {
   };
   it("on Main, it offers New thread and Project settings, and New thread starts one", async () => {
     await openFoldedMenu();
-    expect(items(), "Main's menu").toEqual(["Search this project", "New thread", "Project settings", "Find in this thread", "Copy conversation ID"]);
+    expect(items(), "Main's menu").toEqual(["Search this project", "New thread", "Project settings", "Find in this chat", "Copy conversation ID"]);
     await press(button("New thread", document.querySelector('[role="menu"]')!));
     expect(fixture.dispatch).toHaveBeenCalledWith({ type: "newGroupTask", groupId: "proj1" });
   });
@@ -699,7 +699,7 @@ describe("G3 conversation controls", () => {
   it("offers Find in the thread menu alongside new thread and settings", async () => {
     await open();
     await click(button("Thread menu"));
-    expect(button(/Find in this thread/, document.querySelector('[role="menu"]')!)).toBeDefined();
+    expect(button(/Find in this chat/, document.querySelector('[role="menu"]')!)).toBeDefined();
   });
 
   it("chooses a channel responder without losing access to its other conversation", async () => {
@@ -974,4 +974,17 @@ it("keeps a disabled board out of project settings", async () => {
   await openSettings();
   await settingsTab("Advanced");
   expect(button("Board")).toBeUndefined();
+});
+
+it.each([false, true])("shows the board consequence in End Project only with a board (%s)", async board => {
+  vi.stubGlobal("muragebox", {});
+  fixture.project = { ...PROJECT, settings: { ...PROJECT.settings, parts: { board } } };
+  await act(async () => { await refreshProject("proj1"); });
+  await open();
+  await openSettings();
+  await settingsTab("Advanced");
+  await click(button("End project", dialog()!));
+  const end = () => [...document.querySelectorAll("h2")].find(node => node.textContent === "End this project?")?.closest('[role="dialog"], dialog');
+  await vi.waitFor(() => expect(end()?.textContent).toContain("History stays readable."));
+  expect(end()?.textContent?.includes("board made read-only")).toBe(board);
 });

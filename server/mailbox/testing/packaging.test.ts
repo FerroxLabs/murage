@@ -1,8 +1,7 @@
-import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
-import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
+import ts from "typescript";
 import { expect, test } from "vitest";
 import { parse } from "yaml";
 
@@ -13,19 +12,25 @@ const platformConfigs = ["linux", "mac", "win"] as const;
 const instrument = /(?:^|[\\/])(?:mailbox[\\/]testing[\\/]|(?:durable-write-gate|commit-gate|crash-child|recorder-proxy|greeter)\.[cm]?[jt]s$)/;
 
 test("H3a the compiled server carries no test instrument", () => {
-  const out = mkdtempSync(join(tmpdir(), "mail-package-"));
-  try {
-    const compiler = require.resolve("typescript/bin/tsc");
-    const result = spawnSync(process.execPath, [compiler, "-p", "tsconfig.server.build.json", "--outDir", out, "--noCheck"], {
-      encoding: "utf8",
-    });
-    expect(result.status, result.stdout + result.stderr).toBe(0);
-    const emitted = readdirSync(out, { recursive: true, encoding: "utf8" });
-    expect(emitted.some(path => /(?:^|[\\/])index\.js$/.test(path))).toBe(true);
-    expect(emitted.filter(path => instrument.test(path))).toEqual([]);
-  } finally {
-    rmSync(out, { recursive: true, force: true });
-  }
+  const root = process.cwd();
+  const configPath = join(root, "tsconfig.server.build.json");
+  const config = ts.readConfigFile(configPath, ts.sys.readFile);
+  expect(config.error).toBeUndefined();
+  const parsed = ts.parseJsonConfigFileContent(config.config, ts.sys, root, { noCheck: true }, configPath);
+  expect(parsed.errors.map(error => ts.flattenDiagnosticMessageText(error.messageText, "\n"))).toEqual([]);
+  const program = ts.createProgram(parsed.fileNames, parsed.options);
+  const inputs = program.getSourceFiles().filter(source => !source.isDeclarationFile && !program.isSourceFileFromExternalLibrary(source));
+  // Use the resolved program so an import that pulls in an excluded fixture still counts.
+  const files = { ...parsed, fileNames: inputs.map(source => source.fileName.replaceAll("\\", "/")) };
+  const outputs = files.fileNames.flatMap(path => ts.getOutputFileNames(files, path, !ts.sys.useCaseSensitiveFileNames));
+  expect(outputs.filter(path => instrument.test(path))).toEqual([]);
+  const emitted: string[] = [];
+  const entry = program.getSourceFile(join(root, "server", "index.ts"));
+  expect(entry).toBeDefined();
+  const result = program.emit(entry!, path => emitted.push(path));
+  expect(result.diagnostics.map(error => ts.flattenDiagnosticMessageText(error.messageText, "\n"))).toEqual([]);
+  expect(result.emitSkipped).toBe(false);
+  expect(emitted).toContain(join(root, "dist-server", "server", "index.js").replaceAll("\\", "/"));
 });
 
 test("H3b the packaged shell and resources carry no test instrument", () => {

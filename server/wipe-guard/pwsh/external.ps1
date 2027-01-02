@@ -20,7 +20,7 @@ if ($config) {
         param($Config, $Tool, $Arguments)
         Request-MurageDecision $Config $Tool $Arguments @()
     } $config $Tool $ToolArguments
-    if ($decision -ne 'allow') {
+    if ($decision -cne 'allow') {
         if ($decision -eq 'deny') { [Console]::Error.WriteLine('Murage wipe check refused this command; nothing was deleted.') }
         else { [Console]::Error.WriteLine('Murage wipe check could not reach the app; nothing was deleted.') }
         exit 126

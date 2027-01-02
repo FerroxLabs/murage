@@ -19,5 +19,13 @@
     "release/**",
     "third_party/**",
     "electron/resources/**"
+  ],
+  "overrides": [
+    {
+      "files": ["src/**/*"],
+      "rules": {
+        "no-restricted-properties": ["error", { "property": "releaseLock", "message": "Cancel or finish the stream instead." }]
+      }
+    }
   ]
 }

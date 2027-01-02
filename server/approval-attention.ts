@@ -386,6 +386,8 @@ export function cardAttention(deps: AttentionDeps) {
       for (const set of [...cleanup.values()]) for (const scope of [...set]) if (!retire(scope, reason)) ok = false;
       return ok;
     },
+    /** Does a card on this thread hold this bot for the owner's answer? */
+    waiting(botId: string, threadId: string): boolean { return activityHolds.has(`${botId}\u0000${threadId}`); },
     /** Retained state, for bounded-cost witnesses: a normally retired generation contributes zero. */
     stats(): { scopes: number; cards: number; requests: number; waits: number; holds: number; visited: number } {
       let scopes = 0, cards = 0, requests = 0, waits = 0;

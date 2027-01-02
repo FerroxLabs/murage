@@ -2,9 +2,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { childExit, selfKillExit } from "./testing/self-kill.ts";
 import { createHash, generateKeyPairSync, randomBytes, randomUUID, sign } from "node:crypto";
-import { existsSync, readFileSync, readdirSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, renameSync, unlinkSync, watch, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { afterAll, beforeAll, expect, it } from "vitest";
+import { afterAll, beforeAll, expect, it, onTestFinished } from "vitest";
 import { launchVerificationServer, type VerificationServer } from "../scripts/control-murage.ts";
 import { withTurnSecrets } from "./testing/fixture-dump.ts";
 import { waitForExit } from "./testing/cleanup.ts";
@@ -142,6 +142,27 @@ const outcomeFor = (requestId: string | undefined) => {
   const file = join(fixture.info.dataDir, "library-proposals", `${requestId}.outcome.json`);
   return existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : null;
 };
+function waitForOutcome(requestId: string | undefined): Promise<ReturnType<typeof outcomeFor>> {
+  expect(requestId, "a Library proposal was accepted").toBeTruthy();
+  return new Promise((resolve, reject) => {
+    const read = () => {
+      try {
+        const outcome = outcomeFor(requestId);
+        if (outcome === null) return;
+        watcher.close();
+        resolve(outcome);
+      } catch (error) {
+        watcher.close();
+        reject(error);
+      }
+    };
+    const watcher = watch(join(fixture.info.dataDir, "library-proposals"), read);
+    watcher.once("error", reject);
+    onTestFinished(() => watcher.close());
+    // Cover a receipt already committed before the directory watcher started.
+    read();
+  });
+}
 const refreshDesktop = async () => {
   desktop = { "x-murage-surface": "desktop", "x-murage-surface-secret": (await api("GET", "/api/desktop-secret", undefined, {})).body.secret };
 };
@@ -314,7 +335,7 @@ it("settles a pinned retired template without adding a bot", async () => {
     writeFileSync(pinnedPath, pinned);
     writeFileSync(requestPath, JSON.stringify({ ...request, slug, revision }));
     expect((await answer(bot, "allow")).status).toBe(200);
-    await expect.poll(() => outcomeFor(requestId)).toMatchObject({ outcome: "failed", reason: "no-longer-available" });
+    expect(await waitForOutcome(requestId)).toMatchObject({ outcome: "failed", reason: "no-longer-available" });
     expect(await cardFor(bot)).toMatchObject({ card: { held: "Not added: that Library template is no longer available. Nothing was added." } });
     expect((await state()).botCount).toBe(before);
     expect(existsSync(pinnedPath)).toBe(false);
@@ -326,20 +347,22 @@ it.each(["desktop", "phone"] as const)("owner Add on %s installs the reviewed co
   const packagePath = join(fixture.info.dataDir, "fixture-library", "packages", local.slug + ".json");
   try {
     const result = await propose(bot, local.slug, "A suggestion for the owner");
+    const requestId = result.body?.requestId;
     const before = await state();
     const edited = { ...template, package: { ...template.package, agents: [{ ...template.package.agents[0]!, name: "Changed on disk" }] } };
     writeFileSync(packagePath, JSON.stringify(edited));
     const tapped = await answer(bot, "allow", surface);
-    await expect.poll(() => outcomeFor(result.body?.requestId)).toMatchObject({ outcome: "added", botIds: [expect.any(String)] });
+    expect(tapped).toMatchObject({ status: 200, body: { outcome: "allowed-once" } });
+    const outcome = await waitForOutcome(requestId);
+    expect(outcome).toMatchObject({ outcome: "added", botIds: [expect.any(String)] });
     expect(await cardFor(bot)).toMatchObject({ card: {
       libraryAdd: { facts: { bots: [{ name: "Follow-up helper" }] } },
       detail: expect.stringContaining("A suggestion for the owner"),
     } });
-    expect(tapped).toMatchObject({ status: 200, body: { outcome: "allowed-once" } });
     expect((await state()).botCount).toBe(before.botCount + 1);
     expect((await answer(bot, "allow", surface)).status).toBe(409);
     expect((await api("GET", "/api/bots?messages=0")).body.bots).toEqual(expect.arrayContaining([
-      expect.objectContaining({ id: outcomeFor(result.body.requestId).botIds[0], name: expect.stringMatching(/^Follow-up helper/), composio: false,
+      expect.objectContaining({ id: outcome.botIds[0], name: expect.stringMatching(/^Follow-up helper/), composio: false,
         description: "Draft a recap of the conversation." }),
     ]));
     if (surface === "desktop") {
@@ -351,7 +374,7 @@ it.each(["desktop", "phone"] as const)("owner Add on %s installs the reviewed co
           body: JSON.stringify(template),
         });
         expect(panel.status).toBe(201);
-        const proposed = (await api("GET", "/api/bots?messages=0")).body.bots.find((item: any) => item.id === outcomeFor(result.body.requestId).botIds[0]);
+        const proposed = (await api("GET", "/api/bots?messages=0")).body.bots.find((item: any) => item.id === outcome.botIds[0]);
         const comparable = (item: any) => {
           const { importRequestId, ...installedPackage } = item.installedPackage;
           return { name: item.name, description: item.description, composio: item.composio, section: item.section, installedPackage };
@@ -378,7 +401,7 @@ it("owner Add from the desktop attention pill delivers the full Library proposal
       behavior: "allow", outside: { digest, surface: "pill" },
     });
     expect(answer.body).toMatchObject({ outcome: "allowed-once" });
-    await expect.poll(() => outcomeFor(result.body?.requestId)).toMatchObject({ outcome: "added" });
+    expect(await waitForOutcome(result.body?.requestId)).toMatchObject({ outcome: "added" });
   } finally { await bot.stop(); }
 }, 45_000);
 
@@ -390,7 +413,7 @@ it("H3g (H67, Astra precheck H3) a chat-asked Library add of Concierge, allowed 
     const result = await propose(first, concierge.slug);
     expect(result.body?.requestId).toBeTruthy();
     await answer(first, "allow");
-    await expect.poll(() => outcomeFor(result.body?.requestId)).toMatchObject({ outcome: "added" });
+    expect(await waitForOutcome(result.body?.requestId)).toMatchObject({ outcome: "added" });
   } finally { await first.stop(); }
   expect(await concierges()).toBe(1);
   // However the second ask is timed against an Add that brought Concierge (the card's, or this one), its turn in the
@@ -400,7 +423,7 @@ it("H3g (H67, Astra precheck H3) a chat-asked Library add of Concierge, allowed 
     const result = await propose(second, concierge.slug);
     expect(result.body?.requestId).toBeTruthy();
     await answer(second, "allow");
-    await expect.poll(() => outcomeFor(result.body?.requestId)).toBeTruthy();
+    expect(await waitForOutcome(result.body?.requestId)).toBeTruthy();
     expect(await concierges(), "a chat-asked add never makes a second Concierge").toBe(1);
     expect(outcomeFor(result.body?.requestId)).toMatchObject({ outcome: "failed" });
   } finally { await second.stop(); }
@@ -417,7 +440,7 @@ it("W7 simultaneous desktop and phone taps install a single team", async () => {
     const first = await api("POST", path, submission, phone);
     const proof = first.body?.challenge ? freshProof(bot, submission.requestHandle, first.body.challenge) : undefined;
     await Promise.all([api("POST", path, submission), api("POST", path, { ...submission, freshAuth: proof }, phone)]);
-    await expect.poll(() => outcomeFor(result.body?.requestId)).toMatchObject({ outcome: "added", botIds: [expect.any(String)] });
+    expect(await waitForOutcome(result.body?.requestId)).toMatchObject({ outcome: "added", botIds: [expect.any(String)] });
     expect(first.body).toMatchObject({ code: "fresh_auth" });
     expect((await state()).botCount).toBe(before + 1);
   } finally { await bot.stop(); }
@@ -472,7 +495,7 @@ it("W5 rejects a changed pinned copy before creating any bots", async () => {
     const pin = existsSync(ledger) ? join(dir, JSON.parse(readFileSync(ledger, "utf8")).revision + ".json") : null;
     if (pin) writeFileSync(pin, JSON.stringify({ ...template, package: { ...template.package, name: "Changed content" } }));
     await answer(bot, "allow");
-    await expect.poll(() => outcomeFor(requestId)).toMatchObject({ outcome: "failed", reason: "pinned-mismatch" });
+    expect(await waitForOutcome(requestId)).toMatchObject({ outcome: "failed", reason: "pinned-mismatch" });
     expect((await state()).botCount).toBe(before);
     expect(pin && existsSync(pin)).toBe(false);
   } finally { await bot.stop(); }
@@ -525,7 +548,7 @@ it("W14 Stop withdraws the waiting card with the stopped receipt", async () => {
   const before = (await state()).botCount;
   const result = await propose(bot);
   await bot.stop();
-  await expect.poll(() => outcomeFor(result.body?.requestId)).toMatchObject({ outcome: "withdrawn", reason: "stopped" });
+  expect(await waitForOutcome(result.body?.requestId)).toMatchObject({ outcome: "withdrawn", reason: "stopped" });
   expect(await cardFor(bot)).toMatchObject({ card: { held: expect.stringMatching(/^Withdrawn:/) } });
   const queue = JSON.parse(readFileSync(join(fixture.info.dataDir, "decision-queues", "library.json"), "utf8"));
   expect(queue.entries).toEqual(expect.arrayContaining([expect.objectContaining({ state: "cancelled", item: expect.objectContaining({ ref: result.body.requestId }) })]));
@@ -550,7 +573,7 @@ it("W14c Stop during the real import leaves the claimed Add running", async () =
     const applying = existsSync(faultHit());
     await bot.stop();
     releaseFault();
-    await expect.poll(() => outcomeFor(result.body?.requestId)).toMatchObject({ outcome: "added", botIds: [expect.any(String)] });
+    expect(await waitForOutcome(result.body?.requestId)).toMatchObject({ outcome: "added", botIds: [expect.any(String)] });
     expect(applying).toBe(true);
     expect(added.body?.outcome).toBe("allowed-once");
   } finally { releaseFault(); await bot.stop(); }
@@ -616,7 +639,7 @@ it("W19 recovers a waiting card on the same data directory and delivers a later 
   await crashAndRestart();
   const recovered = await cardFor(bot);
   await answer(bot, "allow");
-  await expect.poll(() => outcomeFor(result.body?.requestId)).toMatchObject({ outcome: "added", botIds: [expect.any(String)] });
+  expect(await waitForOutcome(result.body?.requestId)).toMatchObject({ outcome: "added", botIds: [expect.any(String)] });
   expect(recovered).toMatchObject({ card: { requestHandle: expect.any(String) } });
 }, 60_000);
 
@@ -651,7 +674,7 @@ it.each(["before-claim", "after-journal", "after-complete"] as const)("W8/W9 cra
     await fixture.restart();
     await refreshDesktop();
     await tapped;
-    await expect.poll(() => outcomeFor(result.body?.requestId)).toMatchObject({ outcome: "added", botIds: [expect.any(String)] });
+    expect(await waitForOutcome(result.body?.requestId)).toMatchObject({ outcome: "added", botIds: [expect.any(String)] });
     expect((await state()).botCount).toBe(before + 1);
     expect(result.body?.kind).toBe("card");
   } finally { releaseFault(); await bot.stop(); }
@@ -694,7 +717,7 @@ it.each(["normal recovery", "recovery throws"] as const)("W26 a persisted owner 
     releaseFault();
     if (mode === "recovery throws") writeFileSync(marker, "1");
     await crashAndRestart();
-    await expect.poll(() => outcomeFor(proposal.body?.requestId)).toMatchObject({ outcome: "added", botIds: [expect.any(String)] });
+    expect(await waitForOutcome(proposal.body?.requestId)).toMatchObject({ outcome: "added", botIds: [expect.any(String)] });
     expect(attempted.status).toBe(503);
     const queue = JSON.parse(readFileSync(join(fixture.info.dataDir, "decision-queues", "library.json"), "utf8"));
     expect(queue.entries).toEqual(expect.arrayContaining([expect.objectContaining({ state: "accepted", item: expect.objectContaining({ ref: proposal.body.requestId }) })]));
@@ -732,7 +755,7 @@ it("W4 a Library chief takes a fresh section without replacing the existing chie
     writeFileSync(path, JSON.stringify({ ...template, package: { ...template.package, chiefOfStaff: "helper" } }));
     const result = await propose(bot);
     await answer(bot, "allow");
-    await expect.poll(() => outcomeFor(result.body?.requestId)).toMatchObject({ outcome: "added", botIds: [expect.any(String)] });
+    expect(await waitForOutcome(result.body?.requestId)).toMatchObject({ outcome: "added", botIds: [expect.any(String)] });
     const after = (await api("GET", "/api/bots?messages=0")).body.bots;
     expect(await existing()).toEqual(before);
     expect(after.find((item: any) => item.id === outcomeFor(result.body.requestId).botIds[0]))
@@ -821,7 +844,7 @@ it("W22 the owner gets an answer before a slow Library import completes", async 
     expect(await cardFor(bot)).toMatchObject({ card: { held: expect.stringMatching(/^Adding /) } });
     expect(outcomeFor(result.body.requestId)).toBeNull();
     releaseFault();
-    await expect.poll(() => outcomeFor(result.body.requestId)).toMatchObject({ outcome: "added" });
+    expect(await waitForOutcome(result.body.requestId)).toMatchObject({ outcome: "added" });
   } finally { releaseFault(); await bot.stop(); }
 }, 45_000);
 
@@ -832,7 +855,7 @@ it("W9c a live importer exception rolls back and keeps the owner answer accepted
   try {
     writeFileSync(faultFile(), JSON.stringify({ points: ["before-bot-patch"], behavior: "throw" }));
     const tapped = await answer(bot, "allow");
-    await expect.poll(() => outcomeFor(proposal.body?.requestId)).toMatchObject({ outcome: "failed", reason: "import-error" });
+    expect(await waitForOutcome(proposal.body?.requestId)).toMatchObject({ outcome: "failed", reason: "import-error" });
     expect(tapped).toMatchObject({ status: 200, body: { outcome: "allowed-once" } });
     expect(existsSync(faultHit())).toBe(true);
     const current = () => JSON.parse(readFileSync(join(fixture.info.dataDir, "decision-queues", "library.json"), "utf8")).entries
@@ -875,7 +898,7 @@ it("W11 a new Skill Guard warning at apply leaves the reviewed proposal Changed"
     const result = await propose(bot);
     writeFileSync(faultFile(), JSON.stringify({ points: ["fixture-new-warning"], behavior: "flag" }));
     await answer(bot, "allow");
-    await expect.poll(() => outcomeFor(result.body?.requestId)).toMatchObject({ outcome: "changed" });
+    expect(await waitForOutcome(result.body?.requestId)).toMatchObject({ outcome: "changed" });
     expect(existsSync(faultHit())).toBe(true);
     expect((await state()).botCount).toBe(before);
   } finally { releaseFault(); await bot.stop(); }

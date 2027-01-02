@@ -477,6 +477,9 @@ if (process.env.FAKE_AGY_CRASH_AFTER_USAGE === "1") {
 }
 // FAKE_AGY_HOLD_AFTER_USAGE=1: the per-step usage is out, then the child waits with no result (a Stop or a dispose lands mid-turn)
 if (process.env.FAKE_AGY_HOLD_AFTER_USAGE === "1") await new Promise((resolve) => setTimeout(resolve, 30_000));
+// Let a mounted fixture process report its start before the result closes its relay.
+const resultGate = process.env.FAKE_AGY_RESULT_GATE_FILE;
+if (resultGate) while (!existsSync(resultGate)) await new Promise((resolve) => setTimeout(resolve, 20));
 // FAKE_AGY_RESULT_FAILED=<json>: a non-SUCCESS result carrying these fields (a structured `error`, or only a `message`).
 if (process.env.FAKE_AGY_RESULT_FAILED) {
   out({ event: "result", conversation_id: CONV, result: { conversation_id: CONV, status: "FAILED", ...JSON.parse(process.env.FAKE_AGY_RESULT_FAILED), duration_seconds: 1, num_turns: 1 } });

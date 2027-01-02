@@ -51,11 +51,11 @@ if [ "$1" = --version ] && [ -e '${at(row, "bad")}' ]; then
   way=$(cat '${at(row, "bad")}'); echo asked >> '${at(row, "asked")}'
   case "$way" in old) echo 0.0.1; exit 0;; late) rm '${at(row, "cli")}' '${at(row, "bad")}'; echo "2.1.295 (Claude Code)"; exit 0;; hang) rm '${at(row, "bad")}'; exec sleep 30;; wait) sleep 3; exit 1;; *) exit 1;; esac
 fi
-case "$*" in *--input-format*)
+case " $* " in *" --permission-mode "*)
   for pid in $(cat '${at(row, "engines")}' 2>/dev/null); do kill -0 "$pid" 2>/dev/null && echo "$pid beside $$" >> '${at(row, "two")}'; done
   echo $$ >> '${at(row, "engines")}';;
 esac
-${WITNESS.has(row.driver) ? `case "$*" in ${row.driver === "claudeAgent" ? "*--input-format*" : "--version"})${row.driver === "claudeAgent" ? "" : ";; *)"} '${process.execPath}' --no-warnings '${join(dir, "debt.mjs")}' '${at(row, "chat")}' '${at(row, "debts")}';; esac` : ""}
+${WITNESS.has(row.driver) ? `case " $* " in ${row.driver === "claudeAgent" ? '*" --permission-mode "*' : '" --version "'})${row.driver === "claudeAgent" ? "" : ";; *)"} '${process.execPath}' --no-warnings '${join(dir, "debt.mjs")}' '${at(row, "chat")}' '${at(row, "debts")}';; esac` : ""}
 exec '${process.execPath}' --no-warnings --experimental-strip-types '${STAND[row.driver] ?? ACP}' "$@"
 `);
   chmodSync(at(row, "cli"), 0o755);

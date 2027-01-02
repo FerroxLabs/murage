@@ -11,9 +11,12 @@
 // was handed back, just before the first prompt write's submission fence (server/drivers/acp/core.ts), when no prompt byte has gone.
 // C02_AFTER_PROMPT_FILE lands as the driver answers the engine's folder question; with an engine that asks only once the prompt arrived
 // (FAKE_ACP_TRUST_ON_PROMPT) that is after the prompt is out.
-import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
 import { registerHooks } from 'node:module';
+import { basename, dirname, join } from 'node:path';
 
+// The server names its data folder by the disk's own spelling (electron/data-dir-lease.mjs); the test may hold another one.
+const onDisk = file => join(realpathSync.native(dirname(file)), basename(file));
 const STORES = Symbol.for('murage.test.c02.folderTrustStores');
 globalThis[STORES] = [];
 globalThis[Symbol.for('murage.test.c02.cut')] = (name = 'C02_CUT_FILE') => {
@@ -24,7 +27,7 @@ globalThis[Symbol.for('murage.test.c02.cut')] = (name = 'C02_CUT_FILE') => {
   const { store, folder, decision, skip } = queue.shift();
   if (queue.length) writeFileSync(file, JSON.stringify(queue)); else renameSync(file, `${file}.done`);
   if (skip) return; // {"skip": true}: this cut passes; the next instruction waits for the next cut (e.g. the retry's own setup)
-  const live = globalThis[STORES].filter(entry => entry.file === store);
+  const live = globalThis[STORES].filter(entry => onDisk(entry.file) === onDisk(store));
   if (live.length !== 1) throw new Error(`c02 preload: expected the one live folder-trust store, found ${live.length}`);
   live[0].remember(folder, decision, 'card', { key: folder, consent: 2 });
 };

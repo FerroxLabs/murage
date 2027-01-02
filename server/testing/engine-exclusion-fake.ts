@@ -8,12 +8,21 @@
 import { closeSync, existsSync, fstatSync, fsyncSync, lstatSync, openSync, readSync, unlinkSync, writeSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { onTestFinished, vi } from "vitest";
 
 import { forgetExclusionAddon, loadExclusionAddon, type FileWriters, type NativeProcess } from "../engine-exclusion.ts";
 import { exclOps, mutOps } from "../engine-fs.ts";
 import { ASIDE_SUFFIX, type FileRef, type HeldFile } from "../engine-plan-core.ts";
 
 const idKey = (id: { dev: bigint; ino: bigint }): string => `${id.dev}:${id.ino}`;
+
+/** Hold the process list steady when a synthetic home's filesystem is the subject of the test. */
+export function quietMachine() {
+  const worker = exclOps.processes().filter(({ pid }) => pid === process.pid || pid === process.ppid);
+  const list = vi.spyOn(exclOps, "processes").mockReturnValue(worker);
+  onTestFinished(() => { list.mockRestore(); });
+  return { list, worker };
+}
 
 export interface FakeExclusion {
   /** another process keeps the engine's lock on the file at `path` (until the returned function is called) */

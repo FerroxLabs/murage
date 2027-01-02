@@ -60,6 +60,26 @@ describe("event run limits ask the owner", () => {
   const answer = (behavior: "allow" | "deny") => { const card = openCard()!; expect(resolvePeerComms(bus, card.card!.requestId!, behavior)).toBe(true); };
   const flush = () => new Promise(resolve => setTimeout(resolve, 0));
 
+  it("returning a team charge after restart does not raise the ordinary cap", async () => {
+    fill("handoff", 4);
+    await admitEventWithOwner(ctx({ admissionId: "team", ownTeam: () => true }));
+    const restarted = new RoutineManager(options);
+    expect(restarted.releaseEventAdmission(eventId, "team")).toBe(true);
+    expect(restarted.admitEventActionDetailed(eventId, "outside", "handoff")).toMatchObject({ ok: false, reason: "limit", limit: 4 });
+  });
+
+  it("the sixteenth team slot is the last and an earlier refund cannot free it for another bot", async () => {
+    fill("handoff", 4);
+    for (let i = 4; i < 16; i++) await admitEventWithOwner(ctx({ admissionId: "team-" + i, ownTeam: () => true }));
+    const restarted = new RoutineManager(options);
+    expect(restarted.admitEventActionDetailed(eventId, "overflow", "handoff", undefined, true)).toMatchObject({ ok: false, limit: 16 });
+    expect(restarted.releaseEventAdmission(eventId, "handoff-0")).toBe(true);
+    expect(restarted.admitEventAction(eventId, "outside", "handoff")).toBe(false);
+    expect(restarted.admitEventActionDetailed(eventId, "inside", "handoff", undefined, true)).toEqual({ ok: true });
+    restarted.extendEventBudget(eventId, "handoff");
+    expect(new RoutineManager(options).admitEventAction(eventId, "allowed", "handoff")).toBe(true);
+  });
+
   it("S7 No limits admits handoff 65 without a card and survives restart", async () => {
     manager.raiseEventLimit(eventId, "handoff", 64); fill("handoff", 64);
     bindServiceTurn("svc-65", ops.threadId, ops.id, () => true, () => ({ ownerAudience:true, origin:'webhook', noLimits:true }));

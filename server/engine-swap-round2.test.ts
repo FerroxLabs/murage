@@ -100,8 +100,8 @@ it("N1 queued questions dispatch as questions and tool work resumes the original
       return true;
     },
   };
-  // the deferred turn is told its provenance by the real queuedRequestAutomation, not a stub
-  const code = definition("queuedRequestAutomation", "\n}\n") + "\n}\n" + definition("previousRoomTurn", "\n}\n") + "\n}\n" + definition("holdQueuedRoomContinuation", "/** Start a queued member") + definition("startRoomRequestTurn", "/** One writer per project");
+  // Keep the dispatcher together with queuedRequestAutomation and deferredRoomAnswer.
+  const code = definition("previousRoomTurn", "\n}\n") + "\n}\n" + definition("holdQueuedRoomContinuation", "/** One writer per project");
   const start = execute(code + "\nstartRoomRequestTurn;", scope);
   const claim = { release: vi.fn() };
   // 0f18e24ad9 keeps one queue per room thread (groupQueues.set(threadId, ...)), so the turn is awaited on the room's thread
@@ -347,7 +347,7 @@ it("N3 driver events carry structured call input and completion results into the
   }
   const second = readFileSync(new URL("./drivers/codex.ts", import.meta.url), "utf8");
   // 1.0.19 A4/A6 (b8dc0e76e, merged) made the started emit multi-line and keyed; the compact emit above it is a separate event with no call input.
-  execute(second.match(/if \(title\) emit\(\{\n[^\n]+itemId: item.id, title,[\s\S]*?\n\s*\}\);/)![0], { base, emit, threadId: "thread", turnId: "turn", codexStepKind: () => undefined, title: "wrapper", item: { id: "id", arguments: input } });
+  execute(second.match(/if \(title\) emit\(\{\n[^\n]+itemId: item.id, title,[\s\S]*?\n\s*\}\);/)![0], { base, emit, threadId: "thread", turnId: "turn", codexStepKind: () => undefined, title: "wrapper", projectAddition: undefined, item: { id: "id", type: "mcpToolCall", arguments: input } });
   const end = second.indexOf('ok: item.status !== "failed"');
   execute(second.slice(second.lastIndexOf("emit({", end), second.indexOf("});", end) + 3), { base, emit, threadId: "thread", turnId: "turn", codexStepKind: () => undefined, hookSaidNo: false, item: { id: "id", status: "completed", result } });
   const third = readFileSync(new URL("./drivers/acp/core.ts", import.meta.url), "utf8");

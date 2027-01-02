@@ -819,7 +819,11 @@ function preparedTreeHash(result: { stateDirectory: string; manifest: { snapshot
   }
   expect(bots.map(bot => bot.browserGrantMigrated)).toEqual([true]);
   for (const bot of bots) delete bot.browserGrantMigrated;
-  const legacyDump = dump.replace(configLine, () => configHeader + JSON.stringify(config) + "\n")
+  // Check the clean restore receipt separately, preserving every historical review byte.
+  const reviewHeader = "FILE restore-review.json\n{";
+  const cleanReview = reviewHeader + '"restoreMessages":{"count":0,"incomplete":false},"omittedMessages":[],';
+  expect(lines.find(line => line.startsWith(reviewHeader))?.startsWith(cleanReview)).toBe(true);
+  const legacyDump = dump.replace(cleanReview, reviewHeader).replace(configLine, () => configHeader + JSON.stringify(config) + "\n")
     .replace(botsLine, () => botsHeader + JSON.stringify(bots) + "\n").replace(tableLine, `TABLES ${legacyTables.join(",")}`);
   return { hash: createHash("sha256").update(legacyDump).digest("hex"), dump };
 }

@@ -1,10 +1,15 @@
+import { creditAnswers } from "../testing/flux-credit-answers.ts";
+import { useOriginalVoices } from "./voice-moves.fixture.ts";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { synthesize, synthesizeClip, FLUX_ELEVEN_VOICES, FLUX_GROK_MODEL, FLUX_VOICES, SpeechBudgetReached, SpeechUnavailable } from "./flux-speech.ts";
-import { availableProviders, describeVoice, listVoices, speak, useVoiceRoutes, voiceProvider } from "./index.ts";
+import { FLUX_VOICE_MOVES, synthesize, synthesizeClip, FLUX_ELEVEN_VOICES, FLUX_GROK_MODEL, FLUX_VOICES, SpeechBudgetReached, SpeechUnavailable } from "./flux-speech.ts";
+import { availableProviders, describeVoice, listVoices, speak, speakCallClip, speakStreamed, useVoiceRoutes, voiceProvider } from "./index.ts";
+import { voicedText } from "./speech-source.ts";
 import { RateLimitedError } from "./rate-limit.ts";
 import type { AppConfig } from "../config.ts";
 import type { VoiceEndpoint } from "../voice/voice-routes.ts";
+
+useOriginalVoices();
 
 const cfg = (tts?: AppConfig["tts"]) => ({ tts }) as AppConfig;
 const FLUX: VoiceEndpoint = { via: "flux", label: "Flux Router", baseUrl: "https://api.fluxrouter.ai/v1", key: "flux-test", model: "flux-voice-speak" };
@@ -480,8 +485,137 @@ describe("streamTranscribe", () => {
   });
 });
 
+it("Flux credit speech respects a header without a body", async () => {
+  const refuse = async () => new Response(null, { status: 402, headers: { "X-Flux-Hold-Reason": "credit_unresolved" } });
+  await expect(synthesize("Hi.", "marin", FLUX, refuse)).rejects.toThrow(/check your credit/);
+});
+
+for (const single of [true, false]) it.each(creditAnswers)(`Flux credit speech single=${single} $name`, async ({ chat, reason }) => {
+  let calls = 0;
+  const refuse = async () => { calls++; return Response.json(chat, { status: 402 }); };
+  await expect(synthesizeClip("Hi.", "marin", FLUX, false, refuse, 0, single ? { attempts: 1 } : {})).rejects.toThrow(
+    reason === "credit" ? /budget/ : reason === "creditReview" ? /support@fluxrouter.ai/ : /check your credit/);
+  expect(calls).toBe(1);
+});
+
 it("recognizes the flat Flux 402 shape without mistaking premium for budget", async () => {
   const refuse = (error: string) => async () => new Response(JSON.stringify({ error, message: "refused" }), { status: 402 });
   await expect(synthesize("Hi.", "marin", FLUX, refuse("premium_locked"))).rejects.toThrow("paid plan");
   await expect(synthesize("Hi.", "marin", FLUX, refuse("budget_exceeded"))).rejects.toThrow("Voice is paused");
+});
+
+describe("saved Flux voice names", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it.each(["note", "stream", "call"] as const)("a cached model refusal keeps the replacement on Flux only (%s)", async kind => {
+    FLUX_VOICE_MOVES.find(r => r.to === "ara")!.proven = true;
+    const asked: string[] = [];
+    useVoiceRoutes({ speech: () => [FLUX, OPENAI], xai: () => ({ key: "fixture", baseUrl: "https://voice.invalid" }), describe: () => ({ host: null, lookup: null, speech: "flux", transcribe: null }) });
+    vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+      const body = JSON.parse(String(init.body));
+      asked.push(url);
+      if (body.voice === "eve") return Response.json({ error: { code: "model_not_allowed" } }, { status: 403 });
+      return new Response(Uint8Array.of(7), { headers: { "content-type": "audio/mpeg" } });
+    });
+    const app = cfg({ provider: "flux", voice: "marin" });
+    await speak(app, "Preview.", "eve", undefined, "flux", { preview: true }).catch(() => {});
+    expect(asked).toEqual([FLUX.baseUrl + "/audio/speech"]);
+    asked.length = 0;
+    const result = kind === "call" ? speakCallClip(app, voicedText("Answer."), "marin", "flux", new AbortController().signal)
+      : kind === "stream" ? speakStreamed(app, "Answer.", "marin", "flux") : speak(app, "Answer.");
+    const clip = await result.catch(() => null);
+    expect(asked).toEqual([FLUX.baseUrl + "/audio/speech"]);
+    expect(clip && ("stream" in clip ? new Uint8Array(await new Response(clip.stream).arrayBuffer()) : clip.bytes)).toEqual(Uint8Array.of(7));
+  });
+
+  it.each([400, 403, 404, 410, 422])("a cold refusal (%i) uses the original voice on the same Flux key", async status => {
+    FLUX_VOICE_MOVES.find(r => r.to === "leo")!.proven = true;
+    useVoiceRoutes({ speech: () => [FLUX, OPENAI], xai: () => ({ key: "fixture", baseUrl: "https://voice.invalid" }), describe: () => ({ host: null, lookup: null, speech: "flux", transcribe: null }) });
+    const attempts: unknown[] = [], notice = vi.fn();
+    vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+      const { model, input, voice } = JSON.parse(String(init.body));
+      attempts.push([url === FLUX.baseUrl + "/audio/speech" && new Headers(init.headers).get("authorization") === "Bearer " + FLUX.key, model, input, voice]);
+      if (voice === "leo") return Response.json({ error: { param: "voice" } }, { status });
+      return new Response(Uint8Array.of(7), { headers: { "content-type": "audio/mpeg" } });
+    });
+    const say = (voice: string) => speak(cfg(), "Answer.", voice, undefined, "flux", { onFluxVoice: notice }).catch(() => null);
+    const first = await say("fable"), second = await say("ballad");
+    expect(attempts).toEqual([[true, FLUX_GROK_MODEL, "Answer.", "leo"], [true, FLUX.model, "Answer.", "fable"], [true, FLUX.model, "Answer.", "ballad"]]);
+    expect([first?.bytes, second?.bytes]).toEqual([Uint8Array.of(7), Uint8Array.of(7)]);
+    expect(notice.mock.calls).toEqual([["leo"], ["leo"]]);
+  });
+
+  it.each([400, 422])("a text rejection (%i) leaves the next answer speakable", async status => {
+    FLUX_VOICE_MOVES.find(r => r.to === "ara")!.proven = true;
+    useVoiceRoutes({ speech: () => [FLUX], describe: () => ({ host: null, lookup: null, speech: "flux", transcribe: null }) });
+    const inputs: string[][] = [];
+    vi.stubGlobal("fetch", async (_url: string, init: RequestInit) => {
+      const body = JSON.parse(String(init.body));
+      inputs.push([body.voice, body.input]);
+      if (inputs.length === 1) return Response.json({ error: { param: "input", code: "invalid_input" } }, { status });
+      return new Response(Uint8Array.of(7), { headers: { "content-type": "audio/mpeg" } });
+    });
+    await expect(speak(cfg(), "First.", "marin")).rejects.toThrow();
+    const next = await speak(cfg(), "Second.", "marin").catch(() => null);
+    expect(inputs).toEqual([["ara", "First."], ["ara", "Second."]]);
+    expect(next?.bytes).toEqual(Uint8Array.of(7));
+  });
+
+  it("uses only proven names for speech and workspace defaults, leaving original IDs and personal keys alone", async () => {
+    const rows = FLUX_VOICE_MOVES;
+    const pairs = { marin: "ara", cedar: "atlas", alloy: "sal", ash: "lumen", ballad: "leo", coral: "celeste", echo: "lux", fable: "leo", nova: "luna", onyx: "zagan", sage: "ursa", shimmer: "carina", verse: "helix" };
+    const sent: string[][] = [];
+    vi.stubGlobal("fetch", async (_url: string, init: RequestInit) => {
+      if (!init?.body) return Response.json({ data: [] });
+      const body = JSON.parse(String(init.body));
+      sent.push([body.model, body.voice]);
+      return new Response(Uint8Array.of(7), { headers: { "content-type": "audio/mpeg" } });
+    });
+    const routes = [FLUX, OPENAI];
+    useVoiceRoutes({ speech: () => routes, describe: () => ({ host: null, lookup: null, speech: "flux", transcribe: null }) });
+    expect(rows.every(row => row.proven === false)).toBe(true);
+    for (const [voice, to] of Object.entries(pairs)) {
+      const app = cfg({ provider: "flux", voice });
+      await speak(app, "Before.");
+      expect(sent.pop()).toEqual([FLUX.model, voice]);
+      const row = rows.find(row => row.to === to)!;
+      row.proven = true;
+      try {
+        await speak(app, "After.");
+        expect.soft(sent.pop(), voice).toEqual([FLUX_GROK_MODEL, to]);
+        expect(app.tts?.voice).toBe(voice);
+        routes.shift();
+        await speak(app, "Personal.");
+        expect(sent.pop()).toEqual([OPENAI.model, voice]);
+        routes.unshift(FLUX);
+      } finally { row.proven = false; }
+      await speak(app, "Back.");
+      expect(sent.pop()).toEqual([FLUX.model, voice]);
+    }
+    expect(rows).toHaveLength(12);
+    for (const row of rows) row.proven = true;
+    const moved = await listVoices(cfg(), undefined, "flux");
+    expect(moved.filter(v => v.provider === "openai")).toHaveLength(0);
+    for (const [voice, to] of Object.entries(pairs)) {
+      expect(moved.find(v => v.id === to)).toMatchObject({ replaces: expect.arrayContaining([voice]) });
+    }
+  });
+
+  it.each([400, 403, 404, 410, 422])("a refused voice (%i) stops at one request per name without another paid provider", async status => {
+    FLUX_VOICE_MOVES.find(r => r.to === "ara")!.proven = true;
+    const asked: string[] = [];
+    useVoiceRoutes({ speech: () => [FLUX, OPENAI], xai: () => ({ key: "fixture", baseUrl: "https://voice.invalid" }), describe: () => ({ host: null, lookup: null, speech: "flux", transcribe: null }) });
+    vi.stubGlobal("fetch", async (url: string) => {
+      asked.push(url);
+      return Response.json({ error: { code: "model_not_allowed", param: "voice", message: "provider detail" } }, { status });
+    });
+    const say = (voice = "marin") => speak(cfg(), "Hello.", voice).catch((error: Error) => error.message);
+    const explicit = [await say("ara"), await say("ara")];
+    expect(asked).toEqual([`${FLUX.baseUrl}/audio/speech`]);
+    expect(explicit).toEqual(Array(2).fill("Flux couldn’t use Maya, so this answer is available as text only."));
+    asked.length = 0;
+    const answers = [await say(), await say()];
+    expect(asked).toEqual([`${FLUX.baseUrl}/audio/speech`]);
+    expect(answers).toEqual(Array(2).fill("Flux couldn’t use Maya, so this answer is available as text only."));
+  });
 });

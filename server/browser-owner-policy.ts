@@ -105,7 +105,7 @@ export const BOT_PATCH_FIELDS: Readonly<Record<string, FieldSpec>> = {
   sidebarHidden: plain, section: plain, unread: plain, color: plain, mascotExpression: plain, pinned: plain, hidden: plain, pinnedMessageId: plain,
   // previewId and ifRev only bind a level change to the preview and revision it was shown; the fields it changes are decided below
   previewId: plain, ifRev: plain, baseRevision: plain, disclosureKey: plain,
-  modelSelection: plain, ifEngineRev: plain, requireAvailableModel: plain, settingsScope: plain, cwd: plain, teamBrief: plain, aboutMe: plain, continuity: plain,
+  modelSelection: plain, ifEngineRev: plain, payerConfirmation: { tier: "refused" }, requireAvailableModel: plain, settingsScope: plain, cwd: plain, teamBrief: plain, aboutMe: plain, continuity: plain,
   continuityOptions: plain, composio: plain, browser: plain, chiefOfStaff: plain, chiefScope: plain, individual: plain, computer: plain,
   // the markers (value checked in markerAnswer): false and absent are plain
   autoApprove: plain, fullAccess: plain, noLimits: plain, acknowledgeFullAccess: plain, acknowledgeNoLimits: plain, acknowledgeLocalAuto: plain,
@@ -125,7 +125,7 @@ export const BOT_PATCH_FIELDS: Readonly<Record<string, FieldSpec>> = {
 };
 /** PATCH /api/bots/:id/tasks/:id and /api/groups/:id/tasks/:id (the handler's own supported list). */
 export const TASK_PATCH_FIELDS: Readonly<Record<string, FieldSpec>> = {
-  title: plain, modelSelection: plain, ifEngineRev: plain, autoApprove: plain, fullAccess: plain, acknowledgeFullAccess: plain, noLimits: plain, acknowledgeNoLimits: plain,
+  title: plain, modelSelection: plain, ifEngineRev: plain, shownThreadId: plain, autoApprove: plain, fullAccess: plain, acknowledgeFullAccess: plain, noLimits: plain, acknowledgeNoLimits: plain,
   cwd: plain, unread: plain, pinned: plain, link: plain, requireAvailableModel: plain, acknowledgeLocalAuto: plain, ifRev: plain,
 };
 /** PATCH /api/groups/:id (the handler's body keys). */
@@ -158,7 +158,8 @@ export const CONFIG_PATCH_FIELDS: Readonly<Record<string, ConfigSpec>> = {
   // 1.0.24 fields that came with no browser decision (dev/1023 engineSetup, sv10done webRead/webSearchLast, autodefault automaticNotice):
   // pinned at what an unlisted field already gets (a code), fail closed; an owner may lower one by design
   engineSetup: code("config_change"), webRead: code("config_change"), webSearchLast: code("config_change"), automaticNotice: code("config_change"),
-  imagePriceSeen: code("config_change"),
+  newBotModel: { tier: "refused" }, newBotPayer: { tier: "refused" },
+  imagePriceSeen: code("config_change"), limitWarnings: { tier: "refused" },
 };
 
 function fieldAnswer(body: unknown, spec: Readonly<Record<string, FieldSpec>>, unknownLabel: OwnerCodeLabel, what: string): BrowserOwnerAnswer {
@@ -222,11 +223,12 @@ const MEMORY_CODE_LABEL: Readonly<Record<string, OwnerCodeLabel>> = {
 export const BROWSER_OWNER_RULES: readonly BrowserOwnerRule[] = [
   // ── refused, whatever is proven (DESIGN 3.4) ──────────────────────────────────────────────────────────────────────
   refuse(/^\/api\/bots\/[^/]+\/browser-choice\/(preview|preflight|retry|cancel|switch-now|setup|open-chrome)$/, "Changing the host browser requires the owner desktop or paired phone."),
+  refuse("/api/spend/warnings", "Limit notices and their preferences belong to the owner's computer."),
   refuse(/^\/api\/desktop(?:-secret|\/|$)/, "The desktop's own routes: no meaning for a browser."),
   refuse(/^\/api\/cloud\/(?:pairing|account|recovery)(?:\/|$)/, "Adding a device, the account and recovery belong to the site, behind their own hold.", "*", { entryless: true }),
   refuse(/^\/api\/(?:move|lend)(?:\/|$)/, "Moving or lending a home is the site's.", "*", { entryless: true }),
   refuse(/^\/api\/(?:internal|model-gateway)(?:\/|$)/, "A bot's own capability routes: a browser never calls them."),
-  refuse(/^\/api\/browser-extension\/(?:mcp|clients)$/, "A paired Chrome client and its grants are a computer decision."),
+  refuse(/^\/api\/browser-extension\/(?:mcp|clients|setup)$/, "A paired Chrome client and its grants are a computer decision."),
   refuse(re(`/api/bots/${ID}/always-allow`), "Always grants are off on every Cloud surface."),
   refuse(re(`/api/routines/${ID}/always-allow`), "Always grants are off on every Cloud surface."),
   refuse(re(`/api/bots/${ID}/(?:tasks/${ID}/)?permissions/refresh`), "Permission refresh is a computer decision."),
@@ -238,7 +240,7 @@ export const BROWSER_OWNER_RULES: readonly BrowserOwnerRule[] = [
   refuse(re(`/api/threads/${ID}/browser-setup/${ID}`), "Set up registers a helper on a computer. Decline and continue are plain.", ["POST"], {
     decide: ({ body }) => ["decline", "continue"].includes(action(body)) ? { tier: "plain", why: "Decline or continue a browser set up card." } : undefined }),
   refuse(/^\/api\/(?:cli-test|cli-candidates|browser\/linux-sandbox\/enable|storage\/attachments\/remove|hermes\/profiles\/import|teams\/scout(?:\/directory)?|backup\/status|bedrock\/profiles)$/, "Local machine concerns, or spawning a supplied binary."),
-  refuse(/^\/api\/(?:engine-setup-check|engine-signin-recipe|engine-signin-probe)$/, "Engine checks and the sign in recipe run on the owner's computer; a home answers 404 (next to cli-test).", ["POST"]),
+  refuse(/^\/api\/(?:engine-setup-check|engine-signin-recipe|engine-signin-probe|grok-plan\/move)$/, "Engine checks and the sign in recipe run on the owner's computer; a home answers 404 (next to cli-test).", ["POST"]),
   refuse("/api/no-limits/terms", "No limits is a computer decision; a bot's noLimits is refused the same way.", ["POST"]),
   refuse(re(String.raw`/api/instances/[\w.-]+(?:/claude-update)?`), "Engine instances are a local machine concern.", WRITES),
   refuse(re(String.raw`/api/engine-management/[\w.-]+`), "Engine management installs software on a computer.", ["POST"]),

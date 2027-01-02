@@ -9,7 +9,7 @@ import { afterAll, beforeAll, expect, it } from "vitest";
 import { launchVerificationServer, type VerificationServer } from "../scripts/control-murage.ts";
 import { raiseLevel } from "./testing/raise-level.ts";
 
-const WORD: Record<string, string> = { c1: "KNOTTE5503", c2: "RUFFLE4408", e4r: "SANDER1120", e4n: "TURNST2231", e4d: "WHIMBR3342", e4c: "CURLEW4453", e4x: "AVOCET5564", e1: "GANNET6675", e2: "PETREL7786", e3s: "SKUAAA9908", e3c: "TERNNN1019" };
+const WORD: Record<string, string> = { c3: "PLOVER6614", c1: "KNOTTE5503", c2: "RUFFLE4408", e4r: "SANDER1120", e4n: "TURNST2231", e4d: "WHIMBR3342", e4c: "CURLEW4453", e4x: "AVOCET5564", e1: "GANNET6675", e2: "PETREL7786", e3s: "SKUAAA9908", e3c: "TERNNN1019" };
 const PLAIN = "MAGPIE9001";
 let fixture: VerificationServer, headers: Record<string, string>;
 const api = async (method: string, path: string, body?: unknown) => {
@@ -183,6 +183,24 @@ for (const [t, when] of [["c1", "memory off after the delete"], ["c2", "memory o
     expect.soft(seen.word, `C MEMORY OFF, THE DESK (${step})`).toBe(false);
     expect.soft(seen.first, `MEMORY OFF, unrelated reply, written before (${step})`).toBe(true);
   }
+  await configure("active");
+}, 300_000);
+
+/** Why every reply up to the delete is kept, and not only the ones a record names: a turn is handed its own chat's lines, and no record says which. */
+it("C c3 desk, a reply that repeats the word with memory off, from the desk's own lines alone", async () => {
+  const t = "c3", word = WORD[t]!, writer = await makeBot(`Larch${t}`), desk = await newChat(writer);
+  await configure("active");
+  await direct(writer, `${t}.first`, "PLAIN [] Which ledger colour today?", desk);
+  const gone = await newChat(writer); await teach(writer, `${t}.teach`, gone);
+  await direct(writer, `${t}.keep`, KEEPER, desk);
+  await configure("off");
+  const again = await direct(writer, `${t}.repeat`, KEEPER, desk), said = async () => (await messages(desk)).filter(one => one.role === "bot" && String(one.text).includes(word)).length;
+  expect([again.prompt.includes(word), await said()], "SETUP the second reply repeats it from the desk").toEqual([true, 2]);
+  await drop(writer, gone);
+  const after = await direct(writer, `${t}.after`, ASK, desk);
+  expect(after.prompt.includes("MAGPIE9001"), "a reply from before the first marked one stays").toBe(true);
+  expect(after.prompt.includes(word), "NEITHER THE FIRST REPLY NOR ITS REPEAT").toBe(false);
+  expect(await said(), "the owner still sees both").toBe(2);
   await configure("active");
 }, 300_000);
 

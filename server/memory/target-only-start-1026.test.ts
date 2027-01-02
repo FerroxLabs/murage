@@ -118,8 +118,10 @@ it("W-TO-STOPPED memory off: a stopped file that owes its scrub is reset at once
   controller = new MemoryWorkerController({ startHoldMs: 0 });
   controller.start();
   const state = () => String((db.prepare(`SELECT state FROM ${INDEX_OVERRUN_TABLE} WHERE id=1`).get() as { state?: unknown } | undefined)?.state);
-  await vi.waitFor(() => expect({ state: state(), forgotten: filesHolding(word) },
-    "the reset replaced the stopped file and the forgotten word is gone").toEqual({ state: "complete", forgotten: [] }), { timeout: 30_000, interval: 100 }); // :STOP
+  await vi.waitFor(() => {
+    expect(state(), "the reset replaced the stopped file").toBe("complete");
+    expect(filesHolding(word), "the forgotten word is gone").toEqual([]);
+  }, { timeout: 30_000, interval: 100 }); // :STOP
   await controller.stop();
   controller = null;
   expect(filesHolding(word), "sealed").toEqual([]);

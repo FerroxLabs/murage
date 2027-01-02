@@ -241,7 +241,7 @@ describe("checker finds a planted bug through the fault injector and prints it",
   }) as never);
   const witnesses: Witness[] = [];
   it("buggy toy reducer: counterexample with step, event, actions and state diff", () => {
-    const r = runCheck({ domain: D, reducer: makeToyReducer(true), invariants: [retire], seeds: [seedLV(D)], depth: 8 });
+    const r = runCheck({ domain: D, reducer: makeToyReducer(true), invariants: [retire], seeds: [seedLV(D)], depth: 8, stopOnViolation: true });
     expect(r.ok).toBe(false);
     expect(r.violations[0].invariant).toBe("retire_needs_durable_successor");
     expect(r.violations[0].trace).toContain("reducer(h1) event");

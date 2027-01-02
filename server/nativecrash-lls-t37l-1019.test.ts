@@ -10,6 +10,8 @@ import { REQUIRED_CONTROLS } from "./drivers/acp/opencode-tool-budget.ts";
 // and an id-bearing interruptTurn hold (FAKE_C11_LEASE_HOLD).
 
 let fixture: VerificationServer, headers: Record<string, string>;
+let launching: Promise<VerificationServer> | undefined;
+const startup = new AbortController();
 const LEDGER_LINE = "I stopped this turn because some of its context is no longer available.";
 const dir = dirname(fileURLToPath(import.meta.url));
 const api = async (method: string, path: string, body?: unknown) => {
@@ -31,7 +33,7 @@ const isRefusalRow = (a: any) => a.text === LEDGER_LINE || a.memoryNote === "res
   || /submission_refused|MEMORY_CONTEXT_REVOKED/.test(String(a.errorDetails ?? "")) || /^error: .*(original message was submitted|could not|refus)/i.test(String(a.tool ?? ""));
 
 beforeAll(async () => {
-  fixture = await launchVerificationServer(process.env, undefined, { instrumentationSource: `
+  launching = launchVerificationServer(process.env, startup.signal, { instrumentationSource: `
     process.env.NODE_ENV='test'; globalThis[Symbol.for('murage.hostPower.testUnwrapped')]=true;
     const fs=await import('node:fs'), path=await import('node:path');
     const data=process.env.MURAGE_DATA_DIR, NL=String.fromCharCode(10);
@@ -124,6 +126,7 @@ beforeAll(async () => {
     }
     fs.writeFileSync(file,JSON.stringify(cfg));
   ` });
+  fixture = await launching;
   const proof = await (await fetch(`${fixture.info.url}/api/desktop-secret`)).json() as { secret: string };
   headers = { "x-murage-surface": "desktop", "x-murage-surface-secret": proof.secret };
   // Harness broadcast boundary: every frame the server publishes to an SSE subscriber (/api/events), turn.completed kept.
@@ -142,7 +145,11 @@ beforeAll(async () => {
     }
   })().catch(() => undefined);
 }, 30000);
-afterAll(async () => { sseAbort.abort(); await fixture?.close(); });
+afterAll(async () => {
+  startup.abort();
+  sseAbort.abort();
+  await (await launching?.catch(() => undefined))?.close();
+});
 const sse: any[] = []; const sseAbort = new AbortController();
 const sseTerminals = (threadId: string) => sse.filter(e => e.threadId === threadId).map(e => ({ at: e.at, turnId: e.turnId, generation: e.generation, stopReason: e.stopReason, kind: e.kind, keys: e.keys, frameKeys: e.frameKeys }));
 // Generation-matched: the broadcast terminal names the refused attempt's provider turn id or the refused lease's dispatch generation.
