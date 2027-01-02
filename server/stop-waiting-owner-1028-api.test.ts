@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // A routine that waits for the owner is cancelled, and a project with threads side by side is stopped, also when the engine's end is known
 // only later. The chat, the routine and the project go on without a restart. Booted server, real routes and drivers, fake engines.
-import { rmSync, writeFileSync } from "node:fs";
+import { existsSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -34,7 +34,9 @@ beforeAll(async () => {
     add('x-codex', 'codex', ${cli("fake-codex-app-server.ts")}, { FAKE_CODEX_MODE: 'approval', FAKE_CODEX_UNIQUE_THREADS: '1' });
     add('x-pi', 'piAgent', ${cli("fake-pi-cli.ts")}, { FAKE_PI_MODE: 'permission' });
     add('x-claude', 'claudeAgent', ${cli("fake-claude-cli.ts")}, { FAKE_CLAUDE_PERM_ANY_LINE: '1' });
-    for (const lane of [0, 1, 2, 3, 4, 5, 6, 7]) add('x-lane-' + lane, 'claudeAgent', ${cli("fake-claude-cli.ts")}, { FAKE_CLAUDE_HOLD_MARKER: 'HOLDTURN', FAKE_CLAUDE_HOLD_GATE: file('gate-' + lane) });
+    for (const lane of [0, 1, 2, 3, 4, 5, 6, 7]) add('x-lane-' + lane, 'claudeAgent', ${cli("fake-claude-cli.ts")}, {
+      FAKE_CLAUDE_HOLD_MARKER: 'HOLDTURN', FAKE_CLAUDE_HOLD_GATE: file('gate-' + lane), FAKE_CLAUDE_HOLD_SEEN: file('held-' + lane),
+    });
     fs.writeFileSync(file('config.json'), JSON.stringify(cfg));
     const { BUILT_IN_DRIVERS } = await import(${JSON.stringify(new URL("./drivers/builtIn.ts", import.meta.url).href)});
     for (const driver of BUILT_IN_DRIVERS) {
@@ -104,9 +106,11 @@ describe("a project with two threads at work", () => {
     const works = async (threadId: string) => Boolean(((await api("GET", "/api/bots?messages=0")).body.groups.find((group: any) => group.id === room).workingThreads ?? {})[threadId]);
     const replies = async (threadId: string) => (await messages(threadId)).filter(row => row.role === "bot" && row.kind === "text").length;
     const a = await lane("A"), b = await lane("B");
-    await send(a, one.id, "HOLDTURN one", 1); await send(b, two.id, "HOLDTURN two", 1);
-    expect(await until(async () => await works(a) && await works(b), 20_000)).toBe(true);
-    await new Promise(resolve => setTimeout(resolve, 1_500));
+    for (const [threadId, id, text] of [[a, one.id, "HOLDTURN one"], [b, two.id, "HOLDTURN two"]] as const) {
+      const sent = await send(threadId, id, text, 1);
+      expect(sent.status, JSON.stringify(sent.body)).toBe(202);
+    }
+    expect(await until(async () => existsSync(file(`held-${lanes}`)) && existsSync(file(`held-${lanes + 1}`)) && await works(a) && await works(b), 20_000)).toBe(true);
     if (unsure) for (const threadId of [a, b]) writeFileSync(file(`unsure-${threadId}`), "");
     const answer = press === "Stop all" ? await api("POST", `/api/groups/${room}/project/control/stop`, {}) : await api("POST", `/api/groups/${room}/interrupt`, { threadId: a });
     const freeA = await until(async () => !await works(a), 12_000), runsB = await works(b);
@@ -115,7 +119,11 @@ describe("a project with two threads at work", () => {
     const freeB = await until(async () => !await works(b), 12_000);
     for (const threadId of [a, b]) rmSync(file(`unsure-${threadId}`), { force: true });
     for (const n of [lanes, lanes + 1]) writeFileSync(file(`gate-${n}`), "");
-    const next = await Promise.all(([[a, one.id], [b, two.id]] as const).map(async ([threadId, id]) => { const was = await replies(threadId); return (await send(threadId, id, "hello", 2)).status === 202 && await until(async () => await replies(threadId) > was, 15_000); }));
+    const next = await Promise.all(([[a, one.id], [b, two.id]] as const).map(async ([threadId, id]) => {
+      const was = await replies(threadId), sent = await send(threadId, id, "hello", 2);
+      expect(sent.status, JSON.stringify(sent.body)).toBe(202);
+      return until(async () => await replies(threadId) > was, 15_000);
+    }));
     expect({ freeA, runsB, freeB, next }).toEqual({ freeA: true, runsB: press !== "Stop all", freeB: true, next: [true, true] });
     if (!unsure) expect(answer.status).toBe(200);
   }, 110_000);

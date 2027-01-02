@@ -67,7 +67,7 @@ function deniedByRead(id: string, scope: string) {
   addRecord(id, scope, "x");
   db.prepare("INSERT INTO memory_derivations VALUES('p-middle',1,?,1)").run(id);
 }
-async function seedRows(index: MemoryIndex, rows: IndexedMemory[]) {
+async function seedRows(index: MemoryIndex, rows: IndexedMemory[], vectors: Record<string, number[]>) {
   for (let at = 0; at < rows.length;) {
     await index.sealAndTruncate();
     for (let steps = 0; index.segmentCount() > 48; steps++) {
@@ -76,7 +76,9 @@ async function seedRows(index: MemoryIndex, rows: IndexedMemory[]) {
       if (step.drain) await index.sealAndTruncate();
     }
     const count = Math.min(16, 49 - index.segmentCount());
-    await put(index, rows.slice(at, at + count));
+    const batch = rows.slice(at, at + count);
+    await put(index, batch);
+    await index.vectors(batch, "model", batch.map(row => vectors[row.id]!));
     at += count;
   }
 }
@@ -94,29 +96,26 @@ async function bigStore(paged: boolean) {
   for (const suffix of ["", "-wal", "-shm"]) rmSync(`${INDEX_PATH()}${suffix}`, { force: true });
   const index = await openTestIndex(INDEX_PATH());
   index.prepareModel("model");
-  await seedRows(index, records);
-  for (const record of records) if (vectors[record.id]) await index.vector(record, "model", 0, vectors[record.id]);
-  const bridge: MemorySearchBridge = { search: async (input: MemorySearchInput) => {
-    const eligibility = new MemoryEligibility(join(DATA_DIR, "messages.db"));
-    try { return answerQuery(index, eligibility, input, [1, 0], "model").result; } finally { eligibility.close(); }
-  } };
-  return { index, bridge };
+  await seedRows(index, records, vectors);
+  const eligibility = new MemoryEligibility(join(DATA_DIR, "messages.db"));
+  const bridge: MemorySearchBridge = { search: async (input: MemorySearchInput) => answerQuery(index, eligibility, input, [1, 0], "model").result };
+  return { bridge, close: () => { try { eligibility.close(); } finally { index.close(); } } };
 }
 const recallLine = () => lines.filter(line => line.startsWith("[memory] recall ")).at(-1) ?? "";
 
 it("R5 tool: a paged memory_search says partial, may have missed a record, and tells the bot; its log line says partial", async () => {
-  const { index, bridge } = await bigStore(true);
+  const { close, bridge } = await bigStore(true);
   blockMemoryIndexReader();
   try {
     const answer = await memoryAgentRoute("/api/internal/memory/search", { query: QUERY, limit: 20 }, accessOf(), bridge) as Record<string, any>;
     expect(answer.nextCursor, "setup: the helper stopped short of the store (a cursor is issued)").toBeTruthy();
     expect({ partial: answer.partial, missed: answer.missed, note: typeof answer.note, coverageComplete: answer.coverageComplete, logOutcome: /outcome=(\w+)/.exec(recallLine())?.[1] ?? "none" },
       "the paged answer is partial to the bot and in the log").toEqual({ partial: true, missed: true, note: "string", coverageComplete: false, logOutcome: "partial" });
-  } finally { index.close(); }
+  } finally { close(); }
 }, 120_000);
 
 it("R5 turn: a paged turn recall is recorded on the memory status as cut and counts for the left-out note", async () => {
-  const { index, bridge } = await bigStore(true);
+  const { close, bridge } = await bigStore(true);
   blockMemoryIndexReader();
   try {
     const built = await buildMemoryBundle(QUERY, accessOf(), bridge, { allowance: recallBudget() });
@@ -124,34 +123,34 @@ it("R5 turn: a paged turn recall is recorded on the memory status as cut and cou
     const status = semanticIndexStatus({ nativeSupported: true, model: "ready", revision: "fixture" }) as Record<string, any>;
     expect({ cut: status.lastRecall?.cut ?? null, logOutcome: /outcome=(\w+)/.exec(recallLine())?.[1] ?? "none", partial: bundle.recallPartial ?? bundle.partial ?? null, leftOut: bundleFenceOmissionCount(built) > 0 },
       "the turn's paged recall is cut on the status, partial in the log, and counted for the left-out note").toEqual({ cut: "partial", logOutcome: "partial", partial: true, leftOut: true });
-  } finally { index.close(); }
+  } finally { close(); }
 }, 120_000);
 
 it("R5 control: a search that covered the store is still full, with no cursor and no partial", async () => {
-  const { index, bridge } = await bigStore(false);
+  const { close, bridge } = await bigStore(false);
   try {
     const answer = await memoryAgentRoute("/api/internal/memory/search", { query: QUERY, limit: 20 }, accessOf(), bridge) as Record<string, any>;
     expect({ cursor: answer.nextCursor ?? null, partial: answer.partial ?? false, missed: answer.missed ?? false, ids: (answer.hits ?? []).map((hit: any) => hit.id).sort() })
       .toEqual({ cursor: null, partial: false, missed: false, ids: ["0-kept", "z-last"] });
-  } finally { index.close(); }
+  } finally { close(); }
 }, 120_000);
 
 it("R5 BM25 tool: the word index answered, so a paged helper does not mark the answer; the record past its cursor is in it", async () => {
-  const { index, bridge } = await bigStore(true);
+  const { close, bridge } = await bigStore(true);
   try {
     const answer = await memoryAgentRoute("/api/internal/memory/search", { query: QUERY, limit: 20 }, accessOf(), bridge) as Record<string, any>;
     expect({ cursor: answer.nextCursor ?? null, partial: answer.partial ?? false, missed: answer.missed ?? false, coverageComplete: answer.coverageComplete ?? null, ids: (answer.hits ?? []).map((hit: any) => hit.id).sort() })
       .toEqual({ cursor: null, partial: false, missed: false, coverageComplete: true, ids: ["0-kept", "z-last"] });
-  } finally { index.close(); }
+  } finally { close(); }
 }, 120_000);
 
 it("R5 BM25 turn: the word index answered, so a paged helper does not cut the turn's recall", async () => {
-  const { index, bridge } = await bigStore(true);
+  const { close, bridge } = await bigStore(true);
   try {
     const built = await buildMemoryBundle(QUERY, accessOf(), bridge, { allowance: recallBudget() });
     const bundle = built as unknown as Record<string, any>;
     const status = semanticIndexStatus({ nativeSupported: true, model: "ready", revision: "fixture" }) as Record<string, any>;
     expect({ cut: status.lastRecall?.cut ?? null, partial: bundle.recallPartial ?? bundle.partial ?? null, leftOut: bundleFenceOmissionCount(built) > 0 })
       .toEqual({ cut: null, partial: null, leftOut: false });
-  } finally { index.close(); }
+  } finally { close(); }
 }, 120_000);

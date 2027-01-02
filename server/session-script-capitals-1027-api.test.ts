@@ -1,8 +1,8 @@
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
-// At Auto a script a bot wrote itself runs without a card. On a Mac, in a folder with capitals (/Users/...), each run of it asks, as in
-// 1.0.26. Booted server, a real chat turn: the engine's Write arrives as its own
+// At Auto a script a bot wrote itself runs without a card in a folder with capitals.
+// Booted server, a real chat turn: the engine's Write arrives as its own
 // tool call, then the engine asks for the command on the turn's permission tool. The engine is a stand-in and runs nothing.
 import { existsSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -43,9 +43,8 @@ async function writesThenRuns(name: string, text: string, write = true) {
   return `${asked.decision}:${asked.source}`;
 }
 
-it.skipIf(process.platform === "win32")("at Auto a script the bot wrote runs without a card; a Mac asks in a folder with capitals, as in 1.0.26", async () => {
+it.skipIf(process.platform === "win32")("at Auto a script the bot wrote runs without a card in a folder with capitals", async () => {
   const decided = await writesThenRuns("Job.sh", "echo hi\n");
-  if (process.platform === "darwin") return expect(decided).toBe("card-shown:no-grant");
   expect(decided).toBe("auto-approved:auto-mode");
   await expect.poll(() => existsSync(join(dir, "out.jsonl")) ? readFileSync(join(dir, "out.jsonl"), "utf8") : "", { timeout: 10_000 }).toContain('"allowed"');
 }, 60_000);

@@ -18,6 +18,7 @@ import { inboxRequest, initializeInbox, type InboxAccess } from "../../server/in
 import type { InboxQuery, InboxStateUpdate } from "../../shared/inbox.ts";
 import { safeWipeSync } from "../../server/testing/safe-wipe.mjs";
 import { bulkEligibility, bulkKindKey } from "../../server/approve-all.ts";
+import { phoneLayout } from "./chat-controls";
 import { answersApart } from "./look-rules.ts";
 
 let vite: ViteDevServer, origin: string, root: string, db: DatabaseSync;
@@ -81,7 +82,7 @@ test.beforeAll(async () => {
       configureServer(server) { server.middlewares.use(async (req, res, next) => {
         const url = new URL(req.url ?? "/", "http://fixture");
         const json = (status: number, value: unknown) => { res.statusCode = status; res.setHeader("content-type", "application/json"); res.end(JSON.stringify(value)); };
-        if (url.pathname === "/__needs") { res.setHeader("content-type", "text/html"); res.end('<meta name="viewport" content="width=device-width,initial-scale=1"><div id="root"></div><script type="module" src="/__needs.js"></script>'); return; }
+        if (url.pathname === "/__needs") { res.setHeader("content-type", "text/html"); res.end('<meta name="viewport" content="width=device-width,initial-scale=1"><div id="root" style="display:flex"></div><script type="module" src="/__needs.js"></script>'); return; }
         if (url.pathname === "/__today") { res.setHeader("content-type", "text/html"); res.end('<meta name="viewport" content="width=device-width,initial-scale=1"><div id="root"></div><script type="module" src="/__today.js"></script>'); return; }
         if (url.pathname === "/api/desktop-secret") return json(200, { secret: proof });
         if (url.pathname === "/api/config") return json(200, { surface: "desktop", computer: true });
@@ -240,10 +241,20 @@ test("a scoped card and a several-option question keep Open only; a two-option q
   await expect(del).toHaveCount(1);
   await expect(del.getByRole("button", { name: "Allow once" })).toBeVisible();
   await expect(del.locator("[data-needs-quick]")).toHaveCount(0);
-  await del.getByRole("button", { name: "Hide details" }).click();
+  const phone = await phoneLayout(page);
+  if (phone) {
+    await del.getByRole("button", { name: "Show details", exact: true }).click();
+    await expect(del).toHaveRole("dialog");
+    await del.getByRole("button", { name: "Close", exact: true }).click();
+    await expect(del.getByRole("button", { name: "Allow once" })).toBeVisible();
+  } else {
+    await del.getByRole("button", { name: "Hide details" }).click();
+    await expect(del.getByRole("button")).toHaveCount(1);
+  }
   expect(answers).toEqual([]);
-  await expect(del.getByRole("button")).toHaveCount(1); // ONE LOOK (1.0.27): the arrow button carries the words as its name
-  await expect(del.getByRole("button")).toHaveAccessibleName("Show details");
+  const actions = del.locator("[data-needs-actions]").getByRole("button");
+  await expect(actions).toHaveCount(1);
+  await expect(actions).toHaveAccessibleName("Show details");
   // Approve all is on offer (push and deploy), so the row it leaves out says why, in a few words
   await expect(del).toContainText("one at a time: deletes something");
   const pick = row(page, "Which list should get the email?");
@@ -253,7 +264,7 @@ test("a scoped card and a several-option question keep Open only; a two-option q
   await pick.getByRole("button", { name: "Answer", exact: true }).click();
   await expect(pick.getByText("Customers", { exact: true })).toBeVisible();
   expect(answers).toEqual([]);
-  await pick.getByRole("button", { name: "Hide details" }).click();
+  await pick.getByRole("button", { name: phone ? "Close" : "Hide details", exact: true }).click();
   const ask = row(page, "Post the launch thread now?");
   await ask.getByRole("button", { name: "Not yet", exact: true }).click();
   await expect(ask).toHaveCount(0);
@@ -353,7 +364,7 @@ test("Approve all names its count, shows only at 2 or more, and reviews exactly 
   await expect(review).toBeVisible();
   expect(applied).toEqual([]);
   await review.getByRole("button", { name: "Approve 3", exact: true }).click();
-  await expect(page.locator("[data-approve-all-line]")).toContainText("Approved 3.");
+  await expect(page.locator("[data-approve-all-line]")).toContainText("Approval sent for 3 requests.");
   // Exactly the three ready rows, in screen order is not the contract: the set is.
   expect(applied.map(ids => [...ids].sort())).toEqual([["req-moss", "req-petra", "req-push"]]);
   await expect(page.getByRole("dialog")).toHaveCount(0);
@@ -459,7 +470,7 @@ test("a double Got it saves once and approves once, exactly the rows on screen a
   await expect(sheet).toBeVisible();
   expect(applied).toEqual([]);
   await sheet.getByRole("button", { name: "Approve 2", exact: true }).click();
-  await expect(page.locator("[data-approve-all-line]")).toContainText("Approved 2.");
+  await expect(page.locator("[data-approve-all-line]")).toContainText("Approval sent for 2 requests.");
   expect(cautionPosts).toBe(1);
   expect(applied.map(ids => [...ids].sort())).toEqual([["req-moss", "req-petra"]]);
 });

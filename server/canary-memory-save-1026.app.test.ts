@@ -5,12 +5,14 @@
 // (b) the owner-approved replay, which can only replay a hold the internal route made, are refused at the internal route before any hold.
 // Entered through the real owner send and the turn's own memory capability on a booted server. CM0 is the guard: a plain owner turn still saves.
 import { readFileSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { launchVerificationServer, type VerificationServer } from "../scripts/control-murage.ts";
 import { withTurnSecrets } from "./testing/fixture-dump.ts";
+import { writeFileAtomic } from "./atomic.ts";
 
 const instrumentation = `
 await import(${JSON.stringify(new URL("./testing/idle-load-preload.mjs", import.meta.url).href)});
@@ -177,11 +179,11 @@ async function finishTurn(marker: string) {
 
 /** ASTRA r6 pass 1: releases the turn of `pid` and answers its closing reply row's memoryOff mark (a test turn's reply is never captured). */
 async function replyMemoryOff(pid: number): Promise<unknown> {
-  const finished = () => withDb(db => db.prepare("SELECT json FROM messages WHERE role='bot' AND kind='text' AND json LIKE '%Fixture turn finished.%' ORDER BY rowid DESC").all() as { json: string }[]);
-  const before = finished().length;
-  writeFileSync(join(fixture.fixtureFinishGateDir, String(pid)), "");
-  await expect.poll(() => finished().length, { timeout: 30000 }).toBeGreaterThan(before);
-  return JSON.parse(finished()[0]!.json).memoryOff;
+  const text = `Fixture turn completed ${randomUUID()}.`;
+  const finished = () => withDb(db => db.prepare("SELECT json FROM messages WHERE role='bot' AND kind='text' AND json_extract(json, '$.text')=?").get(text) as { json: string } | undefined);
+  writeFileAtomic(join(fixture.fixtureFinishGateDir, String(pid)), `reply:${text}`);
+  await expect.poll(finished, { timeout: 30000 }).toBeDefined();
+  return JSON.parse(finished()!.json).memoryOff;
 }
 
 // ASTRA :20137 High: a canary room line the bot already answered stays in the room prompt; a newer plain owner line's turn shows it, so

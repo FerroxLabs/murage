@@ -9,7 +9,7 @@ import { readBotRecords } from "../bot-turn-state.ts";
 import { COMMAND_STOP_FIXTURE_SOURCE, finishCommandStopRace } from "../testing/command-stop-fixture.ts";
 import { LEDGER_REFUSAL_LINE } from "../ledger-refusal-line.ts";
 import { launchVerificationServer, type VerificationServer } from "../../scripts/control-murage.ts";
-import { W1_LINE } from "../testing/sr11-words.ts";
+import { W1, W1_LINE } from "../testing/sr11-words.ts";
 
 describe.skipIf(process.platform === "win32")("Codex command session identity", () => {
   let fixture: VerificationServer;
@@ -152,15 +152,25 @@ describe.skipIf(process.platform === "win32")("Codex command session identity", 
     const before = (await stats(bot.id)).messages.length;
     writeFileSync(join(fixture.info.dataDir, "race-" + bot.threadId), stage, { mode: 0o600 });
     expect((await send("/compact")).status).toBe(202);
+    const held = stage === "before" || stage === "during";
+    const refusal = stage === "confirmed" ? expect.stringMatching(/Stopped by you/) : "send-notice:compactNeedsSession";
+    const activityNames = async () => (await stats(bot.id)).messages.slice(before)
+      .filter((message: any) => message.role === "bot").map((message: any) => message.tool?.name);
     const reason = await finishCommandStopRace(fixture.info.dataDir, bot.threadId, stage,
-      () => api(`/api/bots/${bot.id}/interrupt`, { threadId: bot.threadId }), () => wait(bot.id));
+      async () => {
+        const stop = await api(`/api/bots/${bot.id}/interrupt`, { threadId: bot.threadId });
+        expect(stop.body).toMatchObject({ code: "provider_stop_unconfirmed", error: W1 });
+        return stop;
+      }, async () => {
+        await wait(bot.id);
+        if (held) expect(await activityNames()).toEqual([refusal]);
+      });
     expect(reason).toBe("command_needs_session");
-    const rows = (await stats(bot.id)).messages.slice(before);
-    expect(rows.filter((message: any) => message.role === "bot").map((message: any) => message.tool?.name)).toEqual([
-      ...(stage === "rejected" ? [W1_LINE] : []),
-      stage === "confirmed" ? expect.stringMatching(/Stopped by you/) : "send-notice:compactNeedsSession",
-    ]);
-    if (stage === "rejected") expect(rows[1]).not.toHaveProperty("turnId");
+    expect(await activityNames()).toEqual([...(stage === "rejected" ? [W1_LINE] : []), refusal, ...(held ? [W1_LINE] : [])]);
+    if (stage !== "confirmed") {
+      const rows = (await stats(bot.id)).messages.slice(before);
+      expect(rows.find((message: any) => message.tool?.name === W1_LINE)).not.toHaveProperty("turnId");
+    }
   }, 75_000);
 
   it("C9 the sealed ledger lease owns the terminal explanation and release", async () => {

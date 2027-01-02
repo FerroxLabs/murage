@@ -224,9 +224,8 @@ export function chatWindowsPurged(threadIds: readonly string[]) {
   try { const core = host.core(); if (!core) throw new Error("core not open"); purge(schema(core), threadIds); }
   catch { for (const thread of threadIds) owedPurge.add(thread); arm(); }
 }
-/** A purge this process still owes (its segment rewrite failed, its truncate was busy, or it could not run): the chat delete's answer names it
- * as a local memory leftover instead of answering clean (conversation-deletion.ts); the next tick retries it (Astra 51dc8e9857 High). */
-export function chatWindowsPurgeOwed(): boolean { return owedPurge.size > 0; }
+/** A delete can report clean only after both purge paths have proved their truncate. After restart the sweep can still owe a truncate with no windows left to drop. */
+export function chatWindowsPurgeOwed(): boolean { return startSweep || owedPurge.size > 0; }
 /** Server start, right after the core file opened (memory/routes.ts memcoreOpenAtStart): a purge owed before a stop is finished by the next tick. */
 export function chatWindowsSweepAtStart(): void { if (host) { startSweep = true; arm(); } }
 /** Run by every forget answer before it says stored (door.ts; a replayed key, or a new key for words a lost purge left; a restart loses
@@ -456,6 +455,13 @@ export function chatWindowsAlsoRemembered(notes: ReadonlyArray<{ place: string; 
     }
   }
   return [...out.values()];
+}
+/** Whether a line was hidden for good (win_hidden): by "Forget these too" or with a forgotten note. undefined when the core cannot be read now. */
+export function chatLineHidden(id: string): boolean | undefined {
+  const core = host?.core();
+  if (!core) return undefined;
+  schema(core);
+  return Boolean(core.prepare("SELECT 1 FROM win_hidden WHERE id=?").get(id));
 }
 /** The owner's "Forget these too" (section C): exactly the listed lines are hidden for good and each window holding one is cut again without it,
  * in one transaction, then the truncate checkpoint (as chatWindowsNotesForgotten B1, by id: no word match). A listed id that is not an owner

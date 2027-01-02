@@ -55,7 +55,7 @@ const bridge = String.raw`
           const current=store.bot(bot.id);
           const request=requestBotAccess(store,current,{botId:bot.id,revision:current.connectedAppAccess?.revision ?? 0,
             grants:[{toolkit:'gmail',accountId:'fixture-account',tools:['GMAIL_FETCH_EMAILS']}],allowWrites:false},Date.now(),
-            {authority,threadId:bot.threadId,accounts:await currentConnectedAccessAccounts({remembered:false})});
+            {authority,threadId:bot.threadId,accounts:(await readConnectedAccessAccounts({remembered:false})).accounts});
           const proof=botAccessApprovalQueue(store).pendingApprovals().find(item=>item.ref===request.requestId)?.proof;
           return {...request,threadId:bot.threadId,proof};
         }
@@ -118,6 +118,16 @@ beforeAll(async () => {
   // absent accounts reader. It never installs that reader or a decision mock.
   const isolateBaselineAccounts = process.env.WIRING_BASELINE_ACCOUNTS_RED === '1';
   fixture = await launchVerificationServer({},undefined,{instrumentationSource:`
+    const {createServer}=await import('node:http');
+    const {handleFakeFluxBroker,FAKE_FLUX_BROKER_PREFIX,FAKE_FLUX_BROKER_TOKEN}=await import(${JSON.stringify(new URL('../testing/fake-flux-broker.ts',import.meta.url).href)});
+    const brokerFixture={accounts:[{id:'fixture-account',alias:'Fixture',status:'ACTIVE',toolkit:{slug:'gmail'}}],links:[],calls:0};
+    const broker=createServer(async (req,res)=>{
+      if(!await handleFakeFluxBroker(req,res,brokerFixture)) { res.statusCode=404; res.end(); }
+    });
+    await new Promise(resolve=>broker.listen(0,'127.0.0.1',resolve));
+    broker.unref();
+    process.env.MURAGE_FLUX_COMPOSIO_BROKER_URL='http://127.0.0.1:'+broker.address().port+FAKE_FLUX_BROKER_PREFIX;
+    process.env.MURAGE_FLUX_COMPOSIO_BROKER_TOKEN=FAKE_FLUX_BROKER_TOKEN;
     const {registerHooks}=await import('node:module');
     registerHooks({load(url,context,next){
       const loaded=next(url,context);
@@ -137,8 +147,7 @@ beforeAll(async () => {
         }
         // A moved anchor leaves the bridge out; each test's first assertion on its fixture call (status 200) reports it.
         if(!source.includes(anchor)) console.error('[wiring-fixture] bridge anchor missing');
-        return {...loaded,source:source.replace(anchor,${JSON.stringify(bridge)}+anchor)
-          .replace('async function currentConnectedAccessAccounts(options: { remembered?: boolean } = {}) {', 'async function currentConnectedAccessAccounts(options: { remembered?: boolean } = {}) { return [{toolkit:"gmail",accountId:"fixture-account"}];')};
+        return {...loaded,source:source.replace(anchor,${JSON.stringify(bridge)}+anchor)};
       }
       return loaded;
     }});

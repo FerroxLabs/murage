@@ -42,7 +42,9 @@ describe("PhoneSheet", () => {
     expect(source).toContain('namedByBodyHeading ? ref.current?.querySelector("[data-box-body]") : null');
     expect(read("../needs/NeedsRow.tsx")).toContain("bodyId={bodyId} namedByBodyHeading");
     // b35-approvals.human.spec.ts proves it in a browser: one "Which format..." heading at 390 px, and the sheet is named by it.
-    expect(read("../../e2e/b35-approvals.human.spec.ts")).toContain('getByRole("dialog", { name: "Which format should the report use?" })');
+    const approval = read("../../e2e/b35-approvals.human.spec.ts");
+    expect(approval).toContain('const question = "Which format should the report use?"');
+    expect(approval).toContain('getByRole("dialog", { name: question, exact: true })');
   });
 
   it("holds the keyboard, closes on Escape and on the dimmed page, and is drawn over every page box", () => {

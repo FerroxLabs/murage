@@ -55,8 +55,8 @@ vi.mock("../engine-exclusion.ts", async (importOriginal) => {
 });
 
 const { windowsMeasure } = await import("./warm-pool.ts");
-const { argvIsServer, descendantBaseline, descendantIdentities, descendantPids, processParents, processParentsAndArgs, untrackedDescendants, untrackedIdentified, windowsClockWatch } = await import("./process-tree.ts");
-const { claudeS2ProcessWitness } = await import("./claude-s2-process-witness.ts");
+const { argvIsServer, descendantBaseline, descendantIdentities, descendantPids, processLife, processParents, processParentsAndArgs, untrackedDescendants, untrackedIdentified, windowsClockWatch } = await import("./process-tree.ts");
+const { claudeS2ProcessWitness, priorLives } = await import("./claude-s2-process-witness.ts");
 const { rowsFromNative, parseTasklistMemory } = await import("./win-process-table.ts");
 
 const realPlatform = Object.getOwnPropertyDescriptor(process, "platform")!;
@@ -349,6 +349,37 @@ describe("S04 R2 process witness on mocked win32 (proven parent links only)", ()
     onTestFinished(() => info.mockRestore());
     exec.native = table ? native(table) : null;
     expect(await claudeS2ProcessWitness(CLI, ["memory"], report(prior))).toBe(reuse);
+  });
+
+  // A busy PC gives a process number out again within minutes: the number of an earlier message's tool helper now names this message's
+  // helper, or a stranger. Only the process itself is a leftover (its kernel creation order), and whatever cannot be told apart is one.
+  const SEQ = { then: 5_001, now: 9_001 };
+  const held = (seq: number | null, ms: number | null = INIT + 500) => new Set([processLife(rowsFromNative(native([[OLD, 1, ms, seq]]), null)[0])]);
+  it.each([
+    { name: "an earlier helper's number names a stranger now", pid: OLD, lives: held(SEQ.then), now: [OLD, 1, INIT + 900, SEQ.now] as Row, reuse: true },
+    { name: "this message's own helper got an earlier helper's number", pid: SHIM, lives: held(SEQ.then), now: null, reuse: true },
+    { name: "the earlier helper itself is alive", pid: OLD, lives: held(SEQ.then), now: [OLD, 1, INIT + 500, SEQ.then] as Row, reuse: false },
+    { name: "the number had two earlier holders and the first is alive", pid: OLD, lives: new Set([...held(SEQ.then), ...held(7_001)]), now: [OLD, 1, INIT + 500, SEQ.then] as Row, reuse: false },
+    { name: "who holds the number now cannot be read", pid: OLD, lives: held(SEQ.then), now: [OLD, 1, INIT + 900, null] as Row, reuse: false },
+    { name: "who held it then was not recorded", pid: OLD, lives: undefined, now: [OLD, 1, INIT + 900, SEQ.now] as Row, reuse: false },
+  ])("$name -> reuse $reuse", async ({ pid, lives, now, reuse }) => {
+    const info = vi.spyOn(console, "info").mockImplementation(() => {});
+    onTestFinished(() => info.mockRestore());
+    exec.native = native([...base, [SHIM, CLI, INIT + 1_100], ...now ? [now] : []]);
+    expect(await claudeS2ProcessWitness(CLI, ["memory"], { ...report([pid]), priorLives: new Map(lives ? [[pid, lives]] : []) })).toBe(reuse);
+  });
+  // Seen on a real Windows: the number went to a program whose times cannot be read. Only the engine's job tells it from a leftover.
+  it.each([
+    { name: "a program outside the engine's job", members: [SHIM], reuse: true },
+    { name: "a program in the engine's job", members: [SHIM, OLD], reuse: false },
+  ])("the number now names $name that cannot be read -> reuse $reuse", async ({ members, reuse }) => {
+    exec.native = native([...base, [SHIM, CLI, INIT + 1_100], [OLD, 1, null]]);
+    expect(await claudeS2ProcessWitness(CLI, ["memory"], { ...report([OLD]), priorLives: new Map([[OLD, held(SEQ.then)]]) }, undefined, () => members)).toBe(reuse);
+  });
+  it("every holder of a number over the messages stays known, and one unknown holder makes the number count alone", () => {
+    const of = (entries: Array<[number, string]>, unknown: number[] = []) => ({ pids: new Set([...entries.map(([pid]) => pid), ...unknown]), lives: new Map(entries.map(([pid, life]) => [pid, new Set([life])])) });
+    expect(priorLives(of([[1, "a"], [2, "a"]], [3]), of([[1, "b"], [3, "b"], [4, "b"]], [2])))
+      .toEqual(new Map([[1, new Set(["a", "b"])], [4, new Set(["b"])]]));
   });
 
   // ASTRA n4:9432 (High, win-process-table.ts provenParents): one native listing is not one instant. It takes pid and parent pid from
@@ -705,6 +736,111 @@ describe("S04 R2 process witness on mocked win32 (proven parent links only)", ()
       : [...base, [WRAPPER, CLI, at[WRAPPER], SHIM_SEQ - 5], [SHIM, parent, at[SHIM], seq]];
     exec.nativeReads = [native(read(first)), native(read(second))];
     expect(await claudeS2ProcessWitness(CLI, ["memory"], report())).toBe(reuse);
+  });
+
+  it.each([
+    { name: "same tick, increasing kernel order", reuse: true },
+    { name: "unknown job", reuse: false },
+    { name: "wrapper outside job", reuse: false },
+    { name: "shim outside job", reuse: false },
+    { name: "wrapper PID reused", reuse: false },
+    { name: "later wrapper", reuse: false },
+    { name: "parent changed", reuse: false },
+    { name: "missing sequence", reuse: false },
+  ])("contained shell: $name", async ({ name, reuse }) => {
+    const read = (first: boolean) => native([...base,
+      [WRAPPER, CLI, INIT, name === "later wrapper" ? SHIM_SEQ + 1 : SHIM_SEQ - (first && name === "wrapper PID reused" ? 2 : 1)],
+      [SHIM, first && name === "parent changed" ? 300 : WRAPPER, INIT, name === "missing sequence" ? null : SHIM_SEQ],
+    ]);
+    exec.nativeReads = [read(true), read(false)];
+    const members = name === "unknown job" ? null : name === "wrapper outside job" ? [SHIM] : name === "shim outside job" ? [WRAPPER] : [SHIM, WRAPPER];
+    expect(await claudeS2ProcessWitness(CLI, ["memory"], report(), undefined, () => members)).toBe(reuse);
+  });
+
+  // r2209 B, as read on a real Windows: Claude -> Git Bash's launcher -> its shell -> Murage's wrapper, which starts the command's shell
+  // through a process that ends at once; below that shell Murage's launcher and the tool helper.
+  const [LAUNCHER, GIT, EXEC, GONE, SHELL, RUNNER, TOOL, TOOL2] = [501, 502, 503, 504, 505, 506, 507, 508];
+  const MOUNT = "'node' 'cli-mount-shim.ts' '--server' 'memory'", SCRIPT = "D:/t/murage-exec-8zmLwS/murage-exec-478638b57e20430d";
+  const BASH = "C:\\Program Files\\Git\\usr\\bin\\bash.exe", ORDER = SHIM_SEQ - 1_000;
+  const gitBash = () => {
+    const all = native([...base, ...([[LAUNCHER, CLI], [GIT, LAUNCHER], [EXEC, GIT], [SHELL, GONE], [RUNNER, SHELL], [SHIM, RUNNER]] as const).map(([pid, ppid], i): Row => [pid, ppid, INIT + i * 1_000, ORDER + i * 10])]);
+    const at = (pid: number) => all.find((entry) => entry.pid === pid)!;
+    Object.assign(at(EXEC), { exe: BASH, argv: [BASH, "-p", SCRIPT, MOUNT] });
+    Object.assign(at(SHELL), { exe: BASH, argv: [BASH, "--norc", "-c", MOUNT] });
+    /** One more process, like `pid` unless `over` says otherwise. */
+    const more = (pid: number, like: number, over: Partial<Native>) => { all.push({ ...at(like), pid, seq: ORDER + 500 + pid, ...over }); };
+    return { all, at, more };
+  };
+  type Tree = ReturnType<typeof gitBash>;
+  /** The engine's job: everything here but what ran before the engine, and `outside`. */
+  const jobOf = ({ all }: Tree, outside: number[] = []) => () => all.map((entry) => entry.pid).filter((pid) => (pid > 300 || pid === SHIM) && !outside.includes(pid));
+  it.each([
+    { name: "as it is", reuse: true },
+    { name: "another chat's wrapper with the same command", change: ({ more }) => more(TOOL, EXEC, {}), outside: [TOOL], reuse: true },
+    { name: "a member that has ended, its handle still open", change: ({ more }) => more(TOOL, EXEC, { exe: "" }), reuse: true },
+    { name: "the wrapper was given another command", change: ({ at }) => { at(EXEC).argv![3] = "npm run watch"; }, reuse: false },
+    { name: "a second wrapper has the command", change: ({ more }) => more(TOOL, EXEC, {}), reuse: false },
+    { name: "an unproven second wrapper has it", change: ({ more }) => more(TOOL, EXEC, { ppid: 300, seq: null }), reuse: false },
+    { name: "a second shell has the command", change: ({ more }) => more(TOOL, SHELL, {}), reuse: false },
+    { name: "the same command twice at once", change: ({ more }) => { more(TOOL, EXEC, {}); more(TOOL2, SHELL, {}); }, reuse: false },
+    { name: "a member's command line is unread", change: ({ more }) => more(TOOL, SHIM, { argv: null }), reuse: false },
+    { name: "a member's program is unread", change: ({ more }) => more(TOOL, SHIM, { exe: null }), reuse: false },
+    { name: "the wrapper is not Murage's", change: ({ at }) => { at(EXEC).argv![2] = "D:/t/other.sh"; }, reuse: false },
+    { name: "the wrapper runs another Bash", change: ({ at }) => { at(EXEC).exe = "C:\\other\\bash.exe"; }, reuse: false },
+    { name: "both programs are PowerShell", change: ({ at }) => { at(EXEC).exe = at(SHELL).exe = "C:\\test\\powershell.exe"; }, reuse: false },
+    { name: "the wrapper started after the shell", change: ({ at }) => { at(EXEC).seq = ORDER + 35; }, reuse: false },
+    { name: "the wrapper's own parent is not proven", change: ({ at }) => { at(EXEC).ppid = 300; }, reuse: false },
+    { name: "the shell was not given a command", change: ({ at }) => { at(SHELL).argv![2] = "--"; }, reuse: false },
+    { name: "the shell's parent runs", change: ({ more }) => more(GONE, 300, { seq: 1 }), reuse: false },
+    { name: "the parent's number has a new holder", change: ({ more }) => more(GONE, 300, {}), reuse: false },
+    { name: "the parent number is zero", change: ({ at }) => { at(SHELL).ppid = 0; }, reuse: false },
+    { name: "the shell is too young to be proven", change: ({ at }) => { at(SHELL).start += 120; }, reuse: false },
+    { name: "the shell is outside the job", outside: [SHELL], reuse: false },
+    { name: "the wrapper is outside the job", outside: [EXEC], reuse: false },
+    { name: "the shell's number changed hands", last: (entry) => entry.pid === SHELL ? { ...entry, seq: entry.seq! + 1 } : entry, reuse: false },
+    { name: "the wrapper's number changed hands", last: (entry) => entry.pid === EXEC ? { ...entry, seq: entry.seq! + 1 } : entry, reuse: false },
+  ] as Array<{ name: string; change?: (tree: Tree) => void; outside?: number[]; last?: (entry: Native) => Native; reuse: boolean }>)("Git Bash: $name -> $reuse", async ({ change, outside, last, reuse }) => {
+    const tree = gitBash(); change?.(tree);
+    const members = jobOf(tree, outside), read = () => { exec.nativeCount = 0; exec.nativeReads = [tree.all, tree.all, last ? tree.all.map(last) : tree.all]; };
+    read(); expect((await processParents({ cli: CLI, members }))!.get(SHELL) === EXEC).toBe(reuse);
+    read(); expect(await claudeS2ProcessWitness(CLI, ["memory"], report(), undefined, members, async () => [])).toBe(reuse);
+  });
+  // A command of an earlier message, still at work, whose text is that of the tool helper's own command.
+  it.each([
+    { name: "nothing else runs", left: () => {}, reuse: true },
+    { name: "its wrapper and shell run", left: ({ more }) => { more(TOOL, EXEC, { seq: ORDER - 20 }); more(TOOL2, SHELL, { seq: ORDER - 10 }); }, reuse: false },
+    { name: "only its shell runs", left: ({ more }) => more(TOOL2, SHELL, { seq: ORDER - 10 }), reuse: false },
+    { name: "only what its shell started runs", left: ({ more }) => more(TOOL, RUNNER, { ppid: 999, seq: ORDER - 10 }), reuse: false },
+  ] as Array<{ name: string; left: (tree: Tree) => void; reuse: boolean }>)("Git Bash, background command: $name -> $reuse", async ({ left, reuse }) => {
+    const tree = gitBash(); left(tree); exec.native = tree.all;
+    const members = jobOf(tree);
+    expect(await claudeS2ProcessWitness(CLI, ["memory"], report(), undefined, members, async (chains) => members().filter((pid) => !chains.has(pid)))).toBe(reuse);
+  });
+  it("Git Bash: an earlier message's wrapper that still runs is a leftover", async () => {
+    const tree = gitBash(); exec.native = tree.all;
+    expect(await claudeS2ProcessWitness(CLI, ["memory"], report([EXEC]), undefined, jobOf(tree), async () => [])).toBe(false);
+  });
+  it("five wrappers are the limit on Windows, three elsewhere", async () => {
+    const tree = gitBash(); tree.more(TOOL, RUNNER, { ppid: RUNNER, seq: ORDER + 45 }); tree.at(SHIM).ppid = TOOL; exec.native = tree.all;
+    expect(await claudeS2ProcessWitness(CLI, ["memory"], report(), undefined, jobOf(tree), async () => [])).toBe(false);
+    const elsewhere = async (...chain: number[]) => {
+      exec.tasklist = { error: null, stdout: [...chain, CLI].map((pid, i, all) => `${pid} ${all[i + 1] ?? 1} S`).join("\n") };
+      Object.defineProperty(process, "platform", { ...realPlatform, value: "linux" });
+      try { return await claudeS2ProcessWitness(CLI, ["memory"], report()); } finally { Object.defineProperty(process, "platform", { ...realPlatform, value: "win32" }); }
+    };
+    expect(await elsewhere(SHIM, RUNNER, SHELL, EXEC)).toBe(true);
+    expect(await elsewhere(SHIM, RUNNER, SHELL, EXEC, GIT)).toBe(false);
+  });
+
+  it.each([
+    { name: "nothing else runs", rest: [], reuse: true },
+    { name: "another program runs", rest: [777], reuse: false },
+    { name: "the job cannot be read", rest: null, reuse: false },
+  ])("engine job at release: $name -> reuse $reuse", async ({ rest, reuse }) => {
+    exec.native = native([...base, [WRAPPER, CLI, INIT, SHIM_SEQ - 1], [SHIM, WRAPPER, INIT, SHIM_SEQ]]);
+    let explained: ReadonlySet<number> | undefined;
+    expect(await claudeS2ProcessWitness(CLI, ["memory"], report(), undefined, () => [SHIM, WRAPPER], async chains => { explained = chains; return rest; })).toBe(reuse);
+    expect(explained).toEqual(new Set([SHIM, WRAPPER]));
   });
 });
 

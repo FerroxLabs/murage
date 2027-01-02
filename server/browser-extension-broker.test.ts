@@ -10,6 +10,7 @@ import { removeTempDir } from "./testing/cleanup.ts";
 const SHORT_ROOT = process.platform === 'win32' ? os.tmpdir() : realpathSync(process.env.MURAGE_TEST_TMPDIR ?? '/tmp');
 import { fork, type ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
+import { randomUUID } from 'node:crypto';
 import { dataDirLeasePaths } from '../electron/data-dir-lease.mjs';
 import { startBrowserExtensionBroker } from './browser-extension-broker.ts';
 import { runNativeHost, readHostConfig, FrameDecoder, encodeFrame } from '../electron/browser-extension-host.mjs';
@@ -131,16 +132,30 @@ async function recoveryDir() {
   cleanup.push(() => removeTempDir(outer));
   const stateDir = path.join(outer, 'state'); await makePrivateTestSubdirectory(stateDir); return stateDir;
 }
-async function childBroker(stateDir: string) {
-  const child = fork(new URL('./testing/browser-extension-broker-child.ts', import.meta.url), [stateDir], { windowsHide: true, execArgv: ['--experimental-strip-types'], stdio: ['ignore', 'ignore', 'pipe', 'ipc'] });
+type Phase = 'before' | 'after' | 'refused';
+function startChildBroker(stateDir: string, gate?: { path: string; phase: Phase }) {
+  const args = gate ? [stateDir, gate.path, gate.phase] : [stateDir];
+  const child = fork(new URL('./testing/browser-extension-broker-child.ts', import.meta.url), args, { windowsHide: true, execArgv: ['--experimental-strip-types'], stdio: ['ignore', 'ignore', 'pipe', 'ipc'] });
   cleanup.push(async () => { if (child.exitCode === null && child.signalCode === null) { const exited = once(child, 'exit'); child.kill('SIGKILL'); await exited; } });
-  const result = await new Promise<{ready?:boolean; code?:string}>((resolve, reject) => {
+  const result = new Promise<{ready?:boolean; code?:string}>((resolve, reject) => {
     const timer = setTimeout(() => reject(Error('child_start_timeout')), 10000);
     child.once('message', message => { clearTimeout(timer); resolve(message as {ready?:boolean;code?:string}); });
     child.once('error', error => { clearTimeout(timer); reject(error); });
     child.once('exit', () => { clearTimeout(timer); reject(Error('child_exited_before_ready')); });
   });
+  void result.catch(() => {}); // The caller can be waiting for the publication gate when a child exits.
   return { child, result };
+}
+async function childBroker(stateDir: string) {
+  const { child, result } = startChildBroker(stateDir);
+  return { child, result: await result };
+}
+async function pauseRecovery(stateDir: string, phase: Phase) {
+  const gate = path.join(path.dirname(stateDir), 'publication');
+  await fs.mkdir(gate);
+  const contender = startChildBroker(stateDir, { path: gate, phase });
+  await expect.poll(() => fs.stat(path.join(gate, 'entered')).then(() => true, () => false), { timeout: 10_000 }).toBe(true);
+  return { ...contender, release: () => fs.writeFile(path.join(gate, 'release'), '') };
 }
 async function crash(child: ChildProcess) { const exited = once(child, 'exit'); child.kill('SIGKILL'); await exited; }
 async function crashedFixture() {
@@ -167,15 +182,24 @@ describe('R6 crash recovery boundary (real isolated child processes)', () => {
   // Another computer has another host name AND another boot session (upstream
   // #2018: a renamed host in the same boot is still this computer).
   it('preserves foreign-host and malformed prior leases', async () => {
-    for (const kind of ['foreign','malformed']) {
-      const f=await crashedFixture(), lease=dataDirLeasePaths(f.stateDir).leasePath;
-      const originalBytes=await fs.readFile(lease);const original=JSON.parse(originalBytes.toString('utf8'));
-      try {
-      await fs.writeFile(lease,kind==='foreign'?JSON.stringify({...original,host:'foreign.invalid',boot:'another-computer-boot'}):'malformed');
-      const before=await fs.readFile(f.alias), inode=(await fs.lstat(f.alias)).ino;
-      await expect(startBrowserExtensionBroker({stateDir:f.stateDir,configAlias:'native-host.json'})).rejects.toThrow();
-      expect((await fs.readFile(f.alias)).equals(before)).toBe(true); expect((await fs.lstat(f.alias)).ino).toBe(inode);
-      } finally { await fs.writeFile(lease,originalBytes); }
+    for (const code of ['LEASE_FOREIGN_HOST', 'LEASE_INVALID']) {
+      const { stateDir, alias } = await crashedFixture();
+      const lease = dataDirLeasePaths(stateDir).leasePath;
+      const original = await fs.readFile(lease, 'utf8');
+      cleanup.push(() => fs.writeFile(lease, original));
+      const record = code === 'LEASE_FOREIGN_HOST'
+        ? JSON.stringify({ ...JSON.parse(original), host: 'foreign.invalid', boot: 'another-computer-boot', token: randomUUID() })
+        : 'malformed';
+      await fs.writeFile(lease, record);
+      const before = await fs.readFile(alias), inode = (await fs.lstat(alias)).ino;
+      const start = startBrowserExtensionBroker({ stateDir, configAlias: 'native-host.json' }).then(broker => {
+        cleanup.push(() => broker.close());
+        return broker;
+      });
+      await expect(start).rejects.toMatchObject({ code });
+      expect(await fs.readFile(lease, 'utf8')).toBe(record);
+      expect(await fs.readFile(alias)).toEqual(before);
+      expect((await fs.lstat(alias)).ino).toBe(inode);
     }
   });
   it('preserves malformed, symlink, mode, inode, outside endpoint and legacy aliases', async () => {
@@ -208,10 +232,50 @@ describe('R6 crash recovery boundary (real isolated child processes)', () => {
   });
   it('allows exactly one of two child contenders after a crash', async () => {
     const f=await crashedFixture();const contenders=await Promise.all([childBroker(f.stateDir),childBroker(f.stateDir)]);
-    expect(contenders.filter(c=>c.result.ready)).toHaveLength(1);expect(contenders.filter(c=>['LEASE_BUSY','LEASE_RECOVERY_BUSY'].includes(c.result.code ?? ''))).toHaveLength(1);
+    const outcomes = contenders.map(({ result }) => result.ready ? 'ready' : result.code ?? 'unknown');
+    expect(outcomes.filter(outcome => outcome === 'ready'), outcomes.join(', ')).toHaveLength(1);
+    expect(outcomes.filter(outcome => ['LEASE_BUSY', 'LEASE_RECOVERY_BUSY'].includes(outcome)), outcomes.join(', ')).toHaveLength(1);
     const inode=(await fs.stat(f.alias)).ino, before=await fs.readFile(f.alias);
     const loser=contenders.find(c=>!c.result.ready)!;if(loser.child.exitCode===null)await once(loser.child,'exit');
     expect((await fs.stat(f.alias)).ino).toBe(inode);expect((await fs.readFile(f.alias)).equals(before)).toBe(true);
+  });
+  it('keeps the elected child in charge while the replacement lease is published', async () => {
+    const f = await crashedFixture();
+    const predecessor = await fs.readFile(f.alias);
+    const winner = await pauseRecovery(f.stateDir, 'before');
+    let loser;
+    let unchanged: boolean;
+    try {
+      loser = await childBroker(f.stateDir);
+      unchanged = (await fs.readFile(f.alias)).equals(predecessor);
+    }
+    finally { await winner.release(); }
+    const first = await winner.result;
+    expect([first.ready ? 'ready' : first.code, loser.result.code]).toEqual(['ready', 'LEASE_RECOVERY_BUSY']);
+    expect(unchanged).toBe(true);
+    const alias = await fs.stat(f.alias);
+    const fresh = readHostConfig(f.alias);
+    if (loser.child.exitCode === null) await once(loser.child, 'exit');
+    expect((await fs.stat(f.alias)).ino).toBe(alias.ino);
+    expect(readHostConfig(f.alias).token === fresh.token).toBe(true);
+    expect(fresh.token === f.config.token).toBe(false);
+  });
+  it('finishes the recovery when the old lease was open in another process at the first replacement', async () => {
+    const f = await crashedFixture();
+    const contender = await pauseRecovery(f.stateDir, 'refused');
+    await contender.release();
+    const result = await contender.result;
+    expect(result, result.code).toEqual({ ready: true });
+    expect(readHostConfig(f.alias).token === f.config.token).toBe(false);
+  });
+  it.each(['before', 'after'] as const)('recovers when the elected child exits %s lease publication', async phase => {
+    const f = await crashedFixture();
+    const contender = await pauseRecovery(f.stateDir, phase);
+    await crash(contender.child);
+    await expect(contender.result).rejects.toThrow('child_exited_before_ready');
+    const next = await childBroker(f.stateDir);
+    expect(next.result, next.result.code).toEqual({ ready: true });
+    expect(readHostConfig(f.alias).token === f.config.token).toBe(false);
   });
   it('cleans an injected publication failure, permits retry, and leaves registration artifacts unchanged', async () => {
     const stateDir=await recoveryDir();const files=['launcher','manifest.json','registration-chrome.json'];

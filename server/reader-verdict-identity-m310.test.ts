@@ -40,12 +40,13 @@ const stable = (v: unknown) => {
 // by string with f5fd66b779 before renewing: d43bd7de794 shortened the card sentence ("Murage always asks before a command like this, at
 // every access level." -> "Murage asks before a command like this."), and 55667ac2ce5 spells the Windows path of four quoted
 // PowerShell deletes whole (C:\Windows, before C:Windows). No string is judged differently.
+// Compared with wave 80, only Auto Bash now asks before wiping a system folder (2566) or moving the home folder (2871).
 const GOLDEN: string[] = [
   "2e75f960d25d07fb", "4cfeeb0d2f252435", "60c3240a0c98640a", "01a09ff55859ce40", "4f1717a9550ac288", "1dc5ebdd7aecb337",
   "35477ceacc299f90", "d51a07a8b95b968f", "975fcf3db4bcfc43", "56642317bc49cd33", "92b0ae546cfa9f0a", "d1029813e750f615",
   "1f5484ff43a438f6", "81e0bdaf0a80e588", "0f52f28d1b514233", "538da2adda445fbc", "470d8b9f7cfcf830", "aa9093620d525ec3",
   "3eb901fe1c27d828", "9b58fa93b7cf8a0f", "649d5afa0c7bdd11", "6fc6d1c67be792ab", "ad77f9075f368e1a", "3d70d4e6285c06de",
-  "c1658ec21604a2ca", "6a05d272f724f002", "5bac2237e0bbbe8b", "20c6ad55044014ff", "b5db2b670b653496", "e1e0f2449ee97478",
+  "c1658ec21604a2ca", "2709a8a07bfa87b4", "5bac2237e0bbbe8b", "20c6ad55044014ff", "c39185542931b0ad", "e1e0f2449ee97478",
   "a582792889abf376", "02699787c569ffa0", "7a92fe552b00aa00", "6f798c9ef500f4e3", "b4a6f2cb30b3fe04", "d2999113f242d54c",
   "47be9812ec997bd0", "8a4460bcccd335c6", "d608262eae270720", "b8df320ff99d4bd8", "c4defd302167850a", "a50866fcdffa8e62",
   "979477309cbe1749", "e8027c7e0bff58fb", "9f17a3eb86d51da5", "831daa7487f3cdb2", "230b2e33013e4e92", "4fbd42abd89d6933",

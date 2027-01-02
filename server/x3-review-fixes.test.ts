@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execFlagPath, readExecFlag } from "./drivers/murage-exec.ts";
 import { readClaudeExecProof } from "./shell-proof.ts";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { shellGlobWords } from "./x3-glob-words.ts";
 import { autoVerdict, GLOB_BUDGET_WORDS, K_CARD_RULE, P5_CARD_PREFIX, SHELL_DEADLINE_CARD_RULE, prepareShellJudgement, type CredentialGlobFs } from "./auto-approve.ts";
 
@@ -22,7 +22,8 @@ for (const token of ["/*", "/**"]) for (const noLimits of [false, true])
       }, close: async () => {} };
     } };
     const command = `cat ${token}`;
-    const prepared = await prepareShellJudgement(command, initial(), { fs: rootFs });
+    const clock = vi.spyOn(performance, "now").mockReturnValue(0);
+    const prepared = await prepareShellJudgement(command, initial(), { fs: rootFs }).finally(() => clock.mockRestore());
     expect(opened).toEqual(["/"]);
     expect(prepared.expansions).toHaveLength(1);
     expect(prepared.expansions[0]).toMatchObject({ available: true, witness: "/credentials.json", outcome: { kind: "witness", cards: true } });

@@ -27,11 +27,14 @@ const realDelay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const refused = async () => { throw new Error("connection refused"); };
 const answer = (pid) => async () => ({ ok: true, status: 200, json: async () => ({ app: "murage", pid, launch: launchOf("n7"), static: true }) });
 
-/** Returns once this child's real note is on disk. "beating" comes from the child's own thread, which can print it before the heartbeat
- * thread has written anything, and the watcher counts its first sight of the note as the step starting. */
-async function firstNote(dir, child) {
-  for (let i = 0; i < 250; i += 1) { if (readBootProgress(dir, { pid: child.pid })) return; await realDelay(20); }
-  throw new Error("the note never appeared");
+/** Wait for the worker's note on disk independently of the probe's clock. */
+async function waitForNote(dir, child, accepts = () => true) {
+  for (let i = 0; i < 250; i += 1) {
+    const note = readBootProgress(dir, { pid: child.pid });
+    if (note && accepts(note)) return note;
+    await realDelay(20);
+  }
+  throw new Error("the expected boot note never appeared");
 }
 
 /** A child that starts the real note and then holds its only thread in one statement (Atomics.wait), as a CREATE INDEX, a log replay or a
@@ -51,7 +54,7 @@ Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);
     child.stdout.on("data", (chunk) => { if (String(chunk).includes("beating")) resolve(); });
   });
   const closed = new Promise((resolve) => child.once("close", resolve));
-  await firstNote(dir, child).catch(async (error) => { child.kill("SIGKILL"); await closed; throw error; });
+  await waitForNote(dir, child).catch(async (error) => { child.kill("SIGKILL"); await closed; throw error; });
   return { child, closed, stop: async () => { if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL"); await closed; } };
 }
 
@@ -71,11 +74,10 @@ console.log("beating");
     child.stdout.on("data", (chunk) => { if (String(chunk).includes("beating")) resolve(); });
   });
   const closed = new Promise((resolve) => child.once("close", resolve));
-  await firstNote(dir, child).catch(async (error) => { child.kill("SIGKILL"); await closed; throw error; });
+  await waitForNote(dir, child).catch(async (error) => { child.kill("SIGKILL"); await closed; throw error; });
   const step = async (name) => {
     child.stdin.write(`${name}\n`);
-    for (let i = 0; i < 250; i += 1) { if (readBootProgress(dir, { pid: child.pid })?.step === name) return; await realDelay(20); }
-    throw new Error(`the note never showed step ${name}`);
+    await waitForNote(dir, child, note => note.step === name);
   };
   return { child, closed, step, stop: async () => { if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL"); await closed; } };
 }
@@ -158,7 +160,12 @@ test("a child that dies mid-start stops its note: the wait ends about a minute l
     let killed = false, next = 3 * MIN, n = 0;
     const end = await shellWait({ dir, pid: run.child.pid, onClock: async (clock) => {
       if (clock >= next && clock < diesAt) { next += 3 * MIN; n += 1; await run.step(n === 2 ? "database.memory" : `recover.step${n}`); }
-      if (clock >= diesAt && !killed) { killed = true; await run.stop(); }
+      if (clock >= diesAt && !killed) {
+        const previous = await waitForNote(dir, run.child);
+        await waitForNote(dir, run.child, note => note.updatedAt !== previous.updatedAt);
+        killed = true;
+        await run.stop();
+      }
     } });
     assert.equal(end.outcome, "timeout");
     assert.ok(end.at >= diesAt + BOOT_PROGRESS_FRESH_MS && end.at <= diesAt + BOOT_PROGRESS_FRESH_MS + 2 * MIN, `ended at ${end.at}`);

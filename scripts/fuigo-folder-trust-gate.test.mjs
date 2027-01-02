@@ -80,6 +80,20 @@ describe.skipIf(!hostRuns || !fixture)("H124 folder-trust gate, one wrong quadra
 // cannot tell an engine that never answered from one that answered with nothing. An engine that dies at startup must still
 // be refused, and the refusal must name the phase, the exit and the engine's own words. Runs everywhere: no real engine.
 describe.skipIf(process.platform === "win32")("folder-trust gate names why the session did not open", () => {
+  it("starts the engine with its id in the fresh home, as the app does, in every row", () => {
+    const dir = mkdtempSync(join(tmpdir(), "h124-id-"));
+    const binary = join(dir, "fuigo"), log = join(dir, "ids");
+    writeFileSync(binary, `#!${process.execPath}\nconst fs = require("fs");\nlet id = "none";\ntry { id = fs.readFileSync(process.env.FUIGO_HOME + "/agent_id", "utf8"); } catch {}\n`
+      + `fs.appendFileSync(${JSON.stringify(log)}, id + "\\n");\nif (process.argv[2] === "login") fs.writeFileSync(process.env.FUIGO_HOME + "/auth.json", "{}");\n`);
+    chmodSync(binary, 0o755);
+    try {
+      expect(() => assertFuigoAsksFolderTrust(binary)).toThrow(/folder-trust gate refused/);
+      const ids = readFileSync(log, "utf8").trim().split("\n");
+      expect(ids).toHaveLength(4); // three sessions and one saved sign-in
+      for (const id of ids) expect(id).toMatch(/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  }, 120_000);
+
   it("refuses an engine that exits before initialize, with its exit code and stderr", () => {
     const dir = mkdtempSync(join(tmpdir(), "h124-dead-"));
     const binary = join(dir, "fuigo");

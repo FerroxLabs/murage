@@ -128,6 +128,10 @@ const packageSchema = z.object({
       durationMinutes: z.number().int().min(5).max(240),
       timeoutMinutes: z.number().int().min(5).max(240).optional(),
       enabledAfterInstall: z.literal(false),
+      for: z.literal("chief").optional(),
+      ask: z.array(z.object({ key, question: requiredText(240), default: requiredText(2000) })).max(3).optional(),
+      carryLastReport: z.boolean().optional(),
+      without: z.record(key, requiredText(500).regex(/^[^\r\n\u2028\u2029]+$/)).optional(),
     })).max(50).optional(),
     playbooks: z.array(z.object({
       key,
@@ -146,6 +150,7 @@ const packageSchema = z.object({
 
 export type ParsedBotPackage = z.infer<typeof packageSchema>;
 export type BotPackageDefinition = ParsedBotPackage["package"];
+export type PackageRoutine = NonNullable<BotPackageDefinition["routines"]>[number];
 export type BotPackageAgent = BotPackageDefinition["agents"][number];
 export type BotPackagePlaybook = NonNullable<BotPackageDefinition["playbooks"]>[number];
 
@@ -262,6 +267,16 @@ export function parseBotPackage(value: JsonValue | ParsedBotPackage): ParsedBotP
     }
   }
   for (const routine of pkg.routines ?? []) {
+    if (routine.ask) {
+      const questions = unique(routine.ask.map(item => item.key), "question");
+      for (const match of routine.prompt.matchAll(/\{\{([^{}]*)\}\}/g)) {
+        if (!questions.has(match[1]!)) throw new Error("Unknown routine question");
+      }
+      for (const name of questions) if (!routine.prompt.includes("{{" + name + "}}")) throw new Error("Unused routine question");
+    }
+    for (const slug of Object.keys(routine.without ?? {})) {
+      if (!pkg.requirements.apps.some(app => app.slug === slug)) throw new Error("Unknown routine app");
+    }
     if (!agents.has(routine.agent)) throw new Error(`Routine ${routine.key} references unknown agent: ${routine.agent}`);
   }
   return parsed.data;
@@ -342,5 +357,34 @@ export function packageAgentAsMember(agent: BotPackageAgent): TeamManifestMember
       ...(agent.appearance.mascotBody ? { mascotBody: agent.appearance.mascotBody } : {}),
       ...(agent.appearance.mascotProp ? { mascotProp: agent.appearance.mascotProp } : {}),
     },
+  };
+}
+
+export function routineData(value: unknown): string {
+  return JSON.stringify(value).replaceAll("<", "\\u003c").replaceAll(">", "\\u003e")
+    .replaceAll("\u2028", "\\u2028").replaceAll("\u2029", "\\u2029");
+}
+
+/** Expand only the original blanks. Neither a default nor an answer can introduce another blank. */
+export function packageRoutineInput(routine: PackageRoutine, botId: string, answers: unknown = {}) {
+  const values = z.record(z.string(), requiredText(2000)).parse(answers);
+  const questions = routine.ask ?? [];
+  if (Object.keys(values).some(key => !questions.some(q => q.key === key))) throw new Error("Unknown answer");
+  const quoted = new Map(questions.map(q => [q.key, routineData(Object.hasOwn(values, q.key) ? values[q.key] : q.default)]));
+  let size = 0;
+  let prompt = !questions.length ? routine.prompt : routine.prompt.replace(/\{\{([^{}]+)\}\}/g, (_, key) => {
+    const value = quoted.get(key)!;
+    if ((size += value.length) > ROUTINE_INSTRUCTIONS_MAX) throw new Error("Routine answers are too long");
+    return value;
+  });
+  if (routine.without) prompt += "\nMissing app alternatives by app name (data): " + routineData(routine.without);
+  if (prompt.length > ROUTINE_INSTRUCTIONS_MAX) throw new Error("Routine instructions are too long");
+  const ready = routine.for || routine.ask || routine.without || routine.carryLastReport !== undefined;
+  return {
+    name: routine.name, prompt, botId, runOn: routine.runOn, enabled: false, schedule: structuredClone(routine.schedule),
+    durationMinutes: routine.durationMinutes,
+    ...(routine.timeoutMinutes === undefined ? {} : { timeoutMinutes: routine.timeoutMinutes }),
+    ...(routine.carryLastReport && routine.schedule.type !== "once" ? { carryLastReport: true as const } : {}),
+    ...(ready ? { permissionMode: "ask" as const, permissionExplicit: true, readyMade: "package" } : {}),
   };
 }

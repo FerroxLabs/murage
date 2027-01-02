@@ -6,11 +6,15 @@
 // /api/bots/:id; right after the response the store owes nothing (job 'done', no pending row, no frontier node) and the other bot's
 // reply reads shown, never "checking". Verdicts are read from the server's own file with the production reader (deny-read.ts denyLookup).
 // Synthetic fixture text only; loopback server, no network or credentials.
+import { existsSync, mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { launchVerificationServer, type VerificationServer } from "../scripts/control-murage.ts";
 import { denyLookup } from "./memory/deny-read.ts";
+import { removeTempDirSync } from "./testing/cleanup.ts";
+import { KEPT_REPLY } from "./testing/fake-keeping-driver.ts";
 
 let fixture: VerificationServer;
 let headers: Record<string, string>;
@@ -26,15 +30,24 @@ const n = (db: DatabaseSync, sql: string, ...args: Array<string | number>) => Nu
 const idle = async () => !(await call("GET", "/api/bots?messages=0")).body.bots.some((bot: any) => bot.busy);
 
 beforeAll(async () => {
-  fixture = await launchVerificationServer(process.env, undefined, {});
+  fixture = await launchVerificationServer(process.env, undefined, { instrumentationSource: `
+    const fs = await import('node:fs'), path = await import('node:path');
+    const { BUILT_IN_DRIVERS } = await import(${JSON.stringify(new URL('./drivers/builtIn.ts', import.meta.url).href)});
+    const { makeKeepingDriver } = await import(${JSON.stringify(new URL('./testing/fake-keeping-driver.ts', import.meta.url).href)});
+    BUILT_IN_DRIVERS.push(makeKeepingDriver());
+    const file = path.join(process.env.MURAGE_DATA_DIR, 'config.json');
+    const config = JSON.parse(fs.readFileSync(file, 'utf8'));
+    config.instances.keep = { driver: 'fakeKeeping' };
+    fs.writeFileSync(file, JSON.stringify(config));
+  ` });
   headers = { "x-murage-surface": "desktop", "x-murage-surface-secret": ((await (await fetch(fixture.info.url + "/api/desktop-secret")).json()) as { secret: string }).secret };
 }, 120000);
 afterAll(async () => { await fixture?.close(); });
 
 /** A bot with one finished turn in its own chat: its owner line and its reply line. */
-async function botWithTurn(name: string, text: string) {
-  const model = (await call("GET", "/api/instances")).body.instances.find((engine: any) => engine.instanceId === "verification").models.options[0].id;
-  const bot = (await call("POST", "/api/bots", { name, modelSelection: { instanceId: "verification", model } })).body.bot;
+async function botWithTurn(name: string, text: string, instanceId = "verification") {
+  const model = (await call("GET", "/api/instances")).body.instances.find((engine: any) => engine.instanceId === instanceId).models.options[0].id;
+  const bot = (await call("POST", "/api/bots", { name, modelSelection: { instanceId, model } })).body.bot;
   expect((await call("POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text })).status).toBe(202);
   await expect.poll(idle, { timeout: 60000 }).toBe(true);
   const rows = store(db => db.prepare("SELECT id, role FROM messages WHERE thread_id=? ORDER BY at, id").all(bot.threadId) as Array<{ id: string; role: string }>);
@@ -67,10 +80,13 @@ it("W3-HTTP the owner forgets a message on the Memory screen's route: right afte
 // walk (INLINE_REVOCATION, 8 ms): the store still owes nothing at the response and the other bot never reads "checking"
 const TURNS = 150;
 it(`W3-HTTP-large the owner forgets the first message of a ${TURNS}-turn chat: at the response nothing is owed and the other bot reads shown`, async () => {
-  const a = await botWithTurn("Tern", "My bike lock code is 7731.");
-  const b = await botWithTurn("Plover", "The spare key is under the blue pot.");
+  const a = await botWithTurn("Tern", "The first shelf is blue.", "keep");
+  const b = await botWithTurn("Plover", "The plant is by the window.", "keep");
+  const replies = () => store(db => n(db, "SELECT count(*) AS n FROM messages WHERE thread_id=? AND role='bot' AND text=?", a.bot.threadId, KEPT_REPLY));
+  expect(replies()).toBe(1);
   for (let i = 1; i < TURNS; i++) {
     expect((await call("POST", `/api/bots/${a.bot.id}/messages`, { threadId: a.bot.threadId, text: `Note ${i}: the shelf has ${i} jars.` })).status).toBe(202);
+    await expect.poll(replies, { timeout: 60000 }).toBe(i + 1);
     await expect.poll(idle, { timeout: 60000 }).toBe(true);
   }
   expect(verdict(b.bot.threadId, b.reply)).toBe("shown");
@@ -200,6 +216,44 @@ it(`W13-HTTP-paced an identity rewrite cited by ${RECEIPTS} heavy receipts: no f
       .toEqual({ inlineBounded: true, jobStepped: true, queueEmpty: 0, unsettled: 0 });
   } finally { await fixture.close(); ({ fixture, headers } = shared); }
 }, 400000);
+
+// W13-HTTP-late (REDZERO-1029): the owner rewrites a bot's identity while a turn is still answering.
+it("W13-HTTP-late a reply that arrives after its receipt was revoked is settled like the replies before it", async () => {
+  const shared = { fixture, headers }, dir = mkdtempSync(join(tmpdir(), "murage-late-reply-"));
+  const gate = join(dir, "gate"), seen = join(dir, "seen");
+  fixture = await launchVerificationServer(process.env, undefined, { env: { FAKE_CLAUDE_HOLD_MARKER: "fixture-hold-reply", FAKE_CLAUDE_HOLD_GATE: gate, FAKE_CLAUDE_HOLD_SEEN: seen } });
+  headers = { "x-murage-surface": "desktop", "x-murage-surface-secret": ((await (await fetch(fixture.info.url + "/api/desktop-secret")).json()) as { secret: string }).secret };
+  try {
+    const a = await botWithTurn("Sandpiper", "The kayak is on the lower rack.");
+    const write = (expectedVersion: number, text: string, expectedId?: string) => call("POST", "/api/memory/action", { action: "identity-write", botId: a.bot.id, expectedVersion, ...(expectedId ? { expectedId } : {}), basis: "fiction", audience: "owner-private", kind: "continuity-brief", key: "core", text });
+    const first = await write(0, "Sandpiper keeps a paddle log.");
+    expect(first).toMatchObject({ status: 200 });
+    const before = store(db => n(db, "SELECT coalesce(max(rowid),0) AS n FROM memory_disclosures"));
+    expect((await call("POST", `/api/bots/${a.bot.id}/messages`, { threadId: a.bot.threadId, text: "fixture-hold-reply Which rack is it on?" })).status).toBe(202);
+    await expect.poll(() => existsSync(seen), { timeout: 60000 }).toBe(true);
+    const receipts = () => store(db => db.prepare(`SELECT d.bundle_id AS id, d.state AS state, r.first_lsn AS lsn
+      FROM memory_disclosures d LEFT JOIN memory_receipt_lines r ON r.bundle_id=d.bundle_id
+      WHERE d.rowid>? AND d.thread_id=? AND EXISTS (SELECT 1 FROM json_each(d.record_versions) ref WHERE json_extract(ref.value, '$.id')=?)`)
+      .all(before, a.bot.threadId, String(first.body.id)) as Array<{ id: string; state: string; lsn: number | null }>);
+    await expect.poll(() => receipts().some(row => row.state === "delivered" && row.lsn === null), { timeout: 60000 }).toBe(true);
+    expect(await write(Number(first.body.version), "Sandpiper keeps a paddle log and a tide table.", String(first.body.id))).toMatchObject({ status: 200 });
+    // precondition: the held turn's receipt is revoked and has no output yet
+    await expect.poll(() => receipts().some(row => row.state === "revoked" && row.lsn === null), { timeout: 60000 }).toBe(true);
+    const held = receipts().filter(row => row.state === "revoked" && row.lsn === null).map(row => row.id);
+    writeFileSync(gate, "");
+    await expect.poll(idle, { timeout: 60000 }).toBe(true);
+    await expect.poll(() => store(db => n(db, "SELECT count(*) AS n FROM memory_receipt_flips")), { timeout: 60000 }).toBe(0);
+    const linked = receipts().filter(row => held.includes(row.id) && row.lsn !== null);
+    expect(linked.length).toBeGreaterThan(0);
+    const reply = store(db => db.prepare("SELECT id FROM messages WHERE thread_id=? AND role='bot' ORDER BY at DESC, id DESC LIMIT 1").get(a.bot.threadId) as { id: string }).id;
+    const audience = store(db => denyLookup(db, { threadId: a.bot.threadId, lines: [{ messageId: reply, author: "generated" }] }, { audience: { owner: true, scopeIds: [] } }).get(reply)!.state);
+    const unsettled = store(db => linked.filter(row => !n(db, "SELECT count(*) AS n FROM memory_deny_point p JOIN memory_revoke_audience x ON x.revoke_id=p.revoke_id WHERE p.thread_id=? AND p.lsn=?", a.bot.threadId, Number(row.lsn))).length);
+    expect({ audience, unsettled }).toEqual({ audience: "withheld", unsettled: 0 });
+  } finally {
+    writeFileSync(gate, "");
+    await fixture.close(); ({ fixture, headers } = shared); removeTempDirSync(dir);
+  }
+}, 300000);
 
 it("W12-HTTP the owner deletes bot A on its route: bot B's reply reads shown at once and nothing is owed", async () => {
   const a = await botWithTurn("Lark", "Remember the gate code 2290.");

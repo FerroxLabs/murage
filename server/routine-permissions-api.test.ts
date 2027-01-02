@@ -29,7 +29,9 @@ import { sessionBoundAcpPermissionEnvironment } from "./testing/acp-permission-f
 
 const SERVER_DIR = dirname(fileURLToPath(import.meta.url));
 const FAKE_CLI = join(SERVER_DIR, "testing", "fake-acp-cli.ts");
-const DELETE_OUTSIDE = "rm -rf ~/Documents/old";
+// Grok proposes native shell input, and the fixture never executes these proposals.
+const WINDOWS = process.platform === "win32";
+const DELETE_OUTSIDE = WINDOWS ? 'Remove-Item -Recurse -Force "$HOME/Documents/old"' : "rm -rf ~/Documents/old";
 
 let base: string;
 let desktopHeaders: Record<string, string>;
@@ -101,6 +103,24 @@ const settled = async (runId: string) => {
   return result;
 };
 
+// What an owner on Windows gets today for a routine's PowerShell that makes, writes or deletes a file whose name a value holds: the
+// reader does not follow the value, so every run asks, and the card offers nothing that covers the next run (Linux and Mac place the
+// same work and run it). A reader that learns this turns these rows red: then they take the other systems' expectation.
+async function windowsAsksEveryRun(routineId: string, held: string) {
+  for (const run of ["first", "next"]) {
+    const runId = await runOnce(routineId);
+    const threadId = await poll(async () => (await runState(runId))?.threadId ?? null, 20_000);
+    const card = await poll(() => liveCard(threadId!), 20_000);
+    expect(card, `${run} run: no card. stderr: ${stderr.slice(-1500)}`).not.toBeNull();
+    expect(card.card.held, run).toContain(held);
+    expect(card.card.routineAllowKey, run).toBeUndefined();
+    expect((await runState(runId)).status, run).not.toBe("completed");
+    expect((await desktopApi("POST", `/api/threads/${threadId}/respond`, { requestId: card.card.requestId, behavior: "allow" })).status, run).toBe(200);
+    expect(await settled(runId), run).toMatchObject({ status: "completed" });
+  }
+  expect((await routineState(routineId)).alwaysAllow).toBeUndefined();
+}
+
 describe("routine approval levels", () => {
   beforeAll(async () => {
     const port = await freePortBlock([0, 1], 18_799, 200);
@@ -121,14 +141,18 @@ describe("routine approval levels", () => {
         // 0.1.60 Linux pass D2: a routine deleting its own dated temp file
         tempfile: {
           driver: "grokAgent",
-          environment: sessionBoundAcpPermissionEnvironment({ FAKE_ACP_MODE: "permission", FAKE_ACP_PERMISSION_COMMAND: 'tmp="tempfile_$(date +%s).txt" && date > "$tmp" && cat "$tmp" >> notes/log.md && rm "$tmp"' }),
+          environment: sessionBoundAcpPermissionEnvironment({ FAKE_ACP_MODE: "permission", FAKE_ACP_PERMISSION_COMMAND: WINDOWS
+            ? '$tmp = "tempfile_$(Get-Date -Format FileDateTime).txt"; Get-Date > "$tmp"; Get-Content "$tmp" >> notes/log.md; Remove-Item -LiteralPath "$tmp"'
+            : 'tmp="tempfile_$(date +%s).txt" && date > "$tmp" && cat "$tmp" >> notes/log.md && rm "$tmp"' }),
           config: { cli: FAKE_CLI, fullAuto: false },
         },
         // 1.0.3 routine carve-out: a write whose target a value holds runs,
         // and the run's history says so; a literal home delete still holds
         vartarget: {
           driver: "grokAgent",
-          environment: sessionBoundAcpPermissionEnvironment({ FAKE_ACP_MODE: "permission", FAKE_ACP_PERMISSION_COMMAND: 'OUT="$(cat target.txt)"; cat x > "$OUT"' }),
+          environment: sessionBoundAcpPermissionEnvironment({ FAKE_ACP_MODE: "permission", FAKE_ACP_PERMISSION_COMMAND: WINDOWS
+            ? '$OUT = Get-Content target.txt; Get-Content x > "$OUT"'
+            : 'OUT="$(cat target.txt)"; cat x > "$OUT"' }),
           config: { cli: FAKE_CLI, fullAuto: false },
         },
         homedelete: {
@@ -145,7 +169,9 @@ describe("routine approval levels", () => {
         // and one whose delete cannot be placed at all
         unplaced: {
           driver: "grokAgent",
-          environment: sessionBoundAcpPermissionEnvironment({ FAKE_ACP_MODE: "permission", FAKE_ACP_PERMISSION_COMMAND: 'tmp="$(cat list.txt)"; rm "$tmp"' }),
+          environment: sessionBoundAcpPermissionEnvironment({ FAKE_ACP_MODE: "permission", FAKE_ACP_PERMISSION_COMMAND: WINDOWS
+            ? '$tmp = Get-Content list.txt; Remove-Item -LiteralPath "$tmp"'
+            : 'tmp="$(cat list.txt)"; rm "$tmp"' }),
           config: { cli: FAKE_CLI, fullAuto: false },
         },
       },
@@ -164,6 +190,7 @@ describe("routine approval levels", () => {
       },
       stdio: ["ignore", "pipe", "pipe", "ipc"],
     });
+    child.stdout!.resume(); // read, or on Windows the server waits at its next log line once the pipe is full
     child.stderr!.on("data", (c) => (stderr += c));
     const deadline = Date.now() + 20_000;
     for (;;) {
@@ -246,19 +273,21 @@ describe("routine approval levels", () => {
     expect((await routineState(routine.id)).alwaysAllow).toBeUndefined();
   }, 120_000);
 
-  it("a routine's own dated temp file is deleted inside its folder, with no card on Auto", async () => {
+  it(WINDOWS ? "a routine's own dated temp file asks on every run on Windows" : "a routine's own dated temp file is deleted inside its folder, with no card on Auto", async () => {
     const bot = await makeBot("Tem", "tempfile");
     expect((await desktopApi("PATCH", `/api/bots/${bot.id}`, { autoApprove: true })).status).toBe(200);
     const routine = await makeRoutine(bot.id, { permissionMode: "auto" });
+    if (WINDOWS) return await windowsAsksEveryRun(routine.id, "could not read this command well enough");
     const run = await settled(await runOnce(routine.id));
     expect(run, `stderr: ${stderr.slice(-1500)}`).toMatchObject({ status: "completed" });
     expect((await threadMessages(run!.threadId)).filter((m) => m.kind === "options" && m.card?.requestId)).toHaveLength(0);
   }, 90_000);
 
-  it("a delete it cannot place still asks, and its card offers this routine", async () => {
+  it(WINDOWS ? "a delete it cannot place asks on every run on Windows" : "a delete it cannot place still asks, and its card offers this routine", async () => {
     const bot = await makeBot("Unp", "unplaced");
     expect((await desktopApi("PATCH", `/api/bots/${bot.id}`, { autoApprove: true })).status).toBe(200);
     const routine = await makeRoutine(bot.id, { permissionMode: "auto" });
+    if (WINDOWS) return await windowsAsksEveryRun(routine.id, "could not read this command well enough");
     const runId = await runOnce(routine.id);
     const threadId = await poll(async () => (await runState(runId))?.threadId ?? null, 20_000);
     const card = await poll(() => liveCard(threadId!), 20_000);
@@ -275,10 +304,11 @@ describe("routine approval levels", () => {
     expect(next).toMatchObject({ status: "completed" });
   }, 120_000);
 
-  it("a routine's write to a target a value holds runs on Auto, and the run's history records it", async () => {
+  it(WINDOWS ? "a routine's write to a target a value holds asks on every run on Windows" : "a routine's write to a target a value holds runs on Auto, and the run's history records it", async () => {
     const bot = await makeBot("Var", "vartarget");
     expect((await desktopApi("PATCH", `/api/bots/${bot.id}`, { autoApprove: true })).status).toBe(200);
     const routine = await makeRoutine(bot.id, { permissionMode: "auto" });
+    if (WINDOWS) return await windowsAsksEveryRun(routine.id, "could not read this command whole");
     const run = await settled(await runOnce(routine.id));
     expect(run, `stderr: ${stderr.slice(-1500)}`).toMatchObject({ status: "completed" });
     expect((await threadMessages(run!.threadId)).filter((m) => m.kind === "options" && m.card?.requestId)).toHaveLength(0);

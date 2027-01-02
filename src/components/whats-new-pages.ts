@@ -480,6 +480,28 @@ export const WHATS_NEW_PAGES: Readonly<Record<string, WhatsNewPageContent>> = {
     more: WHATS_NEW_MORE_1027,
   },
   "1.0.28": page1028(key => english1028[key]),
+  "1.0.29": {
+    hero: { art: "memory-hero", alt: "A tall glowing stack of thin orange glass sheets beside one small gold sphere", fit: "object-cover", title: "You asked your old AI for help and it gave you homework.", body: "Murage just gets it done, with 2,600+ apps to connect, smarter bots and teams, stronger projects and settings you find faster.", action: "general", button: "Open Settings" },
+    tilesTitle: "It gets the job done",
+    tiles: [
+      { action: "routines", art: "tile-rooms", alt: "Three glowing orange glass pebbles sharing one pool of light", dot: "bg-[var(--wn-accent)]", title: "Do it again, by itself", body: "After a reply to one of the starter jobs, Murage offers to make it a routine. You can change its time and days." },
+      { action: "teams", art: "tile-labs", alt: "Five white glass pebbles in a crescent, one with a warm glow", dot: "bg-[var(--wn-ink)]", title: "Teams that report back", body: "A team lead running a routine at Auto can hand work to its own team without asking, then collect the replies and report back." },
+      { action: "skills", art: "tile-packs", alt: "A fan of blank violet glass panes", dot: "bg-[var(--wn-dot-violet)]", title: "A new Skills page", body: "Find a skill, give it to a bot and see what your bots can do." },
+    ],
+    more: [
+      "Look through featured apps before you add a Flux Router key",
+      "Settings are quicker to reach, by menu or by search",
+      "Murage can warn you before you reach a plan or spending limit",
+      "Command steps in a chat can say what they are for",
+      "Projects can run for up to 12 team steps or an hour of team work",
+      "The Routine cost card on Today shows the plan or key behind a run",
+      "The Usage page shows your plan's limits and when they reset",
+      "Murage looks for new AI models more often",
+      "Today shows how many bots are working and how many things need you",
+      "Short tips in the sidebar point you to features you can try",
+      "Files picks up more of the attachments you sent in a chat",
+    ],
+  },
 };
 
 /** The page for `version`, or null: never another version's words. */

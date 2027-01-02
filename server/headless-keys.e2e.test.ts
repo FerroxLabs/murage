@@ -9,18 +9,19 @@
 //   HK1b where that protection does not take (a heap-snapshot flag keeps it off), the boot says the environment is readable.
 //   HK2 the boot says once that keys saved in the data folder stay readable by bot commands (1.0.27: a separate user).
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
+import { removeTempDir } from "./testing/cleanup.ts";
 import { startDesktopShell, type DesktopShell } from "./testing/desktop-shell.ts";
 
 const fx = (id: string) => `fixture-${id}`;
 const homes: string[] = [];
 const shells: DesktopShell[] = [];
 afterEach(async () => {
-  for (const shell of shells.splice(0)) await shell.stop().catch(() => {});
-  for (const home of homes.splice(0)) rmSync(home, { recursive: true, force: true });
+  for (const shell of shells.splice(0)) await shell.stop();
+  for (const home of homes.splice(0)) await removeTempDir(home, { strict: true });
 });
 
 async function bootHeadless(env: Record<string, string>) {

@@ -89,8 +89,10 @@ export function flashMessage(
   let row: HTMLElement | null = null;
   const find = () => {
     const wrapper = root.querySelector<HTMLElement>(`[data-mid="${CSS.escape(messageId)}"]`);
+    // A question is ringed on its card: the row around it is as wide as the chat.
+    const card = wrapper?.querySelector?.<HTMLElement>("[data-question-state]");
     // a row that holds only its words (a note in the steps list) is its own bubble
-    return { wrapper, bubble: (wrapper?.lastElementChild as HTMLElement | null) ?? (wrapper?.textContent ? wrapper : null) };
+    return { wrapper, bubble: card ?? (wrapper?.lastElementChild as HTMLElement | null) ?? (wrapper?.textContent ? wrapper : null) };
   };
   const unmark = () => {
     target?.removeAttribute(FLASH_TARGET);
@@ -181,6 +183,17 @@ export function landOnApprovalBox(requestId: string, onLanded: () => void): () =
   return () => clearTimeout(timer);
 }
 
+/** An open question that was landed on takes the focus, on its card and never on one of its answers, so that no stray key answers
+ * it. Words being typed and an open dialog keep it. The card goes to the top of the chat: from the middle its last answers lie under the message box. */
+function focusOpenQuestion(messageId: string): void {
+  const question = document.querySelector<HTMLElement>(`[data-mid="${CSS.escape(messageId)}"] [data-question-state="open"]`);
+  if (!question) return;
+  question.scrollIntoView({ block: "start" });
+  const active = document.activeElement;
+  const typing = (active instanceof HTMLTextAreaElement || active instanceof HTMLInputElement) && active.value;
+  if (!typing && !active?.closest("[role=dialog], [role=alertdialog], [aria-modal=true]")) question.focus({ preventScroll: true });
+}
+
 /** `heldRequestId`: the message in focus is an approval the composer's box holds, so it has no row to land on. */
 export function useFocusMessage(threadId: string, ready: boolean, heldRequestId?: string) {
   const { state, dispatch } = useStore();
@@ -193,6 +206,7 @@ export function useFocusMessage(threadId: string, ready: boolean, heldRequestId?
     // flash survives the bookkeeping update while future remounts ignore it.
     let clearSentence = () => {};
     const stop = flashMessage(document, focus.messageId, () => {
+      focusOpenQuestion(focus.messageId);
       if (focus.sentence) clearSentence = highlightSentence(document, focus.messageId, focus.sentence);
       dispatch({ type: "focusMessageConsumed", nonce: focus.nonce });
     });

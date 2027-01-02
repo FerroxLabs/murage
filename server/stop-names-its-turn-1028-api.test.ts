@@ -52,3 +52,25 @@ it("a bot's untouched first chat says it is idle while the bot works in a room",
   expect(await task(bot.id, bot.threadId)).toMatchObject({ busy: false, activity: "idle" });
   await api("POST", `/api/groups/${room.id}/interrupt`, { threadId: room.threadId });
 }, 60_000);
+
+// STOPGEN-1029. The Stops that reach a room's run: the room's own (Cancel turn on a card), a call's (one member only), and the bot's
+// route with the room's thread ("End that run" on the Backups page).
+it.each([
+  ["the room's Stop", "room", {}], ["a call's stop of one member", "room", { speakerOnly: true }], ["End that run", "bot", {}],
+])("%s that names an ended run leaves the next run in that room working; one that names this run ends it", async (_which, route, more) => {
+  const bot = await newBot("Room worker"), other = await newBot("Second");
+  const room = (await api("POST", "/api/groups", { name: "Two runs", memberIds: [bot.id, other.id], setup: { bulletin: "", defaultResponder: { kind: "member", botId: bot.id } } })).group;
+  const run = async () => (await api("GET", "/api/bots?messages=0")).groups.find((entry: any) => entry.id === room.id).workingThreads[room.threadId]?.startedAt as number | undefined;
+  const stop = (turnStartedAt: number) => api("POST", route === "room" ? `/api/groups/${room.id}/interrupt` : `/api/bots/${bot.id}/interrupt`, { threadId: room.threadId, turnStartedAt, ...more });
+  await hold(`/api/groups/${room.id}/messages`, room.threadId, `first run by ${_which}`);
+  const first = (await run())!;
+  await stop(first);
+  await expect.poll(run, { timeout: 15_000 }).toBeUndefined();
+  await hold(`/api/groups/${room.id}/messages`, room.threadId, `second run by ${_which}`);
+  const second = (await run())!;
+  expect(second).toBeGreaterThan(first);
+  expect(await stop(first)).toEqual({ ok: true, stopped: false });
+  expect(await run()).toBe(second);
+  await stop(second);
+  await expect.poll(run, { timeout: 15_000 }).toBeUndefined();
+}, 60_000);

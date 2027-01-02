@@ -42,8 +42,14 @@ async function launch(home: string, data: string, cloud = false) {
   if (cloud) {
     const control = pathToFileURL(join(serverDirectory, "cloud-home/control-state-verification.fixture.mjs")).href;
     const signingKey = generateKeyPairSync("ec", { namedCurve: "prime256v1" }).privateKey.export({ type: "pkcs8", format: "pem" }).toString();
-    writeFileSync(preload, `import { isMainThread } from "node:worker_threads"; if (isMainThread) { const { installVerificationControl } = await import(${JSON.stringify(control)}); installVerificationControl(${JSON.stringify(cloudOrigin)}, ${JSON.stringify(signingKey)}); }`);
+    const windows = pathToFileURL(join(serverDirectory, "testing/windows-script-programs.mjs")).href;
+    writeFileSync(preload, `import { isMainThread } from "node:worker_threads"; if (isMainThread) {
+      await import(${JSON.stringify(windows)});
+      const { installVerificationControl } = await import(${JSON.stringify(control)});
+      installVerificationControl(${JSON.stringify(cloudOrigin)}, ${JSON.stringify(signingKey)});
+    }`);
   }
+  const proxy = process.platform === "win32" ? `\\\\.\\pipe\\murage-verification-proxy-${randomUUID()}` : join(data, "proxy.sock");
   const child = spawn(process.execPath, [...(cloud ? ["--import", pathToFileURL(preload).href] : []), join(serverDirectory, "index.ts")], {
     windowsHide: true,
     cwd: root,
@@ -51,7 +57,7 @@ async function launch(home: string, data: string, cloud = false) {
       PATH: dirname(process.execPath),
       ...(process.env.SystemRoot ? { SystemRoot: process.env.SystemRoot } : {}),
       HOME: home, USERPROFILE: home, MURAGE_DATA_DIR: data,
-      ...(cloud ? { MURAGE_CLOUD_ROLE: "home", MURAGE_PUBLIC_ORIGIN: cloudOrigin, MURAGE_CLOUD_SECRETS_FD: "3", MURAGE_TRUSTED_PROXY: `unix:${join(data, "proxy.sock")}` } : {}),
+      ...(cloud ? { MURAGE_CLOUD_ROLE: "home", MURAGE_PUBLIC_ORIGIN: cloudOrigin, MURAGE_CLOUD_SECRETS_FD: "3", MURAGE_TRUSTED_PROXY: `unix:${proxy}` } : {}),
       MURAGE_PORT: String(port), MURAGE_WEBHOOK_PORT: String(port + 1), MURAGE_ALLOW_DEV_DESKTOP_SECRET: "1",
     },
     stdio: ["ignore", "pipe", "pipe", "pipe", "ipc"],

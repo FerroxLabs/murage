@@ -20,6 +20,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { removeTempDir, waitForExit } from "./testing/cleanup.ts";
+import { withTurnSecrets } from "./testing/fixture-dump.ts";
 import { limitRefusal } from "./limit-refusal.ts";
 import { freePortBlock } from "./testing/ports.ts";
 import { fakeEngineImportArgs, powerBlockTestEnv } from "./testing/power-block-test.ts";
@@ -60,11 +61,20 @@ const bedrockEntry = (id: string, env: Record<string, string> = {}, profile = "p
   return claude(id, { configDir: join(home, `${id}-account`), bedrock: { profile, region: "us-east-1", accountId: "111111111111", epoch: 1 } }, env);
 };
 const awsEntry = () => bedrockEntry("aws");
+const SAVED_KEY_MODEL = "claude-sonnet-5-5";
 
 function writeConfig(instances: Record<string, unknown>) {
   writeFileSync(join(home, ".murage", "config.json"), JSON.stringify({ engineDiscovery: "explicit", instances }));
 }
-async function boot(): Promise<void> {
+/** The owner also saved an Anthropic API key, with its model list. Returns the saved keys for boot. */
+function savedKey(): string {
+  const connection = { id: "own-key", preset: "anthropic", label: "My key", enabled: true, key: ["sk", "ant", "api03", "fixture0000000000"].join("-"), revision: "r1" };
+  mkdirSync(join(home, ".murage", "provider-catalogs"), { recursive: true });
+  writeFileSync(join(home, ".murage", "provider-catalogs", "own-key.json"), JSON.stringify({ revision: "r1", catalog: { connectionId: "own-key", fetchedAt: Date.now(), stale: false, assurance: "catalog-only",
+    models: [{ connectionId: "own-key", preset: "anthropic", id: SAVED_KEY_MODEL, label: "Saved key model", enabled: true, chatEligible: true, capabilities: { chat: true, tools: true }, outputModalities: ["text"] }] } }));
+  return JSON.stringify([connection]);
+}
+async function boot(savedKeys = ""): Promise<void> {
   const url = `http://127.0.0.1:${port}`;
   stderr = "";
   const proc = spawn(process.execPath, [...fakeEngineImportArgs(), "--import", pathToFileURL(join(SERVER_DIR, "testing", "bedrock-identity-offline-preload.mjs")).href,
@@ -72,7 +82,7 @@ async function boot(): Promise<void> {
     windowsHide: true,
     cwd: join(SERVER_DIR, ".."),
     env: { ...powerBlockTestEnv(), ...(process.env.PATH ? { PATH: process.env.PATH } : {}), HOME: home, USERPROFILE: home, MURAGE_PORT: String(port), MURAGE_WEBHOOK_PORT: String(port + 1),
-      MURAGE_ALLOW_DEV_DESKTOP_SECRET: "1", MURAGE_MODEL_PROVIDER_CONNECTIONS: "", MURAGE_MODEL_PROVIDER_COMMIT_TOKEN: "" },
+      MURAGE_ALLOW_DEV_DESKTOP_SECRET: "1", MURAGE_MODEL_PROVIDER_CONNECTIONS: savedKeys, MURAGE_MODEL_PROVIDER_COMMIT_TOKEN: "" },
     stdio: ["ignore", "pipe", "pipe"],
   });
   proc.stderr!.on("data", (c) => (stderr += c));
@@ -109,13 +119,87 @@ async function freshHome(prefix: string) {
   mkdirSync(join(home, ".aws"), { recursive: true });
   writeFileSync(join(home, ".aws", "config"), "[profile personal]\nregion = us-east-1\n[profile rate-limit-lab]\nregion = us-east-1\n");
 }
-async function newBot(name: string, instanceId: string): Promise<{ id: string; threadId: string }> {
-  const created = await request("POST", "/api/bots", { name, modelSelection: { instanceId, model: "sonnet" } });
+async function newBot(name: string, instanceId: string, selection: { model: string; connectionId?: string } = { model: "sonnet" }): Promise<{ id: string; threadId: string }> {
+  const created = await request("POST", "/api/bots", { name, modelSelection: { instanceId, ...selection } });
   expect(created.status, JSON.stringify(created.body)).toBe(201);
   const bot = created.body.bot as { id: string; threadId: string };
   expect((await request("PATCH", `/api/bots/${bot.id}`, { autoApprove: true, autoReview: "off", computer: "off", browser: false, composio: false })).status).toBe(200);
   return bot;
 }
+
+posixOnly("routine payment on Bedrock", () => {
+  const held = (id: string) => bedrockEntry(id, {
+    FAKE_CLAUDE_SCRIPT: JSON.stringify([[["gate", join(home, `${id}-finish`)], ["text", "Asked"]], [["text", "Done"]]]),
+    FAKE_CLAUDE_SCRIPT_STATE: join(home, `${id}-step`),
+  });
+  beforeAll(async () => {
+    await freshHome("routine-provider-");
+    writeConfig({ aws: awsEntry(), signin: held("signin"), saved: held("saved"), same: held("same") });
+    await boot(savedKey());
+  }, 60_000);
+  afterAll(async () => { await stop(); await removeTempDir(home); });
+  const SAVED = { model: SAVED_KEY_MODEL, connectionId: "own-key" };
+
+  async function report(bot: { id: string }) {
+    const made = await request("POST", "/api/routines", { botId: bot.id, name: "Report", prompt: "Prepare report", enabled: false,
+      schedule: { type: "interval", everyMinutes: 30, anchorAt: Date.now() } });
+    expect(made.status).toBe(201);
+    const id = made.body.routine.id;
+    expect((await request("POST", `/api/routines/${id}/run`)).status).toBe(201);
+    const receipt = async () => (await request("GET", "/api/routines")).body.runs.find((r: any) => r.routineId === id);
+    return receipt;
+  }
+
+  /** A run whose first turn ends on a card, the AWS account it is bound to changed or not, and the turn the answer starts. */
+  async function acrossACard(id: string, selection: { model: string; connectionId?: string } | undefined, rebind: boolean) {
+    const bot = await newBot(id, id, selection), peer = await newBot(`${id} peer`, "aws");
+    expect((await request("PATCH", `/api/bots/${bot.id}`, { autoApprove: false, approvePeerComms: true })).status).toBe(200);
+    const receipt = await report(bot);
+    await expect.poll(() => spawned(id), { timeout: 30_000 }).toBe(true);
+    const env = withTurnSecrets(JSON.parse(readFileSync(dumpOf(id), "utf8"))).mcpConfig.mcpServers.agents.env;
+    const threadId = (await receipt()).threadId;
+    const asked = fetch(`${base}/api/internal/ask-bot`, { method: "POST",
+      headers: { authorization: `Bearer ${env.MURAGE_COMMS_TOKEN}`, "content-type": "application/json" },
+      body: JSON.stringify({ fromBotId: bot.id, fromThreadId: threadId, toBotId: peer.id, message: "Check report", depth: 0 }) });
+    await expect.poll(async () => (await receipt())?.status, { timeout: 20_000 }).toBe("waiting");
+    writeFileSync(join(home, `${id}-finish`), "");
+    await expect.poll(async () => (await receipt())?.status, { timeout: 20_000 }).toBe("needs-you");
+    const first = await receipt();
+    if (rebind) {
+      const rebound = await request("POST", `/api/claude-accounts/${id}/bedrock`, { profile: "second", region: "us-east-1" });
+      expect(rebound.body).toMatchObject({ bound: true, accountSuffix: "…2222" });
+    }
+    // the first turn has let go of the chat, as it has long before a person answers
+    await expect.poll(async () => (await request("GET", "/api/bots?messages=0")).body.bots.find((row: any) => row.id === bot.id)?.busy, { timeout: 20_000 }).toBe(false);
+    const card = (await messages(threadId)).find(row => row.card?.tool === "ask_bot").card;
+    const answer = await request("POST", `/api/threads/${threadId}/respond`, { requestHandle: card.requestHandle, action: "deny" });
+    expect(answer.status).toBe(200);
+    await asked;
+    await expect.poll(async () => { const run = await receipt(); return run?.status === "failed" ? run.error : run?.status; }, { timeout: 30_000 }).toBe("completed");
+    return { first, last: await receipt() };
+  }
+
+  it.each([["signin", undefined], ["saved", SAVED]] as const)("routine payment never combines accounts after a Bedrock rebind (%s)", async (id, selection) => {
+    const { first, last } = await acrossACard(id, selection, true);
+    expect(first.cost).toBeGreaterThan(0);
+    expect(last.cost).toBeNull();
+    expect(first.payer).toEqual({ kind: "unknown" });
+    expect(last.payer).toEqual({ kind: "unknown" });
+  }, 120_000);
+
+  it("routine payment keeps one AWS account's work together across a card", async () => {
+    const { first, last } = await acrossACard("same", SAVED, false);
+    expect(first.cost).toBeGreaterThan(0);
+    expect(last.payer).toEqual({ kind: "unknown" });
+    expect(last.cost).toBeGreaterThanOrEqual(first.cost); // the stand-in reports nothing new for a resumed turn; routines.test.ts adds two
+  }, 120_000);
+
+  it.each([["its own model", undefined], ["a saved Anthropic key picked", SAVED]] as const)("routine payment never attributes a bound AWS profile to an Anthropic key (%s)", async (_, selection) => {
+    const receipt = await report(await newBot("Report", "aws", selection));
+    await expect.poll(async () => (await receipt())?.status, { timeout: 30_000 }).toBe("completed");
+    expect((await receipt()).payer).toEqual({ kind: "unknown" });
+  }, 60_000);
+});
 
 /** A second Bedrock account that stays enabled in every W12 config; its CLI relays the frame Claude Code shows for an expired AWS sign-in. */
 const LIVE_EXPIRED = "API Error: 403 The security token included in the request is expired";

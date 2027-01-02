@@ -1,5 +1,8 @@
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { StepsLine } from "../components/StepsLine";
 import { describe, expect, it } from "vitest";
 import en from "@/locales/lazy/steps/en.json";
 import type { Message } from "@/state/store";
@@ -144,4 +147,35 @@ describe("the languages", () => {
     for (const name of ["Read", "Bash", "Grep", "Edit", "nothing-known"]) for (const n of [1, 3]) expect(plain(stepWords(local, stepOf(row(name)), "done", n)), name).not.toMatch(/[{}|]|undefined| {2}/);
   });
   it("starts a sentence in any script", () => { expect(capital("élan")).toBe("Élan"); expect(capital("読む")).toBe("読む"); expect(capital("")).toBe(""); });
+});
+
+describe("the failure count after a corrected tool call", () => {
+  const timer = "phone_timer_set";
+  const refused = () => row(timer, { ok: false, step: { ended: "failed", invalidArgs: true } });
+  const success = (name = timer) => row(name, { step: { ended: "done" } });
+  const render = (messages: Message[]) => renderToStaticMarkup(createElement(StepsLine, {
+    item: { kind: "steps", id: "run", at: 1, turnId: "T", messages, complete: true },
+    threadId: "chat", botName: "Coin", live: false, waiting: false, toolCalls: true,
+  }));
+
+  it("a corrected refusal stays in the details without a failed count", () => {
+    const html = render([refused(), success()]);
+    expect(html).not.toContain("1 failed");
+    expect(html).toContain('data-status="notRun"');
+    expect(html).toContain('data-status="done"');
+  });
+
+  it("a refusal still counts without a later success of the same tool in the same turn", () => {
+    for (const messages of [[refused(), success("phone_alarm_set")], [success(), refused()],
+      [refused(), { ...success(), turnId: "another" }], [refused(), row(timer, { ok: undefined })]]) {
+      expect(render(messages)).toContain("1 failed");
+    }
+  });
+
+  it("a real failure and an unknown result still count after success", () => {
+    const real = row(timer, { ok: false, step: { ended: "failed" }, summary: "invalid_args" });
+    const unknown = row(timer, { ok: false });
+    expect(render([real, success()])).toContain("1 failed");
+    expect(summarise(copy, [refused(), real, unknown, success()], done)).toMatchObject({ failed: 1, didntWork: 1, total: 4 });
+  });
 });

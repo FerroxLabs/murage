@@ -16,12 +16,13 @@
 import { t } from "@/lib/i18n";
 import type { LocaleKey } from "@/locales";
 import { newSettingsNames } from "./settings-new-pages";
-import { NEW_GROUP_NAMES, SETTINGS_PAGE_GROUPS, type SettingsPage, type SettingsPageGroup } from "./settings-pages";
+import { AI_PAGES, type AIPage, NEW_GROUP_NAMES, SETTINGS_PAGE_GROUPS, type SettingsPage, type SettingsPageGroup } from "./settings-pages";
 
 /** The groups the sidebar draws (lib/settings-pages.ts): Keys & engines, Tools & access, Phone & messaging, Bots, This app. */
 export type AppSettingsGroup = SettingsPageGroup;
 
 export type AppSettingsSection =
+  | AIPage
   | "overview"
   | "general"
   | "calls"
@@ -33,21 +34,21 @@ export type AppSettingsSection =
   | "messaging"
   | "botDefaults"
   | "houseRules"
-  | "providers"
   | "skills"
   | "memory"
-  | "models"
-  | "engines"
   | "images"
   | "webSearch"
   | "voice"
   | "connections"
+  | "mcp"
   | "computer"
+  | "browser"
+  | "remote"
+  | "repair"
   | "channels"
   | "companion"
   | "backups"
   | "storage"
-  | "usage"
   | "about"
   | "experimental";
 
@@ -75,29 +76,28 @@ export const SETTINGS_GROUPS: readonly AppSettingsGroup[] = SETTINGS_PAGE_GROUPS
 // that takes a key or a command line as the onComputer stub (no key ever renders away from the desktop).
 export const SETTINGS_SECTIONS: readonly SettingsSectionEntry[] = [
   { id: "overview", group: "top" },
-  { id: "models", group: "keys" },
-  { id: "providers", group: "keys" },
-  { id: "engines", group: "keys" },
-  { id: "images", group: "keys", desktopOnly: true },
-  { id: "webSearch", group: "keys", desktopOnly: true },
-  { id: "voice", group: "keys", desktopOnly: true },
-  { id: "usage", group: "keys" },
-  { id: "tools", group: "access", desktopOnly: true },
-  // Apps and its legacy Messaging route render remote readouts and guard individual desktop actions.
-  { id: "connections", group: "access" },
-  { id: "computer", group: "access", desktopOnly: true },
-  { id: "channels", group: "phone" },
-  { id: "messaging", group: "phone" },
-  { id: "companion", group: "phone", desktopOnly: true },
-  { id: "calls", group: "phone" },
+  ...AI_PAGES.map((id) => ({ id, group: "keys" as const })),
   { id: "bots", group: "allBots", desktopOnly: true },
   { id: "rules", group: "allBots", desktopOnly: true },
   { id: "botDefaults", group: "allBots", desktopOnly: true },
   { id: "houseRules", group: "allBots", desktopOnly: true },
-  { id: "skills", group: "allBots", desktopOnly: true },
-  // An alias of the Teach a skill card on the Skills page (settings-pages.ts SECTION_ALIASES), grouped with it.
-  { id: "experimental", group: "allBots", desktopOnly: true },
   { id: "memory", group: "allBots", desktopOnly: true },
+  { id: "images", group: "access", desktopOnly: true },
+  { id: "webSearch", group: "access", desktopOnly: true },
+  { id: "voice", group: "access", desktopOnly: true },
+  { id: "tools", group: "access", desktopOnly: true },
+  // Apps and its legacy Messaging route render remote readouts and guard individual desktop actions.
+  { id: "connections", group: "access" },
+  { id: "computer", group: "access", desktopOnly: true },
+  { id: "browser", group: "access", desktopOnly: true },
+  { id: "skills", group: "access", desktopOnly: true },
+  { id: "experimental", group: "access", desktopOnly: true },
+  { id: "mcp", group: "access" },
+  { id: "channels", group: "phone" },
+  { id: "messaging", group: "phone" },
+  { id: "companion", group: "phone", desktopOnly: true },
+  { id: "remote", group: "phone", desktopOnly: true },
+  { id: "calls", group: "phone" },
   // Each bot's list page, past five bots (1.0.19 shell): a route, not one of the 13 pages.
   { id: "browseBots", group: "bots", desktopOnly: true },
   { id: "general", group: "app" },
@@ -105,6 +105,7 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionEntry[] = [
   { id: "backups", group: "app", desktopOnly: true },
   { id: "storage", group: "app", desktopOnly: true },
   { id: "about", group: "app" },
+  { id: "repair", group: "help" },
 ];
 
 const SECTION_IDS = new Set<string>(SETTINGS_SECTIONS.map((entry) => entry.id));
@@ -118,7 +119,7 @@ export function normalizeSettingsSection(id: unknown): AppSettingsSection {
 }
 
 /** The v10 ids that keep their older page's words (and its translations): Rules is Bot defaults, Messaging is Messaging apps. */
-const WORDS_OF: Partial<Record<AppSettingsSection, AppSettingsSection>> = { rules: "botDefaults", messaging: "channels", providers: "models" };
+const WORDS_OF: Partial<Record<AppSettingsSection, AppSettingsSection>> = { rules: "botDefaults", messaging: "channels" };
 
 /** The ids v10 adds. Their words are plain English kept here (like the Phone calls card name in the card registry): a locale
  *  key would owe all seven language packs and their review ledger, which the three words below do not yet have. */
@@ -132,7 +133,23 @@ const v10Word = (kind: "section" | "page" | "pageNote", id: string): string => V
 
 /** The full Settings page has these three in every language, and its own line under six titles (settings-page-2 DESIGN.md). */
 const NEW_LABELS: Partial<Record<AppSettingsSection, string>> = { overview: "projects.tabs.overview", bots: "settings.menu.bots", tools: "settings.claudeCode.toolsHeading" };
-const NEW_NOTES = new Set<AppSettingsSection>(["overview", "models", "about", "companion", "bots", "tools"]);
+const R5_PAGE_LABELS: Partial<Record<AppSettingsSection, string>> = {
+  bots: "settings.r5.bots",
+  rules: "settings.r5.rules",
+  browser: "settings.bot.browser.title",
+  computer: "settings.bot.computer.title",
+  tools: "settings.r5.tools",
+  mcp: "settings.r5.mcp",
+  companion: "settings.r5.companion",
+  remote: "settings.r5.remote",
+  calls: "settings.r5.calls",
+  backups: "settings.r5.backups",
+  about: "settings.r5.about",
+  repair: "settings.r5.repair",
+};
+const R5_NOTES = new Set<AppSettingsSection>(["browser", "computer", "companion", "remote", "mcp", "repair"]);
+
+const NEW_NOTES = new Set<AppSettingsSection>(["overview", "about", "companion", "bots", "tools"]);
 /** A word of the full Settings page; null while that is not shown, or until the Settings pack that holds it has loaded. */
 function newWord(key: string | undefined): string | null {
   if (!key || !newSettingsNames()) return null;
@@ -140,23 +157,43 @@ function newWord(key: string | undefined): string | null {
   return word === key ? null : word;
 }
 
+const isAIPage = (id: AppSettingsSection): id is AIPage => AI_PAGES.some(page => page === id);
+const r5Label = (id: AppSettingsSection) => {
+  const key = R5_PAGE_LABELS[id];
+  if (!key) return null;
+  const label = t(key as LocaleKey);
+  return label === key ? null : label;
+};
+
 export function settingsSectionLabel(id: AppSettingsSection): string {
+  if (isAIPage(id)) return settingsPageLabel(id);
+  const label = r5Label(id);
+  if (label) return label;
   if (NEW_V10.has(id)) return newWord(NEW_LABELS[id]) ?? v10Word("section", id);
   return t(`settings.section.${WORDS_OF[id] ?? id}` as LocaleKey);
 }
 
 /** The sidebar's label for a page ("Tools" for webSearch, "Devices" for companion). */
 export function settingsPageLabel(id: SettingsPage): string {
+  if (isAIPage(id)) return t(`settings.ai.${id}`);
+  const label = r5Label(id);
+  if (label) return label;
+  if (id === "overview") return t("projects.tabs.overview");
   if (NEW_V10.has(id)) return newWord(NEW_LABELS[id]) ?? v10Word("page", id);
   return t(`settings.page.${WORDS_OF[id] ?? id}` as LocaleKey);
 }
 
 export function settingsGroupLabel(group: AppSettingsGroup): string {
-  return newWord(NEW_GROUP_NAMES[group]) ?? t(`settings.menu.${group}` as LocaleKey);
+  if (group === "keys") return t("settings.ai.heading");
+  const key = NEW_GROUP_NAMES[group];
+  const label = key && t(key as LocaleKey);
+  return label && label !== key ? label : t(`settings.menu.${group}` as LocaleKey);
 }
 
 /** One plain line under a page's title: what the page is for. */
 export function settingsSectionNote(id: AppSettingsSection): string {
+  if (isAIPage(id)) return t(`settings.ai.note.${id}` as LocaleKey);
+  if (R5_NOTES.has(id)) return t(`settings.r5.note.${id}` as LocaleKey);
   const note = NEW_NOTES.has(id) ? newWord(`settings.names.note.${id}`) : null;
   if (note) return note;
   if (NEW_V10.has(id)) return v10Word("pageNote", id);
@@ -165,7 +202,7 @@ export function settingsSectionNote(id: AppSettingsSection): string {
 
 /** One plain line for a group heading's tooltip. */
 export function settingsGroupNote(group: AppSettingsGroup): string {
-  return t(`settings.menuNote.${group}` as LocaleKey);
+  return t((group === "help" ? "settings.r5.note.repair" : `settings.menuNote.${group}`) as LocaleKey);
 }
 
 export function settingsSectionGroup(id: AppSettingsSection): AppSettingsGroup {

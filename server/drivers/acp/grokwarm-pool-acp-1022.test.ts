@@ -86,6 +86,7 @@ describe.skipIf(process.platform === "win32").each(MODES)("grokwarm C7 ACP membe
     vi.stubEnv("FAKE_ACP_PROMPT_SCOPE", "1");
     vi.stubEnv("MURAGE_ACP_POOL", pool);
     vi.stubEnv("MURAGE_WARM_ACTIVITY_WINDOW_MS", String(WINDOW_MS));
+    vi.stubEnv("MURAGE_WARM_POOL_MIN_FREE_MB", "0");
     flag?.setWarmAcpReuseSource(() => features);
     instance = await Driver.create({ instanceId: "grokwarm-pool", displayName: "Pool", environment: {}, enabled: true, config: { cli: FAKE_CLI, fullAuto: false } });
     recorder = recordEvents(instance.adapter);
@@ -107,7 +108,7 @@ describe.skipIf(process.platform === "win32").each(MODES)("grokwarm C7 ACP membe
   // has owner turns past A's window: A's engine is retired (its process exits), B's is kept and reused; A's next turn spawns
   // and resumes. Mutant MP-1a (the ACP driver passes no bot to noteUserActivity/markIdle): both engines count as one bot's,
   // so only one is kept, RED at the "both kept" assertion.
-  it("WM-P1a one kept ACP engine per active bot; a bot past its window keeps none", async () => {
+  it("WM-P1a a chat in use keeps its ACP engine; a chat past its window keeps none", async () => {
     await turn("t-bot-a", "bot-a");
     await sleep(WINDOW_MS / 2);
     await turn("t-bot-b", "bot-b");
@@ -123,6 +124,14 @@ describe.skipIf(process.platform === "win32").each(MODES)("grokwarm C7 ACP membe
     const back = await turn("t-bot-a", "bot-a", { resumeCursor: "fake-acp-session" });
     expect(back).toMatchObject({ ok: true });
     expect(spawns()).toHaveLength(3);
+  }, 15_000);
+
+  it("a reply longer than the owner window: the next message runs on that engine", async () => {
+    vi.stubEnv("FAKE_ACP_INIT_DELAY_MS", String(WINDOW_MS + 500)); // the answer comes later than the window after the send
+    await turn("t-long", "bot-long");
+    await sleep(300);
+    await turn("t-long", "bot-long", { resumeCursor: "fake-acp-session" });
+    expect(spawns()).toHaveLength(1);
   }, 15_000);
 
   // WM-P1b (MAIN-RULING warm-active-only, ASTRA b3d38873ee/e5de7f00bb High): bot A has an owner turn on thread a1, then a
@@ -163,11 +172,18 @@ describe.skipIf(process.platform === "win32").each(MODES)("grokwarm C7 ACP membe
     const [first] = spawns();
     process.kill(first!, "SIGKILL"); // this thread has no engine now, but a remembered owner turn
     await until(() => !alive(first!), "the first engine to exit");
-    vi.stubEnv("MURAGE_WARM_ACTIVITY_WINDOW_MS", "700");
     await turn("t-prepark-other", "bot-prepark"); // the bot is active as the prewarm begins
-    vi.stubEnv("FAKE_ACP_INIT_DELAY_MS", "1000");
+    const gate = join(scratch, "release-initialize");
+    vi.stubEnv("FAKE_ACP_INIT_GATE_FILE", gate);
     const before = spawns().length;
-    await instance!.adapter.prewarm?.("t-prepark"); // resolves false once the engine is retired at park
+    expect(warmPool.activityFor("t-prepark").active).toBe(true);
+    const prewarm = instance!.adapter.prewarm?.("t-prepark");
+    try {
+      await until(() => spawns().length > before, "the prewarm engine to spawn");
+      await until(() => existsSync(`${gate}.waiting`), "the prewarm to wait before initialization");
+      vi.stubEnv("MURAGE_WARM_ACTIVITY_WINDOW_MS", "1");
+      await until(() => !warmPool.activityFor("t-prepark").active, "the owner's activity window to end");
+    } finally { writeFileSync(gate, "ready"); await prewarm; }
     const pids = spawns();
     expect(pids, "WM-P2a the prewarm spawned its own engine").toHaveLength(before + 1);
     const pid = pids[pids.length - 1]!;
@@ -211,7 +227,7 @@ describe.skipIf(process.platform === "win32").each(MODES)("grokwarm C7 ACP membe
     expect(spawns()).toHaveLength(2);
   }, 15_000);
 
-  it("WM-P3 memory pressure retires the least recently active bot while another turn is running", async () => {
+  it("WM-P3 memory pressure retires the longest unused chat's engine while another turn is running", async () => {
     vi.stubEnv("MURAGE_WARM_ACTIVITY_WINDOW_MS", String(15 * 60_000));
     vi.stubEnv("MURAGE_WARM_POOL_BUDGET_MB", "8192");
     await turn("t-lru-a", "bot-lru-a");
@@ -231,8 +247,8 @@ describe.skipIf(process.platform === "win32").each(MODES)("grokwarm C7 ACP membe
       await warmPool.tick();
       const pids = spawns();
       expect(pids).toHaveLength(4);
-      for (let attempt = 0; attempt < 40 && alive(pids[1]!); attempt++) await sleep(25);
-      expect(pids.map(alive), "WM-P3 keep the recently used bots and running process").toEqual([true, false, true, true]);
+      for (let attempt = 0; attempt < 40 && alive(pids[0]!); attempt++) await sleep(25);
+      expect(pids.map(alive), "WM-P3 keep the later used chats and the running process").toEqual([false, true, true, true]);
     } finally { writeFileSync(gate, "ready"); }
     expect(await recorder.until((event) => event.turnId === active.turnId && event.type === "turn.completed")).toMatchObject({ ok: true });
   }, 20_000);

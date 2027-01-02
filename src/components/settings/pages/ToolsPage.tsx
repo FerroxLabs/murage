@@ -4,16 +4,23 @@
 // Settings v10 Tools page (A3, owner: sv10-tools). 21 rows in page order (src/lib/tools-page.ts). Two switches, in order:
 // the app-wide one here (Web search, Read web pages), then the bot's own (the "Which bots" sheet). The Web search sheet
 // holds the provider choice and, per engine, whether Murage's reader switch is enforced (generated from the routing table).
-import { useRef, useState } from "react";
+import { useId, useRef, useState } from "react";
 import { webSearchSwitch } from "../../../../shared/web-search-switch";
 import { botsOffCount, readerRows, rowAppOn, TOOL_ROWS, type ToolRow } from "@/lib/tools-page";
 import { tw } from "@/lib/tools-page-words";
 import type { SettingsPageProps } from "@/lib/settings-page-contract";
+import { settingsPageLabel } from "@/lib/settings-sections";
 import { fromAnswer } from "@/state/answer-tag";
 import { api, useStore, type BotAnnouncement, type ConfigStatus } from "@/state/store";
-import { SearchSettings } from "../../SearchSettings";
+import SearchImagesDictationPage from "./SearchImagesDictationPage";
+import { sw } from "@/lib/settings-words";
+import { SetGroup, SetRow } from "../SettingRows";
+import { Notice } from "../../ui/Notice";
 import { Card, Switch } from "../../SettingsPrimitives";
 import { BOX_FRAME, BoxBody, BoxHead } from "../../ui/BoxShell";
+import { Button } from "../../ui/Button";
+import { BotFaces } from "../../ui/BotFace";
+import { deviceGate } from "./page-kit";
 
 const focus = "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus";
 
@@ -53,7 +60,7 @@ function WhichBots({ row, onError }: { row: ToolRow; onError: (message: string) 
         {state.bots.filter(bot => !bot.hidden).map(bot => (
           <li key={bot.id} className="flex items-center justify-between gap-3">
             <span className="text-[13px] text-ink">{bot.name}</span>
-            <Switch checked={bot.toolsOff?.includes(tool) !== true} disabled={pending.has(bot.id)} aria-label={bot.name}
+            <Switch className="settings-switch" checked={bot.toolsOff?.includes(tool) !== true} disabled={pending.has(bot.id)} aria-label={bot.name}
               onClick={() => void set(bot.id, bot.toolsOff?.includes(tool) !== true)} />
           </li>
         ))}
@@ -73,12 +80,14 @@ function ReaderList() {
   );
 }
 
-export default function ToolsPage(_props: SettingsPageProps) {
+function ToolsContent(props: SettingsPageProps) {
   const { state, dispatch } = useStore();
   const [open, setOpen] = useState<ToolRow | null>(null);
   const [error, setError] = useState("");
   const [ask, setAsk] = useState<string | null>(null);
   const gate = useRef(false);
+  const [showTools, setShowTools] = useState(false);
+  const inventory = useId();
   const cfg = state.config;
   const known = TOOL_ROWS.filter(row => row.appSwitch);
   const on = known.filter(row => rowAppOn(row, cfg ?? undefined)).length;
@@ -100,43 +109,52 @@ export default function ToolsPage(_props: SettingsPageProps) {
   };
   const sheetBody = (row: ToolRow) => (
     <>
-      {row.id === "web-search" ? <><p className="mb-3 text-[12.5px] text-ink-secondary">{tw("settings.tools.searchOffNote")}</p><SearchSettings /><ReaderList /></> : null}
+      {row.id === "web-search" ? <><p className="mb-3 text-[12.5px] text-ink-secondary">{tw("settings.tools.searchOffNote")}</p><ReaderList /></> : null}
       {row.id === "web-read" ? <p className="mb-3 text-[12.5px] text-ink-secondary">{tw("settings.tools.readOffNote")}</p> : null}
       <WhichBots row={row} onError={setError} />
     </>
   );
   return (
     <div data-tools-page className="flex flex-col gap-3">
-      <p role="status" className="text-[13px] text-ink-secondary">{tw("settings.tools.summary", { on, known: known.length })}</p>
+      {cfg && <Notice tone="ok" title={tw("settings.tools.summary", { on, known: known.length })} />}
+      <SearchImagesDictationPage {...props}>
       {error ? <p role="alert" className="text-[12.5px] text-danger">{error}</p> : null}
       {ask ? (
         <Card title={tw("settings.tools.askPaid", { provider: ask })}>
-          <button type="button" className={`min-h-11 rounded-md px-3 text-[13px] ${focus}`} onClick={() => { const provider = ask; setAsk(null); void save({ webSearch: { provider } }); }}>{tw("settings.tools.askYes")}</button>
+          <Button kind="primary" onClick={() => { const provider = ask; setAsk(null); void save({ webSearch: { provider } }); }}>{tw("settings.tools.askYes")}</Button>
         </Card>
       ) : null}
-      <ul className="flex flex-col gap-2">
+      <SetGroup title={sw("settings.lookc.tools.builtIn")}>
+        <SetRow title={sw("settings.lookc.tools.inventory")} actions={
+          <Button aria-expanded={showTools} aria-controls={inventory} onClick={() => setShowTools(!showTools)}>
+            {showTools ? sw("settings.view.fewer") : sw("settings.lookc.tools.showAll", { count: TOOL_ROWS.length })}
+          </Button>
+        } />
+        <ul id={inventory} hidden={!showTools} className="divide-y divide-hairline/40">
         {TOOL_ROWS.map(row => {
           const appOn = rowAppOn(row, cfg ?? undefined);
           const off = botsOffCount(row, state.bots, cfg ?? undefined);
+          const target = row.opens;
           return (
-            <li key={row.id} data-tool-row={row.id} className="flex items-center justify-between gap-3 rounded-xl bg-card p-3">
-              <div className="min-w-0">
-                <div className="text-[14px] font-medium text-ink">{tw(`settings.tools.row.${row.id}.title`)}</div>
-                <div className="text-[12.5px] text-ink-secondary">{tw(`settings.tools.row.${row.id}.note`)}</div>
-                {row.perBot ? <div className="text-[12px] text-ink-secondary">{off ? (off === 1 ? tw("settings.tools.botsOffOne") : tw("settings.tools.botsOff", { count: off })) : tw("settings.tools.botsOffNone")}</div> : null}
-              </div>
-              <div className="flex shrink-0 items-center gap-2">
-                {appOn !== undefined ? <Switch checked={appOn} aria-label={tw(`settings.tools.row.${row.id}.title`)} onClick={() => flip(row, !appOn)} /> : null}
+            <li key={row.id} data-tool-row={row.id}><SetRow title={tw(`settings.tools.row.${row.id}.title`)}
+              text={<>{tw(`settings.tools.row.${row.id}.note`)}{row.perBot && <> · {off ? (off === 1 ? tw("settings.tools.botsOffOne") : tw("settings.tools.botsOff", { count: off })) : tw("settings.tools.botsOffNone")}</>}</>}
+              actions={<>
+                {appOn !== undefined ? <Switch className="settings-switch" checked={appOn} aria-label={tw(`settings.tools.row.${row.id}.title`)} onClick={() => flip(row, !appOn)} /> : null}
                 {row.perBot ? (
-                  <button type="button" className={`min-h-11 rounded-md px-3 text-[13px] underline ${focus}`} onClick={() => setOpen(row)}>{tw("settings.tools.open")}</button>
-                ) : row.opensPage ? <span data-set-on={row.opensPage} className="text-[12.5px] text-ink-secondary">{tw("settings.tools.setOn", { page: tw(`settings.tools.page.${row.opensPage}`) })}</span>
+                  <Button onClick={() => setOpen(row)}><span className="flex items-center gap-2"><BotFaces bots={state.bots.filter(bot => !bot.hidden)} max={3} />{tw("settings.tools.open")}</span></Button>
+                ) : target ? <Button data-set-on={target.section} onClick={() => dispatch({ type: "toggleAppSettings", open: true, ...target })}>{settingsPageLabel(target.section)}</Button>
                   : <span className="text-[12.5px] text-ink-secondary">{tw("settings.tools.always")}</span>}
-              </div>
-            </li>
+              </>} /></li>
           );
         })}
-      </ul>
+        </ul>
+      </SetGroup>
+      </SearchImagesDictationPage>
       {open ? <Sheet title={tw(`settings.tools.row.${open.id}.title`)} onClose={() => setOpen(null)}>{sheetBody(open)}</Sheet> : null}
     </div>
   );
+}
+
+export default function ToolsPage(props: SettingsPageProps) {
+  return deviceGate(props.desktop, "search-settings-heading", () => <ToolsContent {...props} />);
 }

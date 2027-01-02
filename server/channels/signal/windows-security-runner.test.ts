@@ -25,7 +25,7 @@ test('production Windows runner routes every registered fixed security read and 
  windows();
  const script='fixed routing witness';sessions.registerWindowsSecurityScript(script);
  const resident=vi.spyOn(sessions,'runWindowsSecuritySession').mockReturnValue('resident');
- const options={input:script,env:{...process.env,PSModulePath:SYSTEM_MODULES},timeout:15_000};
+ const options={input:script,env:{PSModulePath:SYSTEM_MODULES},timeout:15_000};
  expect(defaultSecurityRunner('C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe',['-Command','-'],options)).toBe('resident');
  expect(resident).toHaveBeenCalledWith('C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe',['-Command','-'],options);
  expect(oneShot).not.toHaveBeenCalled();
@@ -61,10 +61,13 @@ test('startup repair pins the module folder and other programs keep their enviro
  }) as unknown as typeof builtin.execFile);
  syncBuiltinESMExports();
  try{
-  expect(await defaultAsyncSecurityRunner(POWERSHELL,['-Command','-'],{input:'repair',env:{PSModulePath:PWSH7_MODULES},timeout:1_000})).toBe('repaired');
-  expect((execFile.mock.calls[0]![2] as {env:NodeJS.ProcessEnv}).env).toEqual({PSModulePath:SYSTEM_MODULES});
+  expect(await defaultAsyncSecurityRunner(POWERSHELL,['-Command','-'],{input:'repair',env:{PSMODULEPATH:PWSH7_MODULES,FIXTURE_KEEP:'1'},timeout:1_000})).toBe('repaired');
+  const env=(execFile.mock.calls[0]![2] as {env:NodeJS.ProcessEnv}).env;
+  expect(Object.keys(env).filter(name=>name.toLowerCase()==='psmodulepath')).toEqual(['PSModulePath']);
+  expect(env).toMatchObject({PSModulePath:SYSTEM_MODULES,FIXTURE_KEEP:'1'});
  }finally{execFile.mockRestore();syncBuiltinESMExports();}
  windows();
- defaultSecurityRunner('C:\\Windows\\System32\\icacls.exe',['x'],{env:{PSModulePath:PWSH7_MODULES},timeout:1_000});
- expect((oneShot.mock.calls[0] as unknown as [string,string[],{env:NodeJS.ProcessEnv}])[2].env).toEqual({PSModulePath:PWSH7_MODULES});
+ defaultSecurityRunner('C:\\Windows\\System32\\icacls.exe',['x'],{env:{PSModulePath:PWSH7_MODULES,FIXTURE_KEEP:'1'},timeout:1_000});
+ const {NODE_OPTIONS:_processPreload,...otherEnv}=(oneShot.mock.calls[0] as unknown as [string,string[],{env:NodeJS.ProcessEnv}])[2].env;
+ expect(otherEnv).toEqual({PSModulePath:PWSH7_MODULES,FIXTURE_KEEP:'1'});
 });

@@ -6,11 +6,11 @@
 // so a test that relies on it can never pass on a recall that was not skipped.
 const MARK = "export async function withRecallBudget<T>(work: Promise<T>, ms = RECALL_WAIT_MS): Promise<RecallWait<T>> {";
 
-export async function load(url, context, nextLoad) {
-  const loaded = await nextLoad(url, context);
+export function load(url, context, nextLoad) {
+  const loaded = nextLoad(url, context);
   // MAIN RULING 1115-RECALL-R7 (GrokBuild)
   // Producer owner: recall-r7-a; consumer owner: MAIN (RECALL-SKIP-DROP).
-  if (/\/server\/index\.ts$/.test(new URL(url).pathname)) {
+  if (url.endsWith("/server/index.ts")) {
     const entry = 'bundle=await buildMemoryBundleAfterReset(query,access,memoryWorker,async()=>{},memoryOptions,buildMemoryBundle);';
     const resumed = 'bundle=await buildMemoryBundle(query,access,memoryWorker,memoryOptions);';
     const source = String(loaded.source);
@@ -23,7 +23,7 @@ export async function load(url, context, nextLoad) {
     // Force the existing recall calls through the skip branch, preserving their session-reset order.
     return { ...loaded, source: source.replace(entry, 'bundle=await awaitRecall(buildMemoryBundleAfterReset(query,access,memoryWorker,async()=>{},memoryOptions,buildMemoryBundle));').replace(resumed, 'bundle=await awaitRecall(buildMemoryBundle(query,access,memoryWorker,memoryOptions));'), shortCircuit: true };
   }
-  if (!/\/server\/memory\/recall-budget\.ts$/.test(new URL(url).pathname)) return loaded;
+  if (!url.endsWith("/server/memory/recall-budget.ts")) return loaded;
   const source = String(loaded.source);
   if (!source.includes(MARK)) throw new Error("RECALL_SKIP_PRELOAD: withRecallBudget's signature changed; update server/testing/recall-skip-loader.mjs");
   // The work keeps running (the caller cancels it), and its rejection is silenced as the real budget does.

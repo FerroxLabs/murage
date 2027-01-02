@@ -43,6 +43,17 @@ it("requires owner authority and does not claim installation or connection", asy
   const status = await api("GET", `/api/bots/${one.id}/browser-extension`);
   expect(status.status).toBe(200); expect(status.body.profiles).toEqual([]); expect(status.body.helper.running).toBe(false); expect(status.body.storeUrl).toBeNull();
 });
+it("opens local Chrome setup independently of a bot and with the existing desktop proof", async () => {
+  const path = "/api/browser-extension/setup";
+  expect((await api("GET", path, undefined, false)).status).toBe(404);
+  expect((await api("POST", path, { action: "connect" }, false)).status).toBe(404);
+  expect(await api("GET", path)).toMatchObject({ status: 200, body: { connected: false, storeUrl: null } });
+  expect((await api("POST", path, { action: "connect", browser: "other" })).status).toBe(400);
+  expect((await api("POST", path, { action: "open-store" })).status).toBe(409);
+  expect(await api("POST", path, { action: "connect", browser: "edge" })).toEqual({ status: 200, body: { ok: true } });
+  expect(await api("GET", path)).toMatchObject({ status: 200, body: { connected: false } });
+});
+
 it("allows two explicit extension assignments while retaining legacy single-bot rule", async () => {
   const first = await bot("Extension one"), second = await bot("Extension two");
   for (const one of [first, second]) expect((await api("PATCH", `/api/bots/${one.id}`, { useMyChrome: true, browserTransport: "extension", browserExtensionProfileId: "fixture-profile" })).status).toBe(200);

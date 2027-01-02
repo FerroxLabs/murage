@@ -3,6 +3,7 @@
 # that covers 99 of 100 files timed on both, or 60 s; those files are dealt evenly over the parts, so no part collects them.
 # Two files run alone: server/backup-run-1026 and server/memory/learning-send-boundary. Gate files added later go by hash order.
 1	server/backup-run-1026.test.ts	1547.2
+2	server/day-watch-choice-1026-api.test.ts	166.3
 2	server/memory/learning-send-boundary.test.ts	1670.0
 3	server/drivers/claude-bash-hook-timeout.test.ts	0.1
 3	server/memory/roster-certificate-start-1026.test.ts	60.0
@@ -110,7 +111,6 @@
 5	server/mcp-owner-env-desktop.test.ts	60.0
 5	server/md-secret-label.test.ts	0.8
 5	server/memory/deny-rule-1023.test.ts	12.1
-5	server/memory/forget-source-payload.test.ts	0.0
 5	server/memory/fresh-recall.test.ts	8.6
 5	server/memory/learning-budget.test.ts	32.8
 5	server/memory/r04-admission-retirement.test.ts	15.4
@@ -162,7 +162,7 @@
 6	server/automations-chat.test.ts	3.5
 6	server/bot-access.test.ts	25.9
 6	server/browser-document-guard-oopif.test.ts	1.2
-6	server/browser-extension-round4.test.ts	0.1
+6	server/browser-extension-round4.test.ts	0.2
 6	server/browser-floor-facts.test.ts	0.1
 6	server/browser-floor-owner-turn-1025.test.ts	2.7
 6	server/channels/permission-service.test.ts	0.7
@@ -190,7 +190,7 @@
 6	server/memory/recent-view-sliced.test.ts	1.9
 6	server/memory/release-transaction.test.ts	0.1
 6	server/memory/revokestorm-bindpass-1026.test.ts	5.0
-6	server/memory/routes.test.ts	52.4
+6	server/memory/routes.test.ts	57.5
 6	server/memory/schema-v2.test.ts	0.3
 6	server/memory/seedsync-1026.test.ts	14.1
 6	server/memory/sqlite-secure-delete-sites-memory-1022.test.ts	12.6
@@ -350,7 +350,6 @@
 8	server/memtruth-notebook-cut-1024.test.ts	1.3
 8	server/message-allow.test.ts	0.1
 8	server/no-limits-archive-destinations.test.ts	0.7
-8	server/no-limits-wipe-final-r11-api.test.ts	20.8
 8	server/nolimits-revert-parity.test.ts	0.6
 8	server/nolimits-v1-s1s2.test.ts	0.8
 8	server/opencode-quiet-subscriber.test.ts	0.9
@@ -422,7 +421,7 @@
 9	server/memory/wake-commit-sites.test.ts	15.5
 9	server/memremove-a-1024-api.test.ts	44.5
 9	server/no-limits-r2.test.ts	8.7
-9	server/no-limits-wipe-final-r10-api.test.ts	14.3
+9	server/no-limits-wipe-final-r10-api.test.ts	66.4
 9	server/pm-sends-102-restore-review.test.ts	0.0
 9	server/project-audit-3.test.ts	21.0
 9	server/reconnect-apps-workflow.test.ts	19.7
@@ -645,7 +644,7 @@
 12	server/memory/rescue-start-1026.test.ts	115.4
 12	server/memory/reset-hidden-rules-1023.test.ts	70.1
 12	server/memory/retained-prefix-window.test.ts	1.1
-12	server/memory/revoke-fold.test.ts	9.2
+12	server/memory/revoke-fold.test.ts	24.8
 12	server/memory/upgrade-fix-r3.test.ts	22.6
 12	server/native-deny/socket.test.ts	0.2
 12	server/nativecrash-k2-openai-stop-1019.test.ts	8.6
@@ -795,7 +794,6 @@
 14	server/memory/recall-fixg-qi-schema.test.ts	10.9
 14	server/memory/recall-owner-1025.test.ts	9.1
 14	server/memory/recall-review-long-room.test.ts	13.1
-14	server/memory/revoke-late-fold-1023.test.ts	9.1
 14	server/memory/wake.test.ts	30.0
 14	server/model-label-h109.test.ts	0.0
 14	server/no-limits-wipe-final-r13.test.ts	0.7
@@ -1033,7 +1031,6 @@
 17	server/owner-send-line-head-1025-api.test.ts	6.8
 17	server/peer-approval.test.ts	8.8
 17	server/pm-sends-102-r31.test.ts	4.3
-17	server/project-instructions-frame-1026.test.ts	9.1
 17	server/provider-fence-owner-wait-1024.test.ts	39.2
 17	server/publish/site-files.test.ts	0.2
 17	server/question-answer-rulings-api.test.ts	139.9
@@ -1236,7 +1233,6 @@
 20	server/conversation-deletion-boot.test.ts	0.4
 20	server/decision/exec-mode.test.ts	1.5
 20	server/decision/no-limits-undelivered-allow-1020.test.ts	2.1
-20	server/drivers/acp/engine-pid-sites.test.ts	0.0
 20	server/drivers/acp/launch-executable.test.ts	0.9
 20	server/drivers/acp/opencode-quiet-respawn.test.ts	0.0
 20	server/drivers/acp/session-effort.test.ts	6.5
@@ -1412,7 +1408,7 @@
 22	server/memory/m14-retired-index-1026.test.ts	72.1
 22	server/memory/owner-list-screen.test.ts	157.4
 22	server/memory/receipt-replay-proof.test.ts	0.7
-22	server/memory/revoke-storm-holes.test.ts	6.5
+22	server/memory/revoke-storm-holes.test.ts	6.7
 22	server/memory/settlement-retry-1025.test.ts	23.7
 22	server/memory/stale-lease-requeue.test.ts	26.8
 22	server/memrecall-general-tail-1024.test.ts	1.0
@@ -1421,7 +1417,6 @@
 22	server/native-deny/profile.test.ts	0.3
 22	server/needs-door-flow.test.ts	21.9
 22	server/no-limits-segment-cwd-scopes.test.ts	0.5
-22	server/no-limits-wipe-final-r14-api.test.ts	12.8
 22	server/owner-prefs-firstrun.test.ts	0.1
 22	server/pm-sends-102-r22-boot101.test.ts	31.3
 22	server/propose-authority-1021.test.ts	113.1
@@ -1541,6 +1536,7 @@
 24	server/charge-lower-bound.test.ts	0.1
 24	server/compact-command-live-1021.test.ts	251.9
 24	server/computer-control-release.test.ts	3.8
+24	server/day-watch-morning-1026-api.test.ts	106.0
 24	server/decision-log.test.ts	0.8
 24	server/default-computer.test.ts	9.8
 24	server/drivers/acp/deepseek-env.test.ts	5.0
@@ -1549,7 +1545,6 @@
 24	server/drivers/claude-s2r-reuse.test.ts	94.1
 24	server/drivers/claude-setup-stop-proof.test.ts	1.2
 24	server/effort-touch-dispatch.test.ts	24.2
-24	server/email/exec-spec/keystore/iter.test.ts	336.0
 24	server/email/memory-origin.test.ts	1.9
 24	server/email/restore-backup-gate-j4.test.ts	1.2
 24	server/engine-closed-scope.test.ts	0.2
@@ -1561,6 +1556,7 @@
 24	server/gateway-busy-resend.test.ts	0.0
 24	server/harness/event-charge.test.ts	0.0
 24	server/host-computer-broker.test.ts	0.9
+24	server/independent-threads-api.test.ts	143.2
 24	server/io-meter-scanner-coexist.test.ts	0.2
 24	server/mailbox/testing/packaging.test.ts	50.2
 24	server/mcp-remote-internal-api.test.ts	54.6
@@ -1689,10 +1685,8 @@
 26	server/app-trigger-zero.test.ts	0.1
 26	server/backup-restic-loopback.test.ts	60.0
 26	server/birth-reading.test.ts	0.0
-26	server/bot-create-outside-1019.wiring.test.ts	0.0
 26	server/bot-package-guard-runner.test.ts	37.9
 26	server/browser-ext-b07-reconnect-api.test.ts	7.7
-26	server/browser-session-gate.test.ts	0.0
 26	server/connector-aliases.test.ts	0.5
 26	server/connector-health-workflow.test.ts	27.8
 26	server/conversation-deletion-linked-home-1024.test.ts	5.1
@@ -1736,10 +1730,8 @@
 26	server/no-limits-r2-cwd.test.ts	0.1
 26	server/no-limits-s1-archive.test.ts	0.7
 26	server/no-limits-session-envelope.test.ts	0.9
-26	server/no-limits-wipe-final-r13-api.test.ts	9.7
 26	server/owner-room-lock-after-commit-1025-api.test.ts	55.9
 26	server/partition-files.test.ts	154.9
-26	server/phones/authority-wiring.test.ts	0.1
 26	server/project-thread-bot-1026-api.test.ts	16.1
 26	server/project-tools.test.ts	0.2
 26	server/routine-proposal-log-1024-api.test.ts	23.1
@@ -1888,7 +1880,7 @@
 28	server/phone-calls/archive-abandoned.test.ts	24.7
 28	server/phone-jobs-engines.test.ts	0.0
 28	server/project-audience-stream.test.ts	0.0
-28	server/project-db-busy-api.test.ts	11.6
+28	server/project-db-busy-api.test.ts	20.7
 28	server/proxy-paths.test.ts	0.0
 28	server/recall-fix-h-dispatch-kinds.test.ts	342.0
 28	server/remote-control-saved-1025.test.ts	152.5
@@ -2253,7 +2245,6 @@
 33	server/memory/continuation-settle.test.ts	26.0
 33	server/memory/learning-send-fence.test.ts	3.8
 33	server/memory/msearch-r5.test.ts	83.1
-33	server/memory/recall-fix-h-close-lesson.test.ts	5.1
 33	server/memory/recallhydra-coldstart-1024.test.ts	45.3
 33	server/memory/recallperf-meaning-1022.test.ts	7.8
 33	server/memory/release-atomic.test.ts	1.5
@@ -2270,7 +2261,6 @@
 33	server/question-answer-parts-api.test.ts	161.3
 33	server/reader-hang-105.test.ts	25.1
 33	server/result-egress-privacy.test.ts	14.8
-33	server/room-retry-k1.test.ts	0.0
 33	server/routes/phone-ask-targets.test.ts	2.7
 33	server/routines-list-summary.test.ts	1.0
 33	server/sentinel/detectors/dispatch.test.ts	0.0
@@ -2323,7 +2313,7 @@
 34	server/delegation-pack-routes.test.ts	0.0
 34	server/done-when.test.ts	0.9
 34	server/drivers/claude-nobash-fix3.test.ts	0.1
-34	server/drivers/engine-input-fenced.test.ts	0.1
+34	server/drivers/engine-input-fenced.test.ts	0.2
 34	server/drivers/headless-text-only.retry-ledger.test.ts	21.1
 34	server/drivers/phone-hand-lock-1024.test.ts	2.9
 34	server/email/exec-spec/restore/s23.test.ts	0.0
@@ -2342,7 +2332,6 @@
 34	server/memory/murage-row-lineage.test.ts	3.2
 34	server/memory/pip-retry-journal.test.ts	14.3
 34	server/memory/recallreader-setaside-controller-1024.test.ts	105.9
-34	server/memory/revoke-late-rescan-1023.test.ts	5.6
 34	server/memory/upgrade-fix-r8.test.ts	160.2
 34	server/memory/vectors-old-model-1022.test.ts	0.4
 34	server/memory/warm-written-slot-1022.test.ts	1.8
@@ -2393,7 +2382,6 @@
 35	server/drivers/chat-mcp-quit-no-listing.test.ts	26.7
 35	server/drivers/claude-launch-binary.test.ts	1.2
 35	server/drivers/cli-mount-relay-io-route.test.ts	12.9
-35	server/drivers/engine-input-refusal.test.ts	0.1
 35	server/drivers/nativecrash-mlh-1019.test.ts	0.1
 35	server/email/account-change-r7.test.ts	1.2
 35	server/email/exec-spec/keystore/flux276.test.ts	0.3
@@ -2729,7 +2717,6 @@
 39	server/memsweep-owner-save-pending-1024-api.test.ts	9.1
 39	server/nativecrash-g0-lease-1019.test.ts	0.1
 39	server/new-bot-defaults-api.test.ts	13.8
-39	server/no-limits-wipe-final-r12-api.test.ts	8.8
 39	server/permission-proxy-path.test.ts	0.5
 39	server/phone-image-once-1024.test.ts	16.9
 39	server/project-audit-4.test.ts	0.1
@@ -2784,7 +2771,6 @@
 40	server/drivers/agents-proxy-tool-list-cache.test.ts	10.9
 40	server/drivers/claude-ng.test.ts	5.1
 40	server/drivers/claude-no-limits-settings-1019.test.ts	19.9
-40	server/drivers/engine-input-lease-scope.test.ts	0.0
 40	server/drivers/mcp-proxy-cancel-1026.test.ts	24.8
 40	server/drivers/native-sink-registration.test.ts	0.0
 40	server/drivers/nativecrash-g0-hook-na-1019.test.ts	0.2
@@ -2813,13 +2799,11 @@
 40	server/memory/worker-send-failure.test.ts	0.7
 40	server/no-limits-producer-hazards.test.ts	0.8
 40	server/no-limits-wipe-final-r10.test.ts	10.0
-40	server/op-routines-copy-inventory.test.ts	0.0
 40	server/owner-words-room-resend-api.test.ts	19.1
 40	server/phone-asking-device-e2e.test.ts	516.1
 40	server/project-proposal-api.test.ts	109.7
 40	server/project-thread-move-1026-api.test.ts	239.4
 40	server/reader-ps-crlf-1014.test.ts	0.5
-40	server/recall-nonowner-dispatch.test.ts	70.1
 40	server/remote-computer.test.ts	0.4
 40	server/routine-proposal-crash.test.ts	1.4
 40	server/routines-history-h1.test.ts	210.3
@@ -2926,7 +2910,7 @@
 42	server/browser-owned-close.windows.test.ts	0.0
 42	server/channels/signal/rpc.test.ts	0.0
 42	server/create-bot-apps-off-1023-api.test.ts	11.7
-42	server/day-watch-1026-api.test.ts	523.3
+42	server/day-watch-1026-api.test.ts	180.0
 42	server/decision/no-limits-truly.test.ts	14.1
 42	server/decision/no-limits-uncovered-rows.test.ts	6.9
 42	server/decision/s10-auto-release-1026.test.ts	1.5
@@ -3030,7 +3014,6 @@
 43	server/memory/controller-idle-1021.test.ts	16.9
 43	server/memory/grounding-reasoning-arms.test.ts	6.5
 43	server/memory/mempause-flux-upload-1024-api.test.ts	40.6
-43	server/memory/memw-merge-page-bounds.test.ts	1.1
 43	server/memory/p09.test.ts	22.4
 43	server/memory/recall-seal-cache-stamp.test.ts	0.6
 43	server/memory/worker-batch-purpose-scrub-1026.test.ts	4.8
@@ -3219,7 +3202,6 @@
 45	src/components/ChatMarkdownScope.test.ts	0.2
 45	src/components/ProjectInboxRows.inbox.dom.test.ts	0.3
 45	src/components/needs/needs-cards-1024-gh46.dom.test.ts	0.7
-45	src/components/pullback-closure.test.ts	0.0
 45	src/lib/group-call.test.ts	0.0
 45	src/lib/spend-pause-readers.dom.test.ts	0.1
 45	src/lib/tts/reply-room.test.ts	0.7
@@ -3331,7 +3313,6 @@
 47	server/drivers/prune-lock-interleave-1026.test.ts	17.7
 47	server/email/restore-job-j2.test.ts	0.6
 47	server/flux-memory-envelope.test.ts	0.3
-47	server/g2-limit-copy.test.ts	0.3
 47	server/g2-replay-write-proof.test.ts	2.6
 47	server/health/publisher.test.ts	1.0
 47	server/installation-recovery-worker.test.ts	7.5
@@ -3676,7 +3657,6 @@
 51	server/web-read-guard.test.ts	6.4
 51	shared/financial-ids.test.ts	50.7
 51	shared/provider-secret-golden.test.ts	0.7
-51	src/components/ChatFlowNotice.test.ts	0.0
 51	src/components/FolderTrustRecords.test.ts	0.4
 51	src/components/Inbox.restore-su04.dom.test.ts	0.1
 51	src/components/PhonePreviewSwitches.test.ts	0.1
@@ -3695,7 +3675,6 @@
 52	server/automatic-default-api.test.ts	85.1
 52	server/backup-coordinator.test.ts	23.0
 52	server/bot-access-levels.test.ts	8.9
-52	server/bot-create-outside-1019.sites.test.ts	29.3
 52	server/browser-extension-engine-server-owned-1025.test.ts	1.9
 52	server/channels/reply-text.test.ts	0.5
 52	server/channels/whatsapp/core/journal.test.ts	0.0
@@ -4556,7 +4535,6 @@
 63	server/memory/oneindex.test.ts	18.4
 63	server/memory/reclaim-schema-probes.test.ts	0.0
 63	server/memory/replay-epoch-invariant.test.ts	5.9
-63	server/memory/revoke-fold-t5.test.ts	0.9
 63	server/memory/revokehealth-1022.test.ts	13.0
 63	server/memory/schema-v4.test.ts	2.0
 63	server/move-in-grok-partial-se15.test.ts	13.8
@@ -4683,7 +4661,7 @@
 65	server/memforget-pace-1025.test.ts	1.0
 65	server/memory/age-index-trust-rate.perf.test.ts	0.0
 65	server/memory/field-replay-denials.test.ts	20.3
-65	server/memory/memw-steps.test.ts	0.1
+65	server/memory/memw-steps.test.ts	1.2
 65	server/memory/migration-crash.test.ts	28.9
 65	server/memory/pin-budget-writers-104.test.ts	3.7
 65	server/memory/recall-f062b-identity.test.ts	0.5
@@ -4816,6 +4794,7 @@
 67	server/chief-transfer-signal-api.test.ts	15.2
 67	server/config.test.ts	5.2
 67	server/create-bot-writer-hold-routes-api.test.ts	31.2
+67	server/day-watch-collection-1026-api.test.ts	71.0
 67	server/decider/room-routing-consent-api.test.ts	14.9
 67	server/decision/undelivered-retry-1021.test.ts	9.9
 67	server/drivers/acp/fuigo-config-twobot-1020r2.test.ts	0.7
@@ -4831,14 +4810,12 @@
 67	server/evidence-privacy.test.ts	0.2
 67	server/flux-connector.test.ts	0.3
 67	server/harness/event-log.test.ts	1.9
-67	server/independent-threads-api.test.ts	143.2
 67	server/link-removal.test.ts	0.2
 67	server/memory/delete-scrub.test.ts	96.7
 67	server/memory/deny-read-pass.test.ts	2.7
 67	server/memory/deny-read.test.ts	3.4
 67	server/memory/recall-proof-history-cost.test.ts	63.0
 67	server/memory/recall-recovery-lineage.test.ts	20.4
-67	server/memory/revoke-storm.test.ts	0.2
 67	server/memory/writetime-differential.test.ts	60.0
 67	server/memsave-failed-capture-c13-api.test.ts	7.7
 67	server/move-in-found.test.ts	1.0
@@ -4853,7 +4830,7 @@
 67	server/product-permission-wire-api.test.ts	12.1
 67	server/project-usage-dispatch.test.ts	0.0
 67	server/provider-connections.http.test.ts	6.5
-67	server/recall-guard-dispatch.test.ts	70.1
+67	server/recall-guard-dispatch.test.ts	140.2
 67	server/redact-cost-search-s3.test.ts	793.7
 67	server/release-marc-buffer.test.ts	0.0
 67	server/revocation-round9.test.ts	0.7
@@ -4893,7 +4870,6 @@
 68	server/cloud-home/i16c-r5.test.ts	0.1
 68	server/decision/no-limits-queue-release-1019.test.ts	3.4
 68	server/drivers/acp-posture-switch.test.ts	40.0
-68	server/drivers/acp/custom-docs.test.ts	0.0
 68	server/drivers/acp/engine-tree-stop.test.ts	12.8
 68	server/drivers/acp/engines-memory-save-1024.test.ts	2.5
 68	server/drivers/claude-s2-bedrock.test.ts	3.6
@@ -4925,7 +4901,6 @@
 68	server/memory/schema-v2-to-v5.test.ts	6.7
 68	server/memory/session-proof.test.ts	146.6
 68	server/memory/upgrade-fast.test.ts	21.0
-68	server/nativecrash-lla-plus-1019.test.ts	0.3
 68	server/owner-zone-reconcile.test.ts	0.3
 68	server/phone-asking-device-e2e-regenerate.test.ts	60.0
 68	server/phones/direct-thread.test.ts	2.7
@@ -5021,7 +4996,6 @@
 69	shared/arg-vocabulary.test.ts	0.1
 69	src/components/AllChatsPage.test.ts	0.3
 69	src/components/FolderTrustNote.test.ts	0.1
-69	src/components/settings/pages-a-fixes.test.ts	1.9
 69	src/lib/email-keep-remove-proof.test.ts	0.1
 69	src/lib/help-level-lint.test.ts	0.0
 69	src/lib/markdown-fidelity.test.ts	0.6
@@ -5033,7 +5007,6 @@
 70	server/app-grant-a13-r4-api.test.ts	12.3
 70	server/automatic-default-staged-create-api.test.ts	19.6
 70	server/bots-route-birth.http.test.ts	66.3
-70	server/browser-extension-round3.test.ts	0.1
 70	server/browser-owner-route.test.ts	4.5
 70	server/busy-release.test.ts	0.7
 70	server/connector-reconnect-highlevel-1020.test.ts	0.1
@@ -5115,7 +5088,6 @@
 71	server/decision-producers/browser-execution.test.ts	0.0
 71	server/drivers/acp/custom-model-catalog.test.ts	0.5
 71	server/drivers/acp/send-fence.test.ts	0.1
-71	server/drivers/claude-s2-start-order.test.ts	0.1
 71	server/drivers/cli-mount-spawn.test.ts	0.8
 71	server/drivers/nativecrash-claude-clg-1019.test.ts	2.9
 71	server/effort-touch-shared-dispatch.test.ts	103.7

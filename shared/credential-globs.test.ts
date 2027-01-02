@@ -86,7 +86,7 @@ describe("X3 scan corrections", () => {
     expect(scan).toContain("server/drivers/claude.ts:2738 | N | os.tmpdir()");
     expect(scan).toContain("server/drivers/acp/hermes.ts:345 | A | data | flux-hermes-home/config.yaml");
   });
-  it("lists every rendered put and confirms the two Claude callers omit overlay env", async () => {
+  it("lists every rendered put and confirms all three Claude callers omit overlay env", async () => {
     const { readFileSync } = await import("node:fs");
     const scan = readFileSync("server/testing/pinned/verification/gate-credential-writers-1018.md", "utf8").split("## Files visible inside a Cloud turn")[1] ?? "";
     const launcher = readFileSync("deploy/cloud-home/murage-turn-launch.py", "utf8").split("\n");
@@ -101,7 +101,8 @@ describe("X3 scan corrections", () => {
     expect(rendered.length).toBeGreaterThan(0);
     expect([...scan.matchAll(/murage-turn-launch\.py:\d+ \| ([^|]+) \|/g)].map((row) => row[1])).toEqual(rendered);
     const claude = readFileSync("server/drivers/claude.ts", "utf8");
-    expect(claude.match(/claudeIsolation\(/g)).toHaveLength(3);
+    expect(claude.match(/claudeIsolation\(/g)).toHaveLength(4);
+    expect(claude).toContain("...claudeIsolation(env, probeFolder())");
     expect(claude).toContain("...claudeIsolation(env, process.cwd())");
     expect(claude).toContain("claudeIsolation(turnEnv, cwd)");
   });

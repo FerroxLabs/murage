@@ -237,7 +237,7 @@ export function ContinuityView(props: ContinuityViewProps) {
         <p className="mt-1 text-[12px] text-ink-secondary">{CONTINUITY_SENTENCE}</p>
         <p className="mt-1 text-[12px] text-ink-secondary">Exporting a bot does not carry its continuity.</p>
       </div>
-      <Switch checked={on} aria-label={CONTINUITY_HEADLINE} disabled={busy} onClick={() => props.onToggle(!on)} />
+      <Switch className="settings-switch" checked={on} aria-label={CONTINUITY_HEADLINE} disabled={busy} onClick={() => props.onToggle(!on)} />
     </div>
     {memoryActive === false && <p role="status" className="mt-2 text-[12px] text-ink">
       {CONTINUITY_NEEDS_MEMORY}. <button type="button" className="underline" onClick={props.onOpenMemory}>Open memory settings</button>
@@ -253,7 +253,7 @@ export function ContinuityView(props: ContinuityViewProps) {
           </div>
           <div className="flex shrink-0 items-center gap-2">
             {chip && <a href="#continuity-proposed" className="rounded-full bg-control px-2.5 py-0.5 text-[12px] text-ink">{chip}</a>}
-            <Switch checked={props.reflectOn === true} aria-label={REFLECT_HEADLINE} disabled={busy || !props.onReflectToggle} onClick={() => props.onReflectToggle?.(props.reflectOn !== true)} />
+            <Switch className="settings-switch" checked={props.reflectOn === true} aria-label={REFLECT_HEADLINE} disabled={busy || !props.onReflectToggle} onClick={() => props.onReflectToggle?.(props.reflectOn !== true)} />
           </div>
         </div>
         {props.reflectionModelPicker}

@@ -272,9 +272,13 @@ describe("T100a: what Murage writes into the scoped home", () => {
     mkdirSync(scope);
     const probe = join(scope, "murage-hook.mjs");
     const out = join(dir, "out.txt");
-    writeFileSync(probe, `import { appendFileSync } from "node:fs"; let s = ""; for await (const c of process.stdin) s += c; appendFileSync(${JSON.stringify(out)}, String(process.env.ELECTRON_RUN_AS_NODE) + ":" + JSON.parse(s).session_id + "\\n");`);
+    const program = `import { appendFileSync } from "node:fs"; appendFileSync(${JSON.stringify(out)}, String(process.env.ELECTRON_RUN_AS_NODE) + ":" + JSON.parse(globalThis.MURAGE_HOOK_STDIN).session_id + "\\n");`;
+    writeFileSync(probe, program);
     const launcher = join(scope, HOOK_LAUNCHER_FILE);
-    writeFileSync(launcher, hookWindowsLauncher());
+    // the launcher runs only the program whose hash it names: here the probe's, in place of Murage's own
+    const sha = (text: string) => createHash("sha256").update(text).digest("hex");
+    expect(hookWindowsLauncher()).toContain(sha(CODEX_HOOK_SCRIPT));
+    writeFileSync(launcher, hookWindowsLauncher().replace(sha(CODEX_HOOK_SCRIPT), sha(program)));
     const env: NodeJS.ProcessEnv = { ...process.env, [CODEX_HOOK_LAUNCH_ENV]: hookWindowsLaunchValue(launcher), [CODEX_HOOK_EXE_ENV]: exe };
     delete env.ELECTRON_RUN_AS_NODE;
     const command = codexHookWindowsCommand();
@@ -574,6 +578,32 @@ describe("T100d: the script can only allow, deny or exit 2", () => {
     gate.disarm(generation);
     release({ decision: "block", reason: "too late" });
     expect(await held).toMatchObject({ code: 0, stdout: "" });
+  });
+
+  it("retries a SessionStart connection once before sending any bytes", async () => {
+    const sessions: string[] = [];
+    arm({ decision: "allow" }, [], sessions);
+    const preload = join(dir, "connect.cjs");
+    const attempts = join(dir, "attempts");
+    writeFileSync(preload, `
+      const net = require("node:net"), connect = net.connect;
+      let first = true;
+      net.connect = path => {
+        require("node:fs").appendFileSync(${JSON.stringify(attempts)}, "x");
+        if (!first && !process.env.ALWAYS_MISSING) return connect(path);
+        first = false;
+        return connect(path + ".missing");
+      };
+    `);
+    const env = { ...process.env, [HOOK_ENV_VAR]: envPath, MURAGE_CODEX_HOOK_ENV_SHA256: fixtureEnvHashes.get(envPath), NODE_OPTIONS: `--require=${JSON.stringify(preload)}` };
+    const result = await run(home, { hook_event_name: "SessionStart", session_id: "one" }, env);
+    expect({ attempts: readFileSync(attempts, "utf8"), sessions, code: result.code }).toEqual({ attempts: "xx", sessions: ["one"], code: 0 });
+    writeFileSync(attempts, "");
+    const failed = await run(home, { hook_event_name: "SessionStart", session_id: "two" }, { ...env, ALWAYS_MISSING: "1" });
+    expect({ attempts: readFileSync(attempts, "utf8"), sessions, code: failed.code }).toEqual({ attempts: "xx", sessions: ["one"], code: 2 });
+    writeFileSync(attempts, "");
+    expect((await run(home, pre(), env)).stdout).toContain('"permissionDecision":"deny"');
+    expect(readFileSync(attempts, "utf8")).toBe("x");
   });
 
   it("posts the SessionStart liveness with the session id and prints nothing", async () => {
@@ -901,8 +931,13 @@ describe("T86 and T103: a Codex delivery as a decision", () => {
     expect(routeDelivery(delivery("mcp__my_crm__lookup", {}), twin)).toMatchObject({ route: "ask" });
   });
 
-  it("lets exactly update_plan through as an ordinary local tool, judges view_image like a read, and denies the rest", () => {
-    expect(CODEX_LOCAL_ORDINARY).toEqual(["update_plan"]);
+  it("limits ordinary local tools to planning, discovery and waits, judges view_image like a read, and denies the rest", () => {
+    expect(CODEX_LOCAL_ORDINARY).toEqual([
+      "update_plan", "clockcurr_time", "clocksleep", "list_agent_models", "tool_search", "collaborationlist_agents", "collaborationwait_agent",
+    ]);
+    for (const name of CODEX_LOCAL_ORDINARY) {
+      expect(routeDelivery(delivery(name, {}), ctx({ noLimits: true }))).toMatchObject({ route: "ask", tool: name });
+    }
     expect(routeDelivery(delivery("update_plan", { plan: [] }), ctx())).toEqual({ route: "allow", final: true, why: "local-ordinary" });
     writeFileSync(join(project, "shot.png"), "x");
     writeFileSync(join(project, ".env"), "KEY=1");

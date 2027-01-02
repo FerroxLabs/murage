@@ -13,7 +13,7 @@ import { useOutsideStoreFixture } from "../../testing/outside-store-fixture.ts";
 //
 // FUIGO-NO-SILENT-HANG (1.0.15, design r5) through the driver: a scripted fake Fuigo (fake-acp-cli fuigo-script) and
 // short knobs. The rules themselves, at real limits, are in fuigo-silence.test.ts. Every value here is fake.
-import { mkdtempSync, readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -24,11 +24,34 @@ import type { ProviderDriver, ProviderInstance, RuntimeEvent } from "../../contr
 import { recordEvents, type EventRecorder } from "../../testing/events.ts";
 import { removeTempDirSync } from "../../testing/cleanup.ts";
 import type { AcpConfig } from "./core.ts";
+import type { FuigoSilenceWatch, FuigoWatchLimits } from "./fuigo-silence.ts";
 import { FUIGO_COMPACTION_PINS, FUIGO_TURN_PINS, FuigoAgentDriver, scrubFuigoHandedEnv, withholdFuigoProviderEnv } from "./fuigo.ts";
 import { GrokAgentDriver } from "./grok.ts";
 
 // The owner's shell turns Fuigo's compaction clock off; the instance stretches it.
 const SHELL = { FUIGO_COMPACTION_WALL_CLOCK_SECS: "0" } as const;
+let watchClock: { now: number; watch?: FuigoSilenceWatch; lastFrame?: () => void } | undefined;
+vi.mock("./fuigo-silence.ts", async (original) => {
+  const actual = await original<typeof import("./fuigo-silence.ts")>();
+  return {
+    ...actual,
+    FuigoSilenceWatch: class extends actual.FuigoSilenceWatch {
+      constructor(limits: FuigoWatchLimits) {
+        const clock = watchClock;
+        super(limits, clock && (() => clock.now));
+        if (clock) clock.watch = this;
+      }
+    },
+    classifyFuigoFrame: (...args: Parameters<typeof actual.classifyFuigoFrame>) => {
+      const time = args[0]?.params?._meta?.fixtureWatchTime;
+      if (watchClock && typeof time === "number") {
+        watchClock.now = time;
+        if (time === 1250) watchClock.lastFrame?.();
+      }
+      return actual.classifyFuigoFrame(...args);
+    },
+  };
+});
 vi.mock("../../env-path.ts", async (original) => {
   const real = await original<typeof import("../../env-path.ts")>();
   return {
@@ -60,6 +83,7 @@ afterEach(async () => {
   recorder = undefined;
   await instance?.dispose();
   instance = undefined;
+  watchClock = undefined;
   vi.unstubAllEnvs();
   for (const home of homes.splice(0)) removeTempDirSync(home);
 });
@@ -70,7 +94,7 @@ const notify = (at: number, update: Record<string, unknown>, meta: Record<string
 const tool = (at: number, status: string, id = "t1"): Step => ({ at, update: { sessionUpdate: status === "start" ? "tool_call" : "tool_call_update", toolCallId: id, title: "run", kind: "execute", status: status === "start" ? "in_progress" : status } });
 const endTurn = (at: number): Step => ({ at, result: { stopReason: "end_turn" } });
 
-async function start(script: Step[], options: { environment?: Record<string, string>; driver?: "grok"; model?: string; routine?: boolean; beforeRound?: () => void } = {}) {
+async function start(script: Step[], options: { environment?: Record<string, string>; driver?: "grok"; model?: string; routine?: boolean; beforeRound?: () => "forget" | void } = {}) {
   const home = mkdtempSync(join(tmpdir(), "murage-fuigo-hang-"));
   homes.push(home);
   const log = join(home, "script.log");
@@ -111,16 +135,24 @@ describe("the silence rule through the driver", () => {
 
   it("a live retry resets silence once even with status thoughts every 100 ms (tests 2, 5)", async () => {
     const reason = "Connection problem; retrying request";
+    const retry = { sessionUpdate: "retry_state", type: "retrying", attempt: 1, reason, error_type: "http" };
+    let lastFrame!: () => void;
+    const frames = new Promise<void>(resolve => { lastFrame = resolve; });
+    const clock: NonNullable<typeof watchClock> = { now: 0, lastFrame };
+    watchClock = clock;
     const steps: Step[] = [];
-    for (let at = 50; at < 4000; at += 100) {
-      if (at === 550) steps.push(notify(at, { sessionUpdate: "retry_state", type: "retrying", attempt: 1, reason, error_type: "http" }));
-      steps.push({ at, update: { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "Retrying the model (1/3)" } }, meta: { "fuigo/retryStatus": { type: "retrying" } } });
+    for (let at = 50; at < 1350; at += 100) {
+      if (at === 550 || at === 950) steps.push(notify(0, retry, { fixtureWatchTime: at }));
+      steps.push({ update: { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "Retrying the model (1/3)" } },
+        meta: { fixtureWatchTime: at, "fuigo/retryStatus": { type: "retrying" } } });
     }
-    const { startedAt } = await start(steps);
-    const done = await completed();
-    expect(Date.now() - startedAt).toBeGreaterThanOrEqual(1350);
-    expect(Date.now() - startedAt).toBeLessThan(2500);
-    expect(done).toMatchObject({ ok: false, stopReason: "no_first_response" });
+    await start([{ together: steps }]);
+    await frames;
+    expect(clock.watch?.lastProgress).toBe(550);
+    clock.now = 1349;
+    expect(clock.watch?.check({ paused: false, toolsRunning: false })).toBeNull();
+    clock.now = 1350;
+    expect(await completed()).toMatchObject({ ok: false, stopReason: "no_first_response" });
   }, 20_000);
 
   it("connect retries on both rails every 100 ms never reset it (tests 2, 5)", async () => {
@@ -150,6 +182,22 @@ describe("the silence rule through the driver", () => {
     expect(await completed()).toMatchObject({ ok: true, stopReason: null });
     expect(errors()).toEqual([]);
   }, 20_000);
+
+  it("a failed model request after a tool leaves one completed step and one error", async () => {
+    const message = "Service unavailable. Try again later.";
+    const dir = mkdtempSync(join(tmpdir(), "murage-fuigo-retry-"));
+    homes.push(dir);
+    const dump = join(dir, "spawn.json");
+    const { prompts } = await start([
+      tool(10, "start"), tool(20, "completed"),
+      notify(30, { sessionUpdate: "retry_state", type: "failed", error_type: "http", message }),
+      { at: 50, error: { code: -32603, message: "Internal error", data: { message, error_kind: "http", http_status: 503 } } },
+    ], { environment: { FAKE_ACP_DUMP: dump } });
+    const done = await completed();
+    expect([done.ok, prompts(), turnsCompleted(), errors()]).toEqual([false, 1, 1, [message]]);
+    expect(recorder!.events.filter(e => e.type === "item.completed" && e.itemType === "tool" && e.ok)).toHaveLength(1);
+    expect(JSON.parse(readFileSync(dump, "utf8")).env.FUIGO_TURN_TRANSIENT_RETRY).toBe("false");
+  });
 
   it("a failed retry, then Fuigo's typed error inside the grace: the engine's error is the one outcome (test 13)", async () => {
     await start([
@@ -211,9 +259,21 @@ describe("the tool rule (r4 H3, r5-3, r5-4)", () => {
 
   it("a fallback turn held after the prompt result that stalls on a tool is ended by the tool rule (test 25)", async () => {
     vi.stubEnv("MURAGE_FUIGO_FALLBACK_GRACE_MS", "300");
-    const { adapter } = await start([chunk(50), endTurn(700)], { environment: { FAKE_ACP_INTERJECT: "fallback", FAKE_ACP_FALLBACK_STALL: "tool" } });
+    const dir = mkdtempSync(join(tmpdir(), "murage-fuigo-fallback-"));
+    homes.push(dir);
+    const finishPrompt = join(dir, "finish-prompt");
+    const clock: NonNullable<typeof watchClock> = { now: 0 };
+    watchClock = clock;
+    const queued = { notify: { method: "_fuigo/queue/changed", params: { entries: [{ id: "interject-fallback-1" }] } } };
+    const { adapter } = await start([chunk(50), { gate: finishPrompt, together: [queued, endTurn(0)] }],
+      { environment: { FAKE_ACP_INTERJECT: "fallback", FAKE_ACP_FALLBACK_STALL: "tool" } });
     await recorder!.until((e) => e.type === "content.delta", 10_000);
     expect(await adapter.steer!("fhang", "also the totals", steerFence("fhang", "also the totals"))).toBe("delivered");
+    writeFileSync(finishPrompt, "");
+    await recorder!.until((e) => e.type === "item.started" && e.itemId === "fb-tool-1", 10_000);
+    clock.now = 1499;
+    expect(clock.watch?.check({ paused: false, toolsRunning: true })).toBeNull();
+    clock.now = 1500;
     const done = await completed();
     expect(done).toMatchObject({ ok: false, stopReason: "no_first_response" });
     expect(errors()).toEqual(["Fuigo had a tool running for 2 seconds without a word, so the turn was stopped."]);
@@ -252,9 +312,13 @@ describe("stops, other engines", () => {
   }, 20_000);
 
   it("an engine crash before any rule is due: the crash is the one outcome, no watch line after it (test 15)", async () => {
+    const clock = { now: 0 };
+    watchClock = clock;
     await start([chunk(50), { at: 300, exit: 3 }]);
+    await recorder!.until(event => event.type === "content.delta", 10_000);
     const done = await completed();
     expect(done.stopReason).not.toBe("no_first_response");
+    clock.now = 1500;
     await sleep(1500);
     expect(errors().filter((message) => message.includes("went silent") || message.includes("did not start answering"))).toEqual([]);
     expect(turnsCompleted()).toBe(1);
@@ -357,6 +421,13 @@ describe("routine first connection", () => {
 
   it("rechecks permission to send before the second prompt", async () => {
     const beforeRound = vi.fn(() => { throw new Error("MEMORY_CONTEXT_REVOKED"); });
+    const { prompts } = await start([recovers], { routine: true, beforeRound });
+    const done = await completed();
+    expect([done.ok, prompts(), beforeRound.mock.calls.length, turnsCompleted()]).toEqual([false, 1, 1, 1]);
+  });
+
+  it("does not resend the first prompt when the round requires a fresh answer", async () => {
+    const beforeRound = vi.fn(() => "forget" as const);
     const { prompts } = await start([recovers], { routine: true, beforeRound });
     const done = await completed();
     expect([done.ok, prompts(), beforeRound.mock.calls.length, turnsCompleted()]).toEqual([false, 1, 1, 1]);

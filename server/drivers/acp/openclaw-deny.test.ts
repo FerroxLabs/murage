@@ -178,7 +178,8 @@ else if (args[2] === "sessions.patch") {
       const done = await send({ ...extra, beforeSubmit: () => { expect(order.at(-1)).toBe("guard-done"); order.push("fence"); queueMicrotask(() => order.push("microtask")); } });
       expect(done).toMatchObject({ ok: true });
       expect(order.slice(offset)).toEqual(["guard", "guard-done", "fence", "write", "microtask"]);
-      if (offset === 5) expect(readFileSync(join(scratch, "spawns.jsonl"), "utf8").trim().split("\n")).toHaveLength(1);
+      // OpenClaw is not reused on Windows (acp/core.ts acpPoolingEnabled): there the second turn starts its own process.
+      if (offset === 5) expect(readFileSync(join(scratch, "spawns.jsonl"), "utf8").trim().split("\n")).toHaveLength(process.platform === "win32" ? 2 : 1);
       expect(gw.calls.slice(before).filter(c => c.method === "sessions.patch")).toHaveLength(1);
     }
     expect(order.filter(x => x === "guard")).toHaveLength(6);

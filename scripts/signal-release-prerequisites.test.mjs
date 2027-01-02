@@ -1,6 +1,6 @@
 import { removeTempDirSync } from "../server/testing/cleanup.ts";
-import { gitFixture } from '../server/testing/git-fixture.mjs';
-import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { archiveFixtureFiles, gitFixture } from '../server/testing/git-fixture.mjs';
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -12,19 +12,28 @@ import { parse } from 'yaml';
 import { BROWSER_ASSEMBLY_WORKFLOW, DRAFT_ASSEMBLY_REASON } from './release-assembly-inventory.mjs';
 
 const root = new URL('../', import.meta.url);
+const auditRoot = fileURLToPath(root);
+const archive = !existsSync(join(auditRoot, '.git'));
 let repository;
 const runnerIndex=process.env.RELEASE_AUDIT_INDEX;
 // The supplied index describes this checkout. Nested gitFixture repositories
 // have their own indexes and must never inherit the checkout's path list.
-beforeAll(() => { delete process.env.RELEASE_AUDIT_INDEX; repository = gitFixture(undefined, {contents: false}); }, process.platform === 'win32' ? Math.max(120_000, 150_000) : 120_000);
-afterAll(() => { repository?.dispose(); if(runnerIndex!==undefined)process.env.RELEASE_AUDIT_INDEX=runnerIndex; });
+beforeAll(() => {
+  delete process.env.RELEASE_AUDIT_INDEX;
+  repository = gitFixture(['package.json']);
+}, process.platform === 'win32' ? Math.max(120_000, 150_000) : 120_000);
+afterAll(() => {
+  repository?.dispose();
+  if (runnerIndex !== undefined) process.env.RELEASE_AUDIT_INDEX = runnerIndex;
+});
 const read = file => readFileSync(new URL(file, root), 'utf8');
 const temporary = [];
 afterEach(() => temporary.splice(0).forEach(dir => removeTempDirSync(dir)));
 
-function checkSites(overrides = new Map()) {
-  const files=runnerIndex?readFileSync(runnerIndex,'utf8').split('\0').filter(Boolean):undefined;
-  const report = auditReleaseMutations(repository.root, overrides, files);
+let repositoryReport;
+function checkSites() {
+  const files=runnerIndex?readFileSync(runnerIndex,'utf8').split('\0').filter(Boolean):archive?archiveFixtureFiles(auditRoot):undefined;
+  const report = repositoryReport ??= auditReleaseMutations(auditRoot, new Map(), files, {archive});
   expect(report.errors, JSON.stringify(report.errors)).toEqual([]);
   return report;
 }
@@ -80,6 +89,21 @@ it('the publication owner inventory reconciles with the split jobs: publishDraft
   const publishers = [...new Set(OWNER_JOBS.publishDraft.commands.flatMap(command => [...(running.get(command) ?? [])]))];
   expect(publishers.map(key => [key, jobs[key.split(':')[1]]?.environment]), 'publishDraft jobs').toEqual([['release.yml:publish', 'publish']]);
 }, process.platform === 'win32' ? Math.max(60_000, 150_000) : 60_000);
+
+it('audits interpreter inputs in the archive inventory from their original files', () => {
+  const source = mkdtempSync(join(tmpdir(), 'release-archive-inventory-'));
+  try {
+    mkdirSync(join(source, 'server/testing'), { recursive: true });
+    writeFileSync(join(source, 'server/testing/.git-ls-files.fixture'), 'package.json\0tracked.md\0tracked.md\0');
+    writeFileSync(join(source, 'tracked.md'), 'gh release create v1');
+    const tracked = existsSync(join(source, 'TRACKED.md')) ? 'TRACKED.md' : 'tracked.md';
+    writeFileSync(join(source, 'package.json'), JSON.stringify({ scripts: { scan: `bash ${tracked}; bash other.md` } }));
+    writeFileSync(join(source, 'other.md'), 'gh release create v1');
+    const report = auditReleaseMutations(source, new Map(), archiveFixtureFiles(source), { archive: true });
+    expect(report.files).toBe(2);
+    expect(report.errors).toEqual([expect.objectContaining({ file: 'tracked.md', form: 'gh release mutation' })]);
+  } finally { removeTempDirSync(source); }
+});
 
 it('vendor upload without its isDraft refusal loses assembly classification', () => {
   const original = read(BROWSER_ASSEMBLY_WORKFLOW);

@@ -371,6 +371,15 @@ export function localPickerModel(id: string): { host: string; model: string } | 
   return { host, model };
 }
 
+/** A local catalogue entry alone proves discovery, not that the model answered a test. */
+export function canRecommendModel(models: {
+  default: string;
+  options: readonly { id: string; localServer?: string; localTools?: "pass" | "partial" | "failed" }[];
+}, id = models.default || models.options[0]?.id || ""): boolean {
+  const row = models.options.find(option => option.id === id);
+  return !!id && ((!row?.localServer && !localPickerModel(id)) || row?.localTools === "pass" || row?.localTools === "partial");
+}
+
 /**
  * llama-server names the model it loaded by the path it was handed. On Windows
  * that is `D:\Qwen\models\Qwen3.8-27B-UD-Q4_K_M.gguf`, which is not a usable

@@ -39,7 +39,7 @@ export async function desktopProof() {
 /** `wordForget` (q1026-final): the memory core on and the live word Forget reachable in the server's own process, as
  *  liveforget-fixture.ts does it: the test writes forget-request.json {words, reach}, the server runs the real forgetOne
  *  (memory/forget-one.ts, the call memory/routes.ts makes once its owner gate passed) and writes forget-result.json. */
-export async function startFixture(onCloud: boolean, wordForget = false) {
+export async function startFixture(onCloud: boolean, wordForget = false, watchSessionHost = false) {
   cloud = onCloud;
   fixture = await launchVerificationServer(process.env, undefined, {
     ...(cloud ? { cloud: { publicOrigin: cloudOrigin, bootstrapSecret: "busy-fixture-bootstrap-" + "0".repeat(32) } } : {}),
@@ -47,10 +47,29 @@ export async function startFixture(onCloud: boolean, wordForget = false) {
     import {appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync} from "node:fs";
     import {dirname, join} from "node:path";
     import {pathToFileURL} from "node:url";
-    import {registerHooks} from "node:module";
+    import {enableCompileCache, registerHooks} from "node:module";
     import {setTimeout as wait} from "node:timers/promises";
     const dir=process.env.MURAGE_DATA_DIR;
+    enableCompileCache(join(process.env.TMPDIR, "gateway-node-cache"));
     process.env.MURAGE_MEMCORE=${JSON.stringify(wordForget ? "1" : "0")};
+    if (${JSON.stringify(watchSessionHost && !onCloud)} && process.platform === "win32") {
+      const marker = join(dir, "move-session-host");
+      let moved = false, original;
+      const timer = setInterval(() => {
+        const requested = existsSync(marker);
+        if (requested === moved) return;
+        if (requested) {
+          original = process.env.FUIGO_API_BASE_URL;
+          process.env.FUIGO_API_BASE_URL = "https://models.example.invalid/v1";
+        } else {
+          if (original === undefined) delete process.env.FUIGO_API_BASE_URL;
+          else process.env.FUIGO_API_BASE_URL = original;
+          clearInterval(timer);
+        }
+        moved = requested;
+        writeFileSync(join(dir, moved ? "session-host-moved" : "session-host-restored"), "");
+      }, 50).unref();
+    }
     if (${JSON.stringify(wordForget)}) setInterval(async () => {
       const request = join(dir, "forget-request.json");
       if (!existsSync(request)) return;
@@ -74,8 +93,19 @@ export async function startFixture(onCloud: boolean, wordForget = false) {
     } else cfg.flux={apiKey:["sk","flux","fixture".repeat(4)].join("-")};
     cfg.features={...cfg.features,browser:true};
     process.env.MURAGE_AGENT_BROWSER_PATH=process.execPath;
+    if (${watchSessionHost} && process.platform !== "win32") {
+      writeFileSync(join(dir, "fixture-owner-shell"),
+        '#!/bin/sh\nexport PATH=/usr/bin:/bin\nif [ -f "$HOME/.profile" ]; then . "$HOME/.profile"; fi\nexec /bin/sh -c "$4"\n',
+        { mode: 0o700 });
+    }
     registerHooks({load(url, context, next) {
       const loaded = next(url, context);
+      if (${watchSessionHost} && process.platform !== "win32" && url.endsWith("/server/env-path.ts")) {
+        const source = String(loaded.source);
+        const anchor = "const shell = options.shell ?? accountShell();";
+        if (!source.includes(anchor)) throw new Error("Missing owner shell fixture anchor");
+        return {...loaded, source: source.replace(anchor, "const shell = options.shell ?? " + JSON.stringify(join(dir, "fixture-owner-shell")) + ";")};
+      }
       // The offline test image has the fixture ACP child, while the Cloud image supplies its privileged launcher.
       if (home && ["/cloud-home/turn-process.ts", "/drivers/cli-mount-relay.ts", "/server/procs.ts"].some(path => url.endsWith(path))) {
         return {...loaded, source: String(loaded.source).replaceAll("process.env.MURAGE_CLOUD_ROLE", '"fixture"')};
@@ -125,6 +155,20 @@ export async function startFixture(onCloud: boolean, wordForget = false) {
       writeFileSync(join(dir, "limit-fold-entered"), "");
       while (existsSync(foldHold)) await wait(10);
     };
+    if (home) {
+      const { CliMountRelay } = await import(pathToFileURL(join(process.cwd(), "server/drivers/cli-mount-relay.ts")).href);
+      const finish = CliMountRelay.prototype.finish;
+      const recorded = new WeakSet();
+      CliMountRelay.prototype.finish = function (...args) {
+        return finish.apply(this, args).then(closed => {
+          if (closed && !recorded.has(this)) {
+            recorded.add(this);
+            appendFileSync(join(dir, "fixture-relay-closed.jsonl"), JSON.stringify({ threadId: this.turn.threadId, at: Date.now() }) + "\n");
+          }
+          return closed;
+        });
+      };
+    }
     const { EventBus } = await import(pathToFileURL(join(process.cwd(), "server/harness/bus.ts")).href);
     const publish = EventBus.prototype.publish;
     EventBus.prototype.publish = function (event, source) {

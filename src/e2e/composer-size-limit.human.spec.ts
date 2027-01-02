@@ -146,15 +146,10 @@ async function selectBot(page: Page, who: Bot) {
   //   await sidebar.getByRole("button", { name: new RegExp(`^${who.name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`) }).first().click();
   await sidebar.getByText(who.name, { exact: true }).first().click();
   await expect(composer(page, who)).toBeVisible();
-  await settleIntake(page, who);
-}
-/** Every new bot opens with its setup question. Since 749fe559 a first
- *  message runs as an ordinary turn and a weak match posts no follow-up, so
- *  nothing has to be answered first: the message under test reaches the
- *  engine directly. Waiting for the opening question keeps the page settled. */
-async function settleIntake(page: Page, _who: Bot) {
-  const log = page.locator("main");
-  await expect(log.getByText(/What do you actually want me for\?|Fine, general it is|Right, I'm/).first()).toBeVisible();
+  // A configured bot gets a greeting without a setup question.
+  const [greeting] = (await botState(who)).messages;
+  expect(greeting).toMatchObject({ role: "bot", kind: "text", text: expect.stringMatching(/\S/) });
+  await expect(transcript(page).getByText(greeting.text, { exact: true })).toBeVisible();
 }
 const composer = (page: Page, who: Bot) => page.getByRole("textbox", { name: `Message ${who.name}`, exact: true });
 /** The message bubbles only: the composer sits inside <main> too, and a textarea's value is text. */
@@ -177,7 +172,7 @@ async function harnessSaw(who: Bot) {
   const messages: Array<{ role?: string; text?: string }> = state?.messages ?? [];
   return { busy: Boolean(state?.busy), userMessages: messages.filter((m) => m.role === "user").map((m) => String(m.text ?? "").slice(0, 24)) };
 }
-/** Nothing is sent to answer the setup question any more (see settleIntake). */
+/** Configured bots need no quiz answers. */
 const QUIZ_ANSWERS: string[] = [];
 
 test("a 4 MB typed message is refused on screen with the size and the limit, and the text stays in the box", async ({ page }) => {

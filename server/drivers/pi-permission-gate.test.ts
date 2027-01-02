@@ -967,32 +967,31 @@ it.each([null, "bound"] as const)("a %s mode never accepts a legacy editor allow
 });
 
 // Test the real disconnected handler against the authority, independently of table verdicts.
-it('Pi offline differential: every visible case agrees with the approved checker', async () => {
- const differences: {missing:boolean;id:string;gate:boolean;approved:boolean}[]=[];
- const registry=new RootRegistry();
- registry.replace('bot:differential:cwd',[project]);
- const inventory=join(root,'differential-context.json');
- const context={home:homedir(),project};
- writeInventory(inventory, context, registry.snapshot());
- let compared=0;
- for(const missing of [false,true]) {
-  if(missing)delete process.env.MURAGE_PI_GATE;else process.env.MURAGE_PI_GATE=SECRET;
-  process.env.MURAGE_PI_NO_LIMITS='1';
-  process.env.MURAGE_PI_WIPE_CONTEXT_FILE=inventory;
-  const on=new Map<string,Handler>();
-  process.env.MURAGE_PI_WIPE_CONTEXT_FILE ??= join(root, 'default-context');
-  piPermissionGate({on:(name:string,handler:Handler)=>on.set(name,handler)} as never);
-  for(const {id,command} of visibleWipeCases) {
-   const text=command.replaceAll('/fixture/home',homedir());
-   const result=await on.get('tool_call')!({toolName:'bash',input:{command:text}},{cwd:project,hasUI:false,ui:{}});
-   const gate=result?.block===true,approved=wipeBreaker(text,{...context,cwd:project,platform:process.platform,env:process.env,registry})!==null;
-   if(gate!==approved)differences.push({missing,id,gate,approved});
-   compared++;
-  }
- }
- console.info(JSON.stringify({kind:'pi-offline-differential',cases:visibleWipeCases.length,compared,differences}));
- expect(differences).toEqual([]);
-});
+const casesPerBatch = 64;
+for (let start = 0; start < visibleWipeCases.length; start += casesPerBatch) {
+  const cases = visibleWipeCases.slice(start, start + casesPerBatch);
+  it.each([false, true])(`Pi offline differential: ${cases[0]!.id} to ${cases.at(-1)!.id}, missing secret=%s`, async missing => {
+    const registry = new RootRegistry();
+    registry.replace('bot:differential:cwd', [project]);
+    const inventory = join(root, 'differential-context.json');
+    const context = { home: homedir(), project };
+    writeInventory(inventory, context, registry.snapshot());
+    if (missing) delete process.env.MURAGE_PI_GATE;
+    else process.env.MURAGE_PI_GATE = SECRET;
+    process.env.MURAGE_PI_NO_LIMITS = '1';
+    process.env.MURAGE_PI_WIPE_CONTEXT_FILE = inventory;
+    const on = new Map<string, Handler>();
+    try {
+      piPermissionGate({ on: (name: string, handler: Handler) => on.set(name, handler) } as never);
+      for (const { id, command } of cases) {
+        const text = command.replaceAll('/fixture/home', context.home);
+        const result = await on.get('tool_call')!({ toolName: 'bash', input: { command: text } }, { cwd: project, hasUI: false, ui: {} });
+        const approved = wipeBreaker(text, { ...context, cwd: project, platform: process.platform, env: process.env, registry }) !== null;
+        expect.soft(result?.block === true, id).toBe(approved);
+      }
+    } finally { delete process.env.MURAGE_PI_NO_LIMITS; }
+  });
+}
 
 it.each([
  ['powershell-home','pwsh -Command Remove-Item -Recurse -Force "$HOME/*"',true],

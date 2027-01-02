@@ -57,13 +57,13 @@ it('review: dropping siblings restores a complete bounded glob query', () => {
   for (let index = 0; index < 257; index++) registry.replace('bot:fixture-' + index + ':cwd', ['/projects/unrelated-' + index]);
   // MAIN RULING 1115-DIGEST-ADOPTED G1: bounded arrays and complete subtree inventory are separate contracts.
   expect(registry.protectedChildren('/projects')).toHaveLength(256);
-  expect(registry.protectedSubtreeChildren('/projects').sort()).toEqual(
+  expect([...registry.protectedSubtreeChildren('/projects')].sort()).toEqual(
     Array.from({ length: 257 }, (_, index) => '/projects/unrelated-' + index).sort());
   // MAIN RULING 1115-C4D2-GROK H2 supersedes G1: overflow must fail closed even without a matching child.
   expect(wipeBreaker('rm -rf /projects/target*', { ...context, registry })).toBeTruthy();
   registry.drop('bot:fixture-256:cwd');
   expect(registry.protectedChildren('/projects')).toHaveLength(256);
-  expect(registry.protectedSubtreeChildren('/projects').sort()).toEqual(
+  expect([...registry.protectedSubtreeChildren('/projects')].sort()).toEqual(
     Array.from({ length: 256 }, (_, index) => '/projects/unrelated-' + index).sort());
   expect(wipeBreaker('rm -rf /projects/target*', { ...context, registry })).toBeNull();
 });

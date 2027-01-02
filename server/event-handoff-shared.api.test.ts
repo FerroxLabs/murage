@@ -189,10 +189,11 @@ describe("an event run that hands work to a bot shared from another team", () =>
     const foreign = await status(targetTurn.token, target.id, targetTurn.threadId);
     expect(foreign.status).toBe(403);
     expect(((await foreign.json()) as { error: string }).error).toBe("that task belongs to a different conversation");
-    // An unregistered task takes the consuming route's context-free refusal before status lookup.
+    // No record of that id: the status route answers this one check.
     const unknown = await fetch(`${fixture.info.url}/api/internal/delegations/nothing-here-1?fromBotId=${asker.id}&fromThreadId=${run.turn.threadId}&wait_ms=0`, { headers: { authorization: `Bearer ${run.turn.token}` } });
-    expect(unknown.status).toBe(409);
-    expect(await unknown.text()).toBe("I stopped this turn because some of its context is no longer available.");
+    expect(unknown.status).toBe(404);
+    expect(((await unknown.json()) as { error: string }).error).toContain("unknown task id");
+    expect((await status(run.turn.token, asker.id, run.turn.threadId)).status, "the turn that asked goes on").toBe(200);
     abort.abort(); await asking;
     for (const tag of ["G", "H"]) writeFileSync(dataFile("gate" + tag), "go");
   }, 180_000);

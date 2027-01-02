@@ -1,4 +1,5 @@
 import { spawnBoundProxy } from "./testing/bound-proxy-fixture.ts";
+import { createInterface } from "node:readline";
 import { createServer } from "node:http";
 import { existsSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -63,3 +64,58 @@ process.stdout.write=function(chunk,...args){
     }
   } finally { child.kill("SIGTERM"); await closed; await new Promise<void>(resolve => server.close(() => resolve())); removeTempDirSync(root); }
 }, 30000);
+it.each([
+  ["memory", "drivers/memory-proxy", "thread_list", null, /object/i],
+  ["computer", "computer-proxy", "scroll", {}, /direction/],
+  ["connectors", "connector-proxy", "save", { target: null }, /target/],
+  ["connectors", "connector-proxy", "served_tool", {}, /target/],
+  ["hostComputer", "drivers/host-computer-proxy", "served_tool", {}, /target/],
+  ["unifiedBrowser", "drivers/unified-browser-proxy", "served_tool", {}, /target/],
+] as const)("refuses broken arguments before dispatch on %s (%s, %s)", async (role, file, name, args, reason) => {
+  const calls: string[] = [];
+  const server = createServer(async (req, res) => {
+    let raw = "";
+    for await (const chunk of req) raw += chunk;
+    const rpc = raw ? JSON.parse(raw) : {};
+    if (rpc.method === "murage/floor-read") return res.end(JSON.stringify({ climb: false }));
+    if (role === "computer" && req.url === "/") return res.end(JSON.stringify({ held: false, helpOpen: false }));
+    if (rpc.method === "tools/call" || !rpc.method) calls.push(req.url!);
+    if (role === "computer") return res.end(JSON.stringify({ exitCode: 0, stdout: "", stderr: "" }));
+    const result = rpc.method === "tools/list"
+      ? { tools: [{ name, description: "Offline fixture", inputSchema: { type: "object", properties: { target: { type: "object" } }, required: ["target"] } }] }
+      : rpc.method === "initialize" ? { protocolVersion: "2024-11-05", capabilities: { tools: {} } }
+      : { content: [{ type: "text", text: "ran" }] };
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(JSON.stringify(rpc.jsonrpc ? { jsonrpc: "2.0", id: rpc.id, result } : result));
+  });
+  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+  const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  const child = await spawnBoundProxy(role, process.execPath, [fileURLToPath(new URL(file + ".ts", import.meta.url))], {
+    env: { PATH: process.env.PATH, MURAGE_CONTROL_URL: base, MURAGE_HARNESS_URL: base, MURAGE_CONNECTOR_UPSTREAM_URL: base,
+      MURAGE_CONTROL_TOKEN: "fixture", MURAGE_MEMORY_TOKEN: "fixture", MURAGE_BOT_ID: "fixture", MURAGE_THREAD_ID: "fixture",
+      MURAGEBOX_BOX_API: base, MURAGEBOX_BOX_ID: "fixture", MURAGEBOX_TOKEN: "fixture" },
+  });
+  const closed = new Promise<void>(resolve => child.once("close", () => resolve()));
+  const frames = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+  const send = async (id: number, method: string, params = {}) => {
+    child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n");
+    for (;;) {
+      const line = await frames.next();
+      if (line.done) throw new Error("Proxy closed before answering");
+      const frame = JSON.parse(line.value);
+      if (frame.id === id) return frame.result;
+    }
+  };
+  try {
+    await send(1, "initialize");
+    const listed = await send(2, "tools/list");
+    expect(listed.tools.map((tool: { name: string }) => tool.name)).toContain(name);
+    calls.length = 0;
+    const reply = await send(3, "tools/call", { name, arguments: args });
+    expect({ calls, reply }).toMatchObject({ calls: [], reply: { isError: true, content: [{ text: expect.stringMatching(reason) }] } });
+  } finally {
+    child.kill("SIGTERM");
+    await closed;
+    await new Promise<void>(resolve => server.close(() => resolve()));
+  }
+});

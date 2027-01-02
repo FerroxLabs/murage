@@ -37,6 +37,7 @@
 // (the Electron engine) and real Safari 26.3 / WebKit 605.1.15 both refuse
 // ogg and both accept `audio/webm;codecs=opus`. See the container table
 // below for what this route therefore has to accept.
+import { fluxCheckLine } from "../../shared/flux-refusal-copy.ts";
 import type { IncomingMessage, ServerResponse } from "node:http";
 
 import type { CleanupRunner } from "./dictation-cleanup-route.ts";
@@ -110,6 +111,8 @@ const FAILURES: Record<TranscriptionFailure, { status: number; message: string }
   key: { status: 409, message: "Add a Flux key in Settings on the computer." },
   unavailable: { status: 409, message: "Voice typing is not switched on for this account." },
   premium: { status: 402, message: "Check this provider’s plan and billing limits for voice typing." },
+  unresolved: { status: 402, message: fluxCheckLine("unresolved") },
+  creditReview: { status: 402, message: fluxCheckLine("creditReview") },
   budget: { status: 402, message: "This Flux key has reached its budget." },
   auth: { status: 401, message: "The provider rejected that key. Paste a fresh one in Settings on the computer." },
   too_large: { status: 413, message: "That recording is too long. Keep it under 8MB." },
@@ -149,11 +152,8 @@ export const DEFAULT_MODEL: TranscriptionModel = "flux-voice-fast";
  * and transcription is billed by the second on the workspace's key. So the
  * shipped "one clip, 8MB" check bounded the UPLOAD and left the BILL open.
  *
- * The client stops itself at two minutes (`PushToTalk.MAX_CLIP_MS`), and the
- * most generous realistic MediaRecorder audio bitrate is 128kbps — so the
- * largest clip a real person can produce is about 1.9MB. Four megabytes is
- * more than double that: no normal user can reach it, and it halves what a
- * single accepted request can possibly cost.
+ * Capture targets 24 kbit/s and monitors actual bytes. Enforce the upload
+ * ceiling independently for every client, including file attachments.
  */
 export const MAX_CLIP_BYTES = 4 * 1024 * 1024;
 

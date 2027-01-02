@@ -48,7 +48,7 @@ function fakeServerFactory(busyPorts = []) {
   return { create, servers, deliver };
 }
 
-function harness({ tokenReplies = [], env = {}, busyPorts = [] } = {}) {
+function harness({ tokenReplies = [], env = {}, busyPorts = [], setTimer } = {}) {
   let document = { unrelatedCredential: "PRESERVE_ME" };
   const state = createSecureCredentialState(document, async next => { document = structuredClone(next); });
   const events = [], published = [], opened = [], posts = [];
@@ -72,10 +72,21 @@ function harness({ tokenReplies = [], env = {}, busyPorts = [] } = {}) {
     createServer: servers.create,
     fetch, env: { DISPLAY: ":0", ...env }, platform: "darwin",
     now: () => clock, randomId: () => `rev-${++ids}`,
-    setTimeout: () => ({ unref() {} }), clearTimeout: () => {},
+    setTimeout: setTimer ?? (() => ({ unref() {} })), clearTimeout: () => {},
   });
   return { signIn, events, published, opened, posts, servers, document: () => document, tick: ms => { clock += ms; } };
 }
+
+for (const provider of ["chatgpt", "supergrok"]) test(provider + " allows 25 minutes for the browser to return", async () => {
+  let wait;
+  const h = harness({ setTimer: (fn, ms) => { wait = { fn, ms }; return { unref() {} }; } });
+  const result = h.signIn.start(provider);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(h.opened.length, 1);
+  assert.equal(wait.ms, 25 * 60_000);
+  wait.fn();
+  assert.deepEqual(await result, { ok: false, error: "timeout" });
+});
 
 async function signInChatGpt(h) {
   h.posts.length = 0;

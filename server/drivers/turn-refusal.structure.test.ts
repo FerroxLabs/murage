@@ -70,7 +70,7 @@ describe("turn-refusal structure", () => {
     expect(canceller.slice(0, canceller.indexOf("\n      };"))).toContain("...idleRefusal(String(msg.method))");
     // CLOSE-STOP-1014 puts the stop-end line first; stopWins is false on a refused turn, so the refusal still settles before a clean end
     // MAIN RULING INT-CONFLICT-DEFAULT 628bc2fabe / 95013190afb: retain the optional terminal provenance argument while checking refusal in the first four statements.
-    expect(firstLines('const settle = async (ok: boolean, stopReason: string | null, terminalSite?: "turn_completed" | "held_done"): Promise<void> => {', 5)).toMatch(/if \(turnOwner\.fenced\) \{ ok = false; stopReason = "memory-refused"; \}[\s\S]*refusal\.refused/);
+    expect(firstLines('const settle = async (ok: boolean, stopReason: string | null, terminalSite?: "turn_completed" | "held_done"): Promise<void> => {', 5)).toMatch(/if \(fencedOf\(turnOwner\)\) \{ ok = false; stopReason = "memory-refused"; \}[\s\S]*refusal\.refused/);
     // (G1a P1: a claimed refusal's own line, which can only end the turn refused, is the one statement added before it)
     expect(firstLines('case "item/started": {', 2)).toMatch(/refusal\.noteStarted\(\)/);
     // every card's finish turns a late allow into a deny before anything else
@@ -108,6 +108,6 @@ describe("turn-refusal structure", () => {
     expect(code).toMatch(/if \(hookGate && !refusal\.hookLive\) void proveLiveness\(\)\.then\(\(\) => \{ if \(!abandoned\) return handleServerRequest\(msg, "codex\.dispatch\.gated"\); \}\);\s*else void handleServerRequest\(msg\);/);
     // every clean end waits for the proof; only the user's Stop (the process is killed: not a clean end of engine work) does not (F4 design 2a).
     // A Stop that comes in while the clean end waits wins (STOP1); otherwise an unproven hook ends it as the refusal, never clean.
-    expect(code).toMatch(/if \(ok && hookGate && !refusal\.hookLive && !\(stopRequested && stopReason === "cancelled"\)\) \{\s*const live = await gate\.cleanupStep\(entry, proveLiveness\(\)\);\s*if \(state\.settled\) return;\s*if \(turnOwner\.fenced\) return settle\(false, "memory-refused"\);\s*if \(stopWins\(stopReason\)\) \[ok, stopReason\] = stopEnd\(\);\s*else if \(!live\) return;\s*\}/);
+    expect(code).toMatch(/if \(ok && hookGate && !refusal\.hookLive && !\(stopRequested && stopReason === "cancelled"\)\) \{\s*const live = await gate\.cleanupStep\(entry, proveLiveness\(\)\);\s*if \(state\.settled\) return;\s*if \(fencedOf\(turnOwner\)\) return settle\(false, "memory-refused"\);\s*if \(stopWins\(stopReason\)\) \[ok, stopReason\] = stopEnd\(\);\s*else if \(!live\) return;\s*\}/);
   });
 });

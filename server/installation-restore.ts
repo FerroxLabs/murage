@@ -3,20 +3,21 @@ import { ledgerDamaged } from "./memory/ledger-read.ts";
 import { carryRestoredMemoryDeletions, memoryLedgerWatermark, mergeDestinationMemoryDeletions } from "./memory/restore.ts";
 import { carryCoreForgets, CORE_FORGETS_BACKUP_SUPPORT_ADVICE, CORE_FORGETS_SUPPORT_ADVICE, coreForgetsRefusal } from "./memcore/restore-forgets.ts";
 import { mergeDestinationHighLevelMarks } from "./highlevel/thread-marks-restore.ts";
+import { clearAlarmConsent } from "./phones/alarm-consent.ts";
 import { carrySharedMark } from "./phones/shared-mark.ts";
 import { detachRestoredLedgerAccounts, mergeDestinationConnectedLedger } from "./connected-app-journal.ts";
 import { type DatabaseSync, openSqlite } from "./sqlite-open.ts";
 import { randomUUID } from "node:crypto";
 import { writeFileSync } from "./counted-fs.ts";
-import { closeSync, fsyncSync, linkSync, lstatSync, openSync, readFileSync, rmSync, unlinkSync } from "node:fs";
+import { closeSync, fsyncSync, linkSync, lstatSync, openSync, readFileSync, renameSync, rmSync, unlinkSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, sep } from "node:path";
 import { z } from "zod";
 import { acquireDataDirLease, acquireDataDirLeaseForProcess, dataDirLeasePaths } from "../electron/data-dir-lease.mjs";
 import { RESTORE_REVIEW_FILE, readRestoreReview, assertRestoreReviewed } from "../electron/restore-review.mjs";
-import { renameWithRetry, writeFileAtomic } from "./atomic.ts";
+import { isWindowsRenameBusy, renameWithRetry, writeFileAtomic } from "./atomic.ts";
 import { InstallationSnapshotError } from "./installation-database-snapshot.ts";
-import { prepareInstallationRestore } from "./installation-restore-preparation.ts";
+import { prepareInstallationRestore, type RecoveryProjection } from "./installation-restore-preparation.ts";
 
 type Phase = "prepared" | "original-renamed" | "original-moved" | "candidate-renamed" | "candidate-installed";
 const identitySchema = z.object({ dev: z.string().regex(/^\d+$/), ino: z.string().regex(/^\d+$/) }).strict();
@@ -37,7 +38,7 @@ function syncParent(path: string) {
   try { fsyncSync(fd); } finally { closeSync(fd); }
 }
 function rootPaths(dataDir: string) {
-  const paths = dataDirLeasePaths(dataDir);
+  const paths = dataDirLeasePaths(dataDir, "RESTORE_DATA_FOLDER_MISSING");
   const root = paths.canonicalDataDir;
   const home = dataDirLeasePaths(homedir()).canonicalDataDir;
   const cwd = dataDirLeasePaths(process.cwd()).canonicalDataDir;
@@ -75,19 +76,36 @@ function publishJournal(path: string, value: Journal) {
   finally { unlinkSync(temporary); }
   syncParent(path);
 }
-function move(from: string, to: string) {
-  if (entry(to)) fail("RESTORE_PATH_ALREADY_EXISTS");
-  const original = entry(from);
-  if (!original?.isDirectory() || original.isSymbolicLink()) fail("UNSAFE_RESTORE_DIRECTORY");
-  // Windows: a scanner still reading a file just written in the folder refuses the move for a moment. Without the retry that ended a
-  // restore half way (RESTORE_INTERRUPTED_REQUIRES_ROLLBACK).
-  renameWithRetry(from, to);
+// A Windows scanner can hold a whole folder longer than an individual save. Only the offline recovery worker waits this long.
+const RESTORE_FOLDER_WAIT_MS = 2000;
+const folderDelays = Array<number>(RESTORE_FOLDER_WAIT_MS / 100).fill(100);
+export function moveRestoreDirectory(from: string, to: string, undoRequired = false, checkOriginal?: () => void) {
+  let original: ReturnType<typeof directoryIdentity> | undefined;
+  try {
+    renameWithRetry(from, to, () => {
+      if (entry(to)) fail("RESTORE_PATH_ALREADY_EXISTS");
+      checkOriginal?.();
+      const current = directoryIdentity(from);
+      original ??= current;
+      if (current.dev !== original.dev || current.ino !== original.ino) fail("UNSAFE_RESTORE_DIRECTORY");
+      renameSync(from, to);
+    }, undefined, undefined, folderDelays);
+  } catch (cause) {
+    if (!isWindowsRenameBusy(cause)) throw cause;
+    throw new InstallationSnapshotError(undoRequired ? "RESTORE_FOLDER_BUSY_UNDO" : "RESTORE_FOLDER_BUSY", { cause });
+  }
   syncParent(to);
 }
 function directoryIdentity(path: string) {
   const stat = lstatSync(path, { bigint: true });
   if (!stat.isDirectory() || stat.isSymbolicLink()) fail("UNSAFE_RESTORE_DIRECTORY");
   return { dev: String(stat.dev), ino: String(stat.ino) };
+}
+function restoreOriginal(path: string, expected?: string) {
+  let identity;
+  try { identity = directoryIdentity(path); } catch { fail("RESTORE_DATA_FOLDER_MISSING"); }
+  if (expected !== undefined && expected !== `${identity.dev}:${identity.ino}`) fail("RESTORE_DATA_FOLDER_MISSING");
+  return identity;
 }
 function isOriginal(path: string, journal: Journal) {
   if (!entry(path) || !journal.originalIdentity) return false;
@@ -104,31 +122,39 @@ function assertCandidate(path: string, id: string) {
 /** Commit an explicitly hash-bound archive into a stopped installation.
  * Both old and restored directories are retained on failure; an active
  * journal blocks startup until rollback. Never activates agents. */
-export async function restoreInstallation(dataDir: string, archive: string, expectedSha256: string, options: { checkpoint?: (phase: Phase) => void | Promise<void>; requireNew?: boolean; preparationParent?: string } = {}) {
+export async function restoreInstallation(dataDir: string, archive: string, expectedSha256: string, options: { checkpoint?: (phase: Phase) => void | Promise<void>; requireNew?: boolean; originalIdentity?: string; preparationParent?: string; projection?: RecoveryProjection } = {}) {
   if (!/^[a-f0-9]{64}$/.test(expectedSha256)) fail("ARCHIVE_HASH_REQUIRED");
   const paths = rootPaths(dataDir);
+  // An interrupted move can leave only the journal at the original location.
+  if (entry(paths.journal)) fail("INTERRUPTED_RESTORE_REQUIRES_ROLLBACK");
+  const originalIdentity = options.requireNew ? null : restoreOriginal(paths.root, options.originalIdentity);
+  const checkTarget = () => {
+    if (originalIdentity) restoreOriginal(paths.root, `${originalIdentity.dev}:${originalIdentity.ino}`);
+    else if (entry(paths.root)) fail("RESTORE_NEW_TARGET_REQUIRED");
+  };
   const lease = acquireDataDirLeaseForProcess(paths.root);
   let inspection: string | undefined;
+  let busy: InstallationSnapshotError | undefined;
   let journalCreated = false;
   let candidate: string | undefined;
   try {
-    if (options.requireNew && entry(paths.root)) fail("RESTORE_NEW_TARGET_REQUIRED");
+    checkTarget();
     if (entry(paths.journal)) fail("INTERRUPTED_RESTORE_REQUIRES_ROLLBACK");
     if (entry(join(paths.root, RESTORE_REVIEW_FILE))) {
       if (readRestoreReview(paths.root)?.status !== "reviewed") fail("RESTORE_ALREADY_REQUIRES_REVIEW");
       assertRestoreReviewed(paths.root);
     }
-    // Internal encrypted-Windows join: extract beneath its native private root,
-    // then retain that candidate's ACL through existing same-volume moves.
+    // Encrypted restores stay beneath the private root and keep its ACL through same-volume moves.
+    if (options.projection && !options.preparationParent) fail("INVALID_PRIVATE_RESTORE_PARENT");
     const preparationParent = options.preparationParent === undefined ? dirname(paths.root) : dataDirLeasePaths(options.preparationParent).canonicalDataDir;
     if (options.preparationParent !== undefined && (!options.requireNew || preparationParent !== dataDirLeasePaths(dirname(archive)).canonicalDataDir || dirname(preparationParent) !== dirname(paths.root))) fail("INVALID_PRIVATE_RESTORE_PARENT");
-    const prepared = await prepareInstallationRestore(archive, preparationParent);
+    const prepared = await prepareInstallationRestore(archive, preparationParent, { projection: options.projection, expectedSha256 });
     inspection = prepared.directory;
     if (prepared.sha256 !== expectedSha256) fail("ARCHIVE_HASH_CHANGED");
     const id = randomUUID();
     const tx = transactionPaths(paths.root, id);
-    candidate = tx.candidate;
     const markerPath = join(prepared.stateDirectory, RESTORE_REVIEW_FILE);
+    checkTarget();
     const marksRetained = mergeDestinationHighLevelMarks(paths.root, prepared.stateDirectory);
     const sharedMark = carrySharedMark(paths.root, prepared.stateDirectory);
     const memoryRestore = mergeDestinationMemoryDeletions(paths.root, prepared.stateDirectory);
@@ -139,7 +165,9 @@ export async function restoreInstallation(dataDir: string, archive: string, expe
     // The memory core's forgets (memcore/restore-forgets.ts): a note, phrase or call row the installation being replaced forgot through the
     // core is forgotten in the restored copy too; a carry that cannot finish refuses this restore before anything moves.
     let coreForgets: ReturnType<typeof carryCoreForgets>;
-    try { coreForgets = carryCoreForgets(paths.root, prepared.stateDirectory); }
+    const skippedDatabases = new Set<string>();
+    if (memoryRestore.history === "backup-only") skippedDatabases.add(join(paths.root, "messages.db"));
+    try { coreForgets = carryCoreForgets(paths.root, prepared.stateDirectory, undefined, skippedDatabases); }
     catch (cause) { throw coreForgetsRefusal(cause, "restore"); }
     if (coreForgets.phrases || coreForgets.owed || coreForgets.notes || coreForgets.records) marker.modifications.push({component:"memcore.db",action:`Memory core: ${coreForgets.phrases} forgotten phrases, ${coreForgets.owed} unfinished forgets, ${coreForgets.notes} forgotten notes and ${coreForgets.records} forgotten older memories from the installation being replaced kept forgotten`});
     // Unknown-outcome app actions of the installation being replaced keep blocking their repeats.
@@ -148,21 +176,23 @@ export async function restoreInstallation(dataDir: string, archive: string, expe
     // New credentials are made on restore, so these records follow the bot until the same action is resolved.
     detachRestoredLedgerAccounts(prepared.stateDirectory);
     writeFileAtomic(markerPath, JSON.stringify({ ...marker, transactionId: id }) + "\n", { mode: 0o600 });
-    move(prepared.stateDirectory, tx.candidate);
-    if (options.requireNew && entry(paths.root)) fail("RESTORE_NEW_TARGET_REQUIRED");
-    const originalIdentity = entry(paths.root) ? directoryIdentity(paths.root) : null;
+    moveRestoreDirectory(prepared.stateDirectory, tx.candidate);
+    candidate = tx.candidate;
+    checkTarget();
+    // The same drive can return after the carry saw no database.
+    for (const file of skippedDatabases) if (entry(file)) fail("RESTORE_DATA_FOLDER_MISSING");
     const journal: Journal = { version: 1, id, archiveSha256: expectedSha256, snapshotId: prepared.manifest.snapshotId, hadOriginal: originalIdentity !== null, originalIdentity, phase: "prepared" };
     publishJournal(paths.journal, journal);
     journalCreated = true;
     await options.checkpoint?.("prepared");
-    if (journal.hadOriginal) move(paths.root, tx.previous);
+    if (journal.hadOriginal) moveRestoreDirectory(paths.root, tx.previous, true, checkTarget);
     await options.checkpoint?.("original-renamed");
     journal.phase = "original-moved";
     writeFileAtomic(paths.journal, JSON.stringify(journal) + "\n", { mode: 0o600 }); syncParent(paths.journal);
     await options.checkpoint?.("original-moved");
     // The exclusive installation lease excludes live writers; keep the previous directory intact.
     removeMessageSearchFiles(tx.candidate);
-    move(tx.candidate, paths.root);
+    moveRestoreDirectory(tx.candidate, paths.root, true);
     await options.checkpoint?.("candidate-renamed");
     journal.phase = "candidate-installed";
     writeFileAtomic(paths.journal, JSON.stringify(journal) + "\n", { mode: 0o600 }); syncParent(paths.journal);
@@ -171,13 +201,18 @@ export async function restoreInstallation(dataDir: string, archive: string, expe
     renameWithRetry(paths.journal, tx.receipt); syncParent(tx.receipt);
     return { status: "restored-review-required" as const, snapshotId: journal.snapshotId, archiveSha256: expectedSha256, previousDataDir: journal.hadOriginal ? tx.previous : null, receipt: tx.receipt, activationAvailable: false as const };
   } catch (error) {
+    if (error instanceof InstallationSnapshotError && (error.code === "RESTORE_FOLDER_BUSY" || error.code === "RESTORE_FOLDER_BUSY_UNDO")) busy = error;
     // Publishing may succeed before its directory fsync fails. Never remove
     // candidate data while an externally visible journal can refer to it.
     if (!journalCreated && !entry(paths.journal) && candidate && entry(candidate)) rmSync(candidate, { recursive: true, force: true });
     throw error instanceof InstallationSnapshotError ? error : new InstallationSnapshotError(journalCreated ? "RESTORE_INTERRUPTED_REQUIRES_ROLLBACK" : "RESTORE_PREPARATION_FAILED");
   } finally {
     try { if (inspection) rmSync(inspection, { recursive: true, force: true }); }
-    finally { lease.release(); }
+    catch (cleanupError) {
+      // A held file can block cleanup too. Keep the recovery instructions and report the leftover private folder.
+      if (!busy) throw cleanupError;
+      Object.assign(busy, { retainedDirectory: inspection, cleanupError });
+    } finally { lease.release(); }
   }
 }
 
@@ -192,6 +227,7 @@ function dropUndoNotice(previous: string, journal: Journal): void {
     if (!st?.isFile() || st.isSymbolicLink()) return;
     db = openSqlite(path, {timeout:1000});
     db.exec("DROP TABLE IF EXISTS restore_boot_wait");
+    clearAlarmConsent(db);
   } catch (cause) {throw new InstallationSnapshotError(ledgerDamaged(cause) ? "RESTORE_UNDO_ORIGINAL_DAMAGED" : "RESTORE_ROLLBACK_FAILED", {path: "messages.db", cause});}
   finally {db?.close();}
 }
@@ -353,18 +389,18 @@ export function rollbackInstallationRestore(dataDir: string, options: { checkpoi
         if (!isOriginal(tx.previous, journal)) fail("RESTORE_ORIGINAL_IDENTITY_CHANGED");
         if (entry(paths.root)) {
           assertCandidate(paths.root, journal.id);
-          move(paths.root, tx.retainedCandidate);
+          moveRestoreDirectory(paths.root, tx.retainedCandidate, true);
         }
         options.checkpoint?.("candidate-retained");
         removeMessageSearchFiles(tx.previous);
-        move(tx.previous, paths.root);
+        moveRestoreDirectory(tx.previous, paths.root, true);
         options.checkpoint?.("original-restored");
       // The rename may have completed before the process died. Prove the
       // actual original directory is back instead of trusting journal phase.
       } else if (!isOriginal(paths.root, journal)) fail("RESTORE_ORIGINAL_UNAVAILABLE");
     } else if (entry(paths.root)) {
       assertCandidate(paths.root, journal.id);
-      move(paths.root, tx.retainedCandidate);
+      moveRestoreDirectory(paths.root, tx.retainedCandidate, true);
       options.checkpoint?.("candidate-retained");
     }
     const receipt = `${tx.receipt}.rolled-back`;

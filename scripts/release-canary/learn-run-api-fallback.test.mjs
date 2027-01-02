@@ -36,6 +36,7 @@ it.skipIf(process.platform !== "linux").each([
   });
   // The pager skips absent IDs, so omit them at admission while preserving the stored sources and the production writer.
   const serverProbe = `
+    await import(${JSON.stringify(new URL("../../server/testing/idle-load-preload.mjs", import.meta.url).href)});
     import { registerHooks } from "node:module";
     registerHooks({ load(url, context, next) {
       const loaded = next(url, context);

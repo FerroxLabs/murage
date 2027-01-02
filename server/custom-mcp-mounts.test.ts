@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
 import type { AppConfig } from "./config.ts";
+import { chatCommandLaunch, mountsInChats } from "./mcp-chat-path-test.ts";
 import { buildRemoteMount, customIntegrations, customMountEntries, harnessEnvAllowed, ownerEnvIsRefused } from "./custom-mcp-mounts.ts";
 
 const cfg = (mcpServers: Record<string, unknown>) => ({ mcpServers }) as unknown as AppConfig;
@@ -132,4 +133,10 @@ describe("module hygiene", () => {
       expect(driver, file).not.toContain("isHarnessOwnedMcpEnvName");
     }
   });
+});
+
+it("Settings Test ignores inherited connector definitions", () => {
+  const config = cfg(Object.create({ constructor: { command: "node", args: [] } }));
+  expect.soft(mountsInChats(config, "constructor")).toBe(false);
+  expect(chatCommandLaunch(config, "constructor", { execPath: "node", wipeProxyPath: "wrapper", harnessUrl: "" })).toBeNull();
 });

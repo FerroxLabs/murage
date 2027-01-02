@@ -10,7 +10,7 @@ import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { runInNewContext } from 'node:vm';
 import ts from 'typescript';
-import { expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { FolderTrustStore } from './folder-trust.ts';
 import { folderTrustNoLimitsOwner, folderTrustOwner } from './decision/trust-origin.ts';
 import { removeTempDirSync } from './testing/cleanup.ts';
@@ -28,14 +28,19 @@ it('T-TRUST-F07-route: desktop Cloud execution never reads the own-home decoy', 
   expect(result).toBeNull(); expect(decoy).not.toHaveBeenCalled();
 });
 
-it.each([10, 10_000, 100_000])('T-TRUST-F09-%i: turn assembly does not enumerate saved records', count => {
-  const root = mkdtempSync(join(tmpdir(), 'trust-bounds-'));
-  try {
-    const cwd = join(root, 'workspace'); mkdirSync(cwd);
+describe.each([10, 10_000, 100_000])('%i saved records', count => {
+  let root = '', cwd = '', store: FolderTrustStore;
+  // Writing and loading the records is preparation and has its own limit.
+  beforeAll(() => {
+    root = mkdtempSync(join(tmpdir(), 'trust-bounds-'));
+    cwd = join(root, 'workspace'); mkdirSync(cwd);
     const file = join(root, 'folder-trust.json');
     const folders = Object.fromEntries(Array.from({ length: count }, (_, i) => [join(root, `unrelated-${i}`), { folder: join(root, `unrelated-${i}`), decision: 'reject', source: 'card', decidedAt: i }]));
     writeFileSync(file, JSON.stringify({ version: 1, folders }));
-    const store = new FolderTrustStore(file);
+    store = new FolderTrustStore(file);
+  }, 150_000);
+  afterAll(() => { if (root) removeTempDirSync(root); });
+  it(`T-TRUST-F09-${count}: turn assembly does not enumerate saved records`, () => {
     const scan = { key: cwd, folder: cwd, sources: [] };
     const enumerations = [vi.spyOn(store, 'turnRecords'), vi.spyOn(store, 'plainPickKeys'), vi.spyOn(store, 'list')];
     const result = functionOf('folderTrustForTurn', '/** Full access with', {
@@ -45,7 +50,7 @@ it.each([10, 10_000, 100_000])('T-TRUST-F09-%i: turn assembly does not enumerate
     }, `folderTrustForTurn({adapter:{capabilities:{folderTrust:true,folderTrustGeneration:2}}},${JSON.stringify(cwd)},false)`);
     expect(enumerations.map(spy => spy.mock.calls.length), 'dispatch must use the indexed capability').toEqual([0, 0, 0]);
     expect(JSON.stringify(result).length, 'serialized pool input has a fixed envelope').toBeLessThan(300_000);
-  } finally { removeTempDirSync(root); }
+  });
 });
 
 
@@ -73,7 +78,7 @@ it.each(['scoped', 'legacy'])('T-TRUST-F04-replacement-%s: an old reply callback
   const context: Record<string, any> = {
     proc: {}, child: {}, automaticConfiguration: true, id: 9006, msg: { id: 9006 }, params: { workspace: '/fixture/workspace', scope: 'configAndCommands' }, sources: [],
     automaticChoice: () => ({ outcome: 'reject' }), explicitFolderConsent: () => ({ outcome: 'trust' }), rejectFolderConfiguration: () => ({ outcome: 'reject' }),
-    markFolderTrustUnfit: () => {}, turnHalted: () => false, trustEpochLive: () => true, checkTrustEpoch: () => {},
+    markFolderTrustUnfit: () => {}, noteTrustBasis: () => {}, turnHalted: () => false, trustEpochLive: () => true, checkTrustEpoch: () => {},
     releaseTrustHold: release, noteAutomaticFolderChoice: notice, settle, turn: { noLimits: true }, support: {}, lastCliVersion: null,
     NotModelRequest: (_reason: string, value: unknown) => value,
   };

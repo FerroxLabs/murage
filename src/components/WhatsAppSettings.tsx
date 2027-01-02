@@ -1,12 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { useFrameDraft } from "@/lib/settings-drafts";
-import { useEffect, useRef, useState } from "react";
+import { useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { QRCodeSVG } from "qrcode.react";
 import { sw } from "@/lib/settings-words";
 import { isCloudOrigin } from "@/lib/cloud-workspace";
 import { WHATSAPP_CLOUD_COPY } from "@/lib/channel-credentials";
 import { api } from "@/state/store";
-import { HowThisWorks, InAdvanced, SetupArea } from "./SettingsPrimitives";
+import { HowThisWorks, InAdvanced, SetupArea, Switch } from "./SettingsPrimitives";
+import { RevealedSetting } from "./settings/AdvancedModeCard";
+import { SetRow } from "./settings/SettingRows";
+import type { ChannelReading } from "./settings/pages/ChannelsPage";
 import type { SettingsMode } from "@/lib/settings-mode";
 
 export type WhatsAppLinkState = "idle" | "verifying" | "linking" | "restarting" | "connected" | "retry" | "logged-out" | "conflict" | "blocked";
@@ -141,11 +144,27 @@ export function WhatsAppHowThisWorks({ copy = whatsappCopy(null, false) }: { cop
     <p>{sw("whatsapp.mode.help")}</p>
   </>;
 }
-export function WhatsAppSettings({ mode, arrivalAnchor }: { mode?: SettingsMode; arrivalAnchor?: string | null } = {}) {
+function WhatsAppOption({ slot, rows, children }: { slot: string; rows: boolean; children: ReactNode }) {
+  return rows ? <InAdvanced slot={slot}>{children}</InAdvanced> : <>{children}</>;
+}
+
+export function WhatsAppSettings({ mode, arrivalAnchor, onReading }: {
+  mode?: SettingsMode; arrivalAnchor?: string | null; onReading?: (reading: ChannelReading) => void;
+} = {}) {
   const piped = mode !== undefined;
+  const revealed = useContext(RevealedSetting)?.id;
   const [status, setStatus] = useState<WhatsAppStatus | null>(null);
+  const rows = Boolean(onReading);
+  const [refreshError, setRefreshError] = useState(false);
+  const ingressWriteFailed = status?.ingressWriteFailed === true;
+  const attention = ingressWriteFailed || Boolean(status && status.uncertain + status.rejected + status.needsReview > 0);
+  useEffect(() => {
+    if (refreshError) onReading?.({ connected: null, manage: Boolean(status?.linked || status?.canUnlink), attention, ingressWriteFailed });
+    else if (status) onReading?.({ connected: status.state === "connected" && status.linked && status.enabled,
+      manage: status.linked || status.canUnlink === true, detail: whatsappMessage(status), attention, ingressWriteFailed });
+  }, [status, refreshError, attention, ingressWriteFailed, onReading]);
   const [busy, setBusy] = useState<string | null>(null), [error, setError] = useState<string | null>(null), [notice, setNotice] = useState<string | null>(null);
-  const [refreshError, setRefreshError] = useState(false), [method, setMethod] = useState<"qr" | "code">("qr"), [phone, setPhone] = useState("");
+  const [method, setMethod] = useState<"qr" | "code">("qr"), [phone, setPhone] = useState("");
   const [confirmUnlink, setConfirmUnlink] = useState(false), [allowInput, setAllowInput] = useState(""), [allowError, setAllowError] = useState(false);
   useFrameDraft(allowInput.length > 0);
   const [codes, setCodes] = useState<Record<string, string>>({}), [personFor, setPersonFor] = useState<Record<string, string>>({});
@@ -164,7 +183,8 @@ export function WhatsAppSettings({ mode, arrivalAnchor }: { mode?: SettingsMode;
     catch {
       if (mounted.current && expected === version.current) {
         setError(sw(`whatsapp.error.${action}`) || sw("whatsapp.error.status"));
-        if (action !== "status") try { await refresh(expected); } catch { setRefreshError(true); }
+        if (action === "status") setRefreshError(true);
+        else try { await refresh(expected); } catch { setRefreshError(true); }
       }
     } finally { gate.current = false; if (mounted.current) setBusy(null); }
   };
@@ -227,10 +247,18 @@ export function WhatsAppSettings({ mode, arrivalAnchor }: { mode?: SettingsMode;
   for (const e of groupsFor?.allow ?? []) if (!shownGroups.some(g => g.jid === e.jid)) shownGroups.push({ jid: e.jid, name: e.name ?? sw("whatsapp.groups.saved"), entry: e });
   const off = Boolean(busy) || !status || status.busy;
   const copy = whatsappCopy(status);
+  const modeChoices = settings && <div role="radiogroup" aria-label={sw("whatsapp.mode.title")} className={rows ? "flex flex-wrap gap-x-3" : undefined}>
+    {(["self-chat", "contacts"] as const).map(m => <label key={m} className={checkClass}>
+      <input type="radio" name="whatsapp-mode" checked={settings.mode === m} disabled={off} onChange={() => void saveSettings({ mode: m })} />{m === "self-chat" ? sw("whatsapp.mode.self") : sw("whatsapp.mode.contacts")}</label>)}
+  </div>;
+  const quotes = settings && <select name="whatsapp-quote" aria-label={sw("whatsapp.options.quote")} value={settings.quoteReplies} disabled={off}
+    className={rows ? "min-h-9 rounded-lg border border-ink-secondary bg-card px-3 text-[13px] text-ink" : inputClass} onChange={e => void saveSettings({ quoteReplies: e.target.value as "off" | "groups" | "all" })}>
+    <option value="off">{sw("whatsapp.options.quoteOff")}</option><option value="groups">{sw("whatsapp.options.quoteGroups")}</option><option value="all">{sw("whatsapp.options.quoteAll")}</option>
+  </select>;
 
   return <section aria-labelledby="whatsapp-settings-name" className="min-w-0 rounded-xl border border-hairline/40 bg-card p-4">
     <h3 id="whatsapp-settings-name"className="text-[15px] font-semibold text-ink">{sw("whatsapp.title")}</h3>
-    <p className="mt-1 text-[12px] leading-relaxed text-ink-secondary">{piped ? sw("whatsapp.simple.sentence") : sw("whatsapp.intro")}</p>
+    {!piped && <p className="mt-1 text-[12px] leading-relaxed text-ink-secondary">{sw("whatsapp.intro")}</p>}
     {!piped && <div className="mt-3 rounded-lg bg-inset p-3 text-[12px] leading-relaxed text-ink-secondary">
       <h4 className="text-[13px] font-medium text-ink">{sw("whatsapp.risk.title")}</h4>
       <p className="mt-1">{copy.how}</p><p className="mt-2">{sw("whatsapp.risk.unofficial")}</p>{copy.local && <p className="mt-2">{copy.local}</p>}
@@ -240,7 +268,7 @@ export function WhatsAppSettings({ mode, arrivalAnchor }: { mode?: SettingsMode;
     <p role="status" className="mt-3 text-[12px] font-medium text-ink">{whatsappMessage(status)}</p>
     {status?.setAside && <p className="mt-1 text-[12px] text-ink-secondary">{sw("whatsapp.setAside")}</p>}
     {status?.state === "connected" && <p className="mt-1 text-[12px] text-ink-secondary">{sw("whatsapp.status.chief")}</p>}
-    <SetupArea id="whatsapp-setup-area" mode={mode ?? "advanced"} label={status?.linked || status?.canUnlink ? sw("whatsapp.simple.manage") : sw("whatsapp.simple.setUp")} forceOpen={linkState === "linking" || confirmUnlink} controlAnchor="whatsapp-settings-title" arrivalAnchor={arrivalAnchor} focusFirst={false}>
+    <SetupArea id="whatsapp-setup-area" mode={rows ? "advanced" : mode ?? "advanced"} label={status?.linked || status?.canUnlink ? sw("whatsapp.simple.manage") : sw("whatsapp.simple.setUp")} forceOpen={linkState === "linking" || confirmUnlink || !!status?.linked || revealed === "channels.allow-lists" || revealed === "channels.whatsapp-groups"} controlAnchor="whatsapp-settings-title" arrivalAnchor={arrivalAnchor} focusFirst={false}>
     {piped && <p className="mt-3 text-[12px] text-ink-secondary">{sw("whatsapp.risk.short")}</p>}
     {canLink && <div className="mt-3">
       {method === "code" && <label className="block text-[12px] text-ink-secondary">{sw("whatsapp.link.phone")}
@@ -271,7 +299,7 @@ export function WhatsAppSettings({ mode, arrivalAnchor }: { mode?: SettingsMode;
 
     <div className="mt-3 flex flex-wrap gap-2">
       {canResume && <button type="button" className={buttonClass} disabled={off} onClick={() => void run("resume", async expected => { await api("/api/whatsapp/resume", { method: "POST", body: "{}" }); await refresh(expected); })}>{busy === "resume" ? sw("whatsapp.resuming") : sw("whatsapp.resume")}</button>}
-      <button type="button" className={buttonClass} disabled={Boolean(busy)} onClick={() => void run("status", refresh)}>{sw("whatsapp.refresh")}</button>
+      <button type="button" data-channel-recovery={attention || undefined} className={buttonClass} disabled={Boolean(busy)} onClick={() => void run("status", refresh)}>{sw("whatsapp.refresh")}</button>
       {canUnlink && !confirmUnlink && <button type="button" className={`${buttonClass} text-danger`} disabled={off} onClick={() => setConfirmUnlink(true)}>{sw("whatsapp.unlink")}</button>}
     </div>
     {confirmUnlink && <div role="alertdialog" data-box-exempt="inline confirm inside a section" aria-label={sw("whatsapp.unlink")} className="mt-2 rounded-lg bg-inset p-3 text-[12px] text-ink">
@@ -283,11 +311,11 @@ export function WhatsAppSettings({ mode, arrivalAnchor }: { mode?: SettingsMode;
     </div>}
 
     {status?.linked && settings && <>
-      <h4 className="mt-5 text-[13px] font-medium text-ink">{sw("whatsapp.mode.title")}</h4>
-      <div role="radiogroup" aria-label={sw("whatsapp.mode.title")}>
-        {(["self-chat", "contacts"] as const).map(m => <label key={m} className={checkClass}>
-          <input type="radio" name="whatsapp-mode" checked={settings.mode === m} disabled={off} onChange={() => void saveSettings({ mode: m })} />{m === "self-chat" ? sw("whatsapp.mode.self") : sw("whatsapp.mode.contacts")}</label>)}
-      </div>
+      <WhatsAppOption slot="whatsapp-mode" rows={rows}>
+        {rows ? <SetRow title={sw("whatsapp.mode.title")} actions={modeChoices} /> : <>
+          <h4 className="mt-5 text-[13px] font-medium text-ink">{sw("whatsapp.mode.title")}</h4>{modeChoices}
+        </>}
+      </WhatsAppOption>
       {!piped && <p className="text-[12px] text-ink-secondary">{sw("whatsapp.mode.help")}</p>}
 
       {settings.mode === "contacts" && <>
@@ -304,6 +332,7 @@ export function WhatsAppSettings({ mode, arrivalAnchor }: { mode?: SettingsMode;
         {settings.allowFrom.length >= 200 && <p className="mt-1 text-[12px] text-warning">{sw("whatsapp.allow.full")}</p>}
         </div></InAdvanced>
 
+        <WhatsAppOption slot="allow-lists" rows={rows}>
         <h4 className="mt-5 text-[13px] font-medium text-ink">{sw("whatsapp.pairing.title")}</h4>
         {status.pairing.length === 0 ? <p className="mt-1 text-[12px] text-ink-secondary">{sw("whatsapp.pairing.none")}</p> : <>
           <p className="mt-1 text-[12px] text-ink-secondary">{sw("whatsapp.pairing.help")}</p>
@@ -325,6 +354,7 @@ export function WhatsAppSettings({ mode, arrivalAnchor }: { mode?: SettingsMode;
                 setCodes(c => ({ ...c, [p.id]: "" })); await refresh(expected); if (mounted.current) setNotice(sw("whatsapp.pairing.dismissed"));
               })}>{sw("whatsapp.pairing.dismiss")}</button>
             </div></li>)}</ul></>}
+        </WhatsAppOption>
       </>}
 
       <InAdvanced slot="whatsapp-groups"><div className="rounded-xl bg-card p-4">
@@ -351,23 +381,33 @@ export function WhatsAppSettings({ mode, arrivalAnchor }: { mode?: SettingsMode;
       </>}
       </div></InAdvanced>
 
-      <h4 className="mt-5 text-[13px] font-medium text-ink">{sw("whatsapp.options.title")}</h4>
-      <label className={checkClass}><input type="checkbox" checked={settings.readReceipts} disabled={off} onChange={e => void saveSettings({ readReceipts: e.target.checked })} />{sw("whatsapp.options.receipts")}</label>
-      <label className="block text-[12px] text-ink-secondary">{sw("whatsapp.options.quote")}
-        <select name="whatsapp-quote" value={settings.quoteReplies} disabled={off} className={inputClass} onChange={e => void saveSettings({ quoteReplies: e.target.value as "off" | "groups" | "all" })}>
-          <option value="off">{sw("whatsapp.options.quoteOff")}</option><option value="groups">{sw("whatsapp.options.quoteGroups")}</option><option value="all">{sw("whatsapp.options.quoteAll")}</option></select></label>
+      <WhatsAppOption slot="whatsapp-options" rows={rows}>
+        {rows ? <>
+          <SetRow title={sw("whatsapp.options.receipts")} actions={<Switch className="settings-switch" aria-label={sw("whatsapp.options.receipts")}
+            checked={settings.readReceipts} disabled={off} onClick={() => void saveSettings({ readReceipts: !settings.readReceipts })} />} />
+          <SetRow title={sw("whatsapp.options.quote")} actions={quotes} />
+        </> : <>
+          <h4 className="mt-5 text-[13px] font-medium text-ink">{sw("whatsapp.options.title")}</h4>
+          <label className={checkClass}><input type="checkbox" checked={settings.readReceipts} disabled={off} onChange={e => void saveSettings({ readReceipts: e.target.checked })} />{sw("whatsapp.options.receipts")}</label>
+          <label className="block text-[12px] text-ink-secondary">{sw("whatsapp.options.quote")}{quotes}</label>
+        </>}
+      </WhatsAppOption>
     </>}
 
     </SetupArea>
     {(status?.pending ?? 0) > 0 && <p role="status" className="mt-3 text-[12px] text-ink-secondary">{sw("whatsapp.status.pending")}</p>}
-    {(status?.uncertain ?? 0) > 0 && <p role="alert" className="mt-2 text-[12px] text-warning">{sw("whatsapp.status.uncertain")}</p>}
-    {(status?.rejected ?? 0) > 0 && <p role="alert" className="mt-2 text-[12px] text-warning">{sw("whatsapp.status.rejected")}</p>}
-    {(status?.needsReview ?? 0) > 0 && <p role="alert" className="mt-2 text-[12px] text-warning">{sw("whatsapp.status.needsReview")}</p>}
-    {status?.ingressWriteFailed && <p role="alert" className="mt-2 text-[12px] text-warning">{sw("whatsapp.status.ingress")}</p>}
+    <WhatsAppOption slot="whatsapp-warnings" rows={rows}>
+      {(status?.uncertain ?? 0) > 0 && <p role="alert" className="mt-2 text-[12px] text-warning">{sw("whatsapp.status.uncertain")}</p>}
+      {(status?.rejected ?? 0) > 0 && <p role="alert" className="mt-2 text-[12px] text-warning">{sw("whatsapp.status.rejected")}</p>}
+      {(status?.needsReview ?? 0) > 0 && <p role="alert" className="mt-2 text-[12px] text-warning">{sw("whatsapp.status.needsReview")}</p>}
+      {ingressWriteFailed && <p role="alert" className="mt-2 text-[12px] text-warning">{sw("whatsapp.status.ingress")}</p>}
+    </WhatsAppOption>
     {status?.catchUpTruncated && <p role="status" className="mt-2 text-[12px] text-ink-secondary">{sw("whatsapp.status.catchUp")}</p>}
-    {refreshError && <p role="alert" className="mt-2 text-[12px] text-warning">{sw("whatsapp.error.refreshFailed")}</p>}
-    {error && <p role="alert" className="mt-2 text-[12px] text-danger">{error}</p>}
-    {notice && <p role="status" className="mt-2 text-[12px] text-ink-secondary">{notice}</p>}
+    <WhatsAppOption slot="whatsapp-feedback" rows={rows}>
+      {refreshError && error !== sw("whatsapp.error.status") && <p role="alert" className="mt-2 text-[12px] text-warning">{sw("whatsapp.error.refreshFailed")}</p>}
+      {error && <p role="alert" className="mt-2 text-[12px] text-danger">{error}</p>}
+      {notice && <p role="status" className="mt-2 text-[12px] text-ink-secondary">{notice}</p>}
+    </WhatsAppOption>
     {piped && <HowThisWorks id="whatsapp-how-this-works" mode={mode}><WhatsAppHowThisWorks copy={copy} /></HowThisWorks>}
   </section>;
 }

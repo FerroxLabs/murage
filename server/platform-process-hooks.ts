@@ -5,7 +5,7 @@
 // exactly as it does without this module.
 import type { ChildProcess } from "node:child_process";
 
-export interface ProcessHandleInfo { pid: number; spawnedAt: number; command: string; tag?: string }
+export interface ProcessHandleInfo { pid: number; spawnedAt: number; command: string; tag?: string; localMcpMount?: true }
 
 export interface PlatformProcessHooks {
   /** ANDed with Murage's own stop checks; false or a throw means unconfirmed. */
@@ -32,10 +32,10 @@ const byPid = new Map<number, ProcessHandleInfo>();
 
 /** Record what Murage knows about a process it just spawned. `tag` comes from
  * the spawn env's MURAGE_PROCESS_TAG when it is set. */
-export function recordProcessHandle(child: ChildProcess, command: string, env: NodeJS.ProcessEnv | undefined): ProcessHandleInfo | undefined {
+export function recordProcessHandle(child: ChildProcess, command: string, env: NodeJS.ProcessEnv | undefined, localMcpMount = false): ProcessHandleInfo | undefined {
   if (typeof child.pid !== "number") return undefined;
   const tag = (env ?? process.env).MURAGE_PROCESS_TAG;
-  const info: ProcessHandleInfo = { pid: child.pid, spawnedAt: Date.now(), command, ...(tag ? { tag } : {}) };
+  const info: ProcessHandleInfo = { pid: child.pid, spawnedAt: Date.now(), command, ...(tag ? { tag } : {}), ...(localMcpMount ? { localMcpMount: true } : {}) };
   byChild.set(child, info);
   byPid.set(info.pid, info);
   child.once("close", () => { if (byPid.get(info.pid) === info) byPid.delete(info.pid); });

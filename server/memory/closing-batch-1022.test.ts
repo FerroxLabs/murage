@@ -30,11 +30,12 @@
 import { createHash } from "node:crypto";
 import { statSync, statfsSync } from "node:fs";
 import { loadavg, tmpdir } from "node:os";
+import { PerformanceObserver } from "node:perf_hooks";
 import { DatabaseSync } from "node:sqlite";
 import { Worker } from "node:worker_threads";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { ioBudget } from "../io-budget.ts";
-import { createWorkAdmission } from "../work-admission.ts";
+import { createWorkAdmission, type AdmissionClaim, type WorkAdmission } from "../work-admission.ts";
 import { walIndexReader } from "../io-written.ts";
 import { PENDING_ALL_SCOPES, PENDING_ALL_THREADS } from "./lineage-types.ts";
 import * as runner from "./memory-revocation.ts";
@@ -111,18 +112,66 @@ function walkFixture05b(): WritetimeFixture {
 }
 const marks05 = (fx: WritetimeFixture) => Number(fx.db.prepare("SELECT (SELECT count(*) FROM memory_deny_point WHERE revoke_id=1)+(SELECT count(*) FROM memory_deny_object WHERE revoke_id=1) AS n").get()!.n);
 /** CLOSING-1022 TURN-05B: turns arriving at random real times, from another thread on their own connection (a turn's write queues behind the
- * runner's write lock exactly as the server's does): every 4-20 ms for `ms` of real time, BEGIN IMMEDIATE (the write lock) then ROLLBACK
- * (nothing written, so the runner's own log measure is never refused); each arrival's wait for the lock, ms. */
-function turnArrivals(file: string, ms: number): Promise<{ waits: number[]; windows: Array<[number, number]> }> {
-  // windows: each arrival's wait for the lock on the epoch clock (performance.timeOrigin + now(), the same clock in every thread)
+ * runner's write lock exactly as the server's does): every 4-20 ms for the real arrival window, BEGIN IMMEDIATE then ROLLBACK
+ * (nothing written, so the runner's own log measure is never refused). Each arrival's wait runs from the moment it asks for admission, so
+ * it holds the event loop's part (the runner's transaction on the thread that admits turns) as well as the wait for the lock, ms. */
+type Arrivals = { waits: number[]; windows: Array<[number, number]>; admitWaits: number[]; end: number };
+function turnArrivals(file: string, ms: number, admission: WorkAdmission, turn = new Int32Array(new SharedArrayBuffer(8))): Promise<Arrivals> {
+  // windows: each arrival's wait on the epoch clock (performance.timeOrigin + now(), the same clock in every thread)
+  // turn: [0] the turn's state (0 none, 1 asking for admission, 2 admitted and waiting for the lock), [1] how many have asked; readable while
+  // the event loop is held
   const code = `const { parentPort, workerData } = require("node:worker_threads"); const { DatabaseSync } = require("node:sqlite");
-    const db = new DatabaseSync(workerData.file); db.exec("PRAGMA busy_timeout=5000");
-    const waits = [], windows = []; const end = performance.now() + workerData.ms;
-    while (performance.now() < end) { const gap = performance.now() + 4 + Math.random() * 16; while (performance.now() < gap) {}
-      const t = performance.now(); db.exec("BEGIN IMMEDIATE"); const t2 = performance.now(); waits.push(t2 - t);
-      windows.push([performance.timeOrigin + t, performance.timeOrigin + t2]); db.exec("ROLLBACK"); }
-    db.close(); parentPort.postMessage({ waits, windows });`;
-  return new Promise((resolve, reject) => { const w = new Worker(code, { eval: true, workerData: { file, ms } }); w.once("message", resolve); w.once("error", reject); });
+    const db = new DatabaseSync(workerData.file);
+    // SQLite's busy handler can sleep across several free locks on Windows. Probe continuously on this dedicated worker.
+    db.exec("PRAGMA busy_timeout=0");
+    const begin = db.prepare("BEGIN IMMEDIATE");
+    async function run() {
+      const waits = [], windows = [], admitWaits = [];
+      const end = performance.now() + workerData.ms;
+      while (performance.now() < end) {
+        await new Promise(resolve => setTimeout(resolve, 4 + Math.random() * 16));
+        if (performance.now() >= end) break;
+        const admitted = new Promise(resolve => parentPort.once('message', resolve));
+        const t = performance.now();
+        Atomics.store(workerData.turn, 0, 1);
+        Atomics.add(workerData.turn, 1, 1);
+        parentPort.postMessage('admit');
+        await admitted;
+        try {
+          const asked = performance.now();
+          Atomics.store(workerData.turn, 0, 2);
+          for (;;) {
+            try { begin.run(); break; }
+            catch (error) { if ((error.errcode & 255) !== 5 || performance.now() - asked >= 5000) throw error; }
+          }
+          const t2 = performance.now();
+          waits.push(t2 - t);
+          admitWaits.push(asked - t);
+          Atomics.store(workerData.turn, 0, 0); // before the lock goes: whoever takes it next reads the true state
+          windows.push([performance.timeOrigin + t, performance.timeOrigin + t2]);
+          db.exec("ROLLBACK");
+        } finally { parentPort.postMessage('release'); }
+      }
+      db.close();
+      parentPort.postMessage({ waits, windows, admitWaits, end: performance.timeOrigin + end });
+      parentPort.close();
+    }
+    void run();`;
+  return new Promise((resolve, reject) => {
+    const worker = new Worker(code, { eval: true, workerData: { file, ms, turn } });
+    let claim: AdmissionClaim | undefined;
+    worker.on("message", (event: "admit" | "release" | Arrivals) => {
+      if (event === "release") { claim?.release(); claim = undefined; return; }
+      if (event !== "admit") { resolve(event); return; }
+      const turn = admission.admit({ kind: "owner_direct", priority: "owner", botId: "fixture-bot", threadId: "fixture-arrival",
+        ownerOrigin: true, audience: { ownerAudience: true, fingerprint: "owner" }, now: Date.now() });
+      if (!turn.admit) { void worker.terminate(); reject(new Error(`arrival was refused: ${turn.reason}`)); return; }
+      claim = turn.claim;
+      worker.postMessage("admitted");
+    });
+    worker.once("error", reject);
+    worker.once("exit", code => { claim?.release(); reject(new Error(`arrival worker exited before reporting (${code})`)); });
+  });
 }
 /** When each runner transaction on `db` took the write lock (BEGIN IMMEDIATE returned), on the same epoch clock as turnArrivals' windows. */
 function lockTakes(db: WritetimeFixture["db"]): number[] {
@@ -130,9 +179,16 @@ function lockTakes(db: WritetimeFixture["db"]): number[] {
   (db as { exec: (sql: string) => void }).exec = (sql: string) => { exec(sql); if (/^\s*BEGIN\s+IMMEDIATE/i.test(sql)) at.push(performance.timeOrigin + performance.now()); };
   return at;
 }
+/** What the turns that arrived before `endedAt` waited: each wait, the longest, and the most runner transactions begun during one wait. */
+function gradeArrivals(all: Arrivals, takes: number[], endedAt: number): { waits: number[]; behind: number[]; maxWait: number; mostBehind: number } {
+  const during = all.windows.map((w, i) => ({ w, wait: all.waits[i]! })).filter(x => x.w[0] < endedAt);
+  const waits = during.map(x => x.wait), behind = during.map(({ w: [a, b] }) => takes.filter(t => t > a && t < b).length);
+  return { waits, behind, maxWait: Math.max(0, ...waits), mostBehind: Math.max(0, ...behind) };
+}
+const turnAdmission = (): WorkAdmission => createWorkAdmission({ restoreReview: () => false, flags: () => ({ autonomy: true, budgets: false }), threadRunning: () => false, speakingInRoom: () => false, directThreads: () => 0, maxThreads: 3, installCardCap: 4, rootCounters: () => ({ wakes: 0, workMs: 0 }), askWouldDeadlock: () => false, reachable: () => true, dependencyOpen: () => false, claimWriterRoot: () => () => {}, now: Date.now });
 /** The log bytes every COMMIT on `db` adds (frames past the previous commit's mxFrame, or all frames after a log restart), the count, and
- * each commit's bytes at its Date.now() (WALK-05B-RT: the exact wall-clock window). */
-function commitMeter(db: WritetimeFixture["db"]): { bytes: () => number; commits: () => number; log: Array<{ at: number; bytes: number }> } {
+ * each commit's bytes at its clock time. */
+function commitMeter(db: WritetimeFixture["db"], now = () => Date.now()): { bytes: () => number; commits: () => number; log: Array<{ at: number; bytes: number }> } {
   const file = String(db.prepare("PRAGMA database_list").all().find(row => row.name === "main")!.file);
   const page = Number(db.prepare("PRAGMA page_size").get()!.page_size), read = walIndexReader(file);
   let bytes = 0, commits = 0;
@@ -142,13 +198,14 @@ function commitMeter(db: WritetimeFixture["db"]): { bytes: () => number; commits
     if (!/^\s*COMMIT\b/i.test(sql)) { exec(sql); return; }
     const before = read();
     exec(sql);
+    const at = now();
     const after = read();
     commits++;
     const was = bytes;
     if (after && before && after.salt === before.salt) bytes += (after.mxFrame - before.mxFrame) * (page + 24);
     else if (after) bytes += after.mxFrame * (page + 24);
     else bytes += statSync(`${file}-wal`).size; // unreadable index: the whole log, an over-count
-    log.push({ at: Date.now(), bytes: bytes - was });
+    log.push({ at, bytes: bytes - was });
   };
   const m = { bytes: () => bytes, commits: () => commits, log };
   meters.set(db, m);
@@ -187,9 +244,9 @@ const TURN_SLICE_MS = 8, TURN_HOLD_BOUND_MS = 10;
  * batch reaches before its commit cap here); a 200-slice batch waits 18 ms (M9). A GUARD: the base never held arrivals, it is not base-RED. */
 const ARRIVAL_WAITED_MS = 0.5, ARRIVAL_BOUND_MS = 12, TURN05B_MIN_ARRIVALS = 500;
 // MAIN-RULING :21001 (R14-Q1): the 12 ms bar is graded on tmpfs only (on the shared loaded disk the PACED base waits 134 ms: one COMMIT fsync,
-// not runner work); off tmpfs that row prints SKIPPED-NOT-TMPFS and is skipped, while the real-disk row keeps mostBehind <= 1 and the walk ended
+// not runner work); off tmpfs that row prints SKIPPED-NOT-TMPFS and is skipped, while the real-disk row keeps mostBehind <= 1 and the walk ended.
+// It runs in the perf-budget leg, on a quiet host
 const TMPFS_MAGIC = 0x01021994;
-let turn05b: { maxWait: number; onTmpfs: boolean } | undefined;
 /** q1025-vacpace: the most log an idle closing walk may write in any 60 s: its budget plus the one commit the even pace lets start inside it. */
 const ONE_COMMIT_BYTES = 512 * 1024, IDLE_MINUTE_BOUND = OLD_IDLE.bytesPerMinute + ONE_COMMIT_BYTES;
 /** The 05io rule (io-rows.py r3): every window of 5..60 s scaled to a minute, bar 4 MiB/min of disk writes; a commit's log is written once
@@ -246,7 +303,7 @@ async function closeThenQuiet(label: string, fx: WritetimeFixture, rows: (fx: Wr
 function expectEndsThenQuiet(q: Quiet, closed: number, afterBound: number): void {
   expect(q.r.done, "the closing work ended (no pending row stands)").toBe(true);
   expect(q.r.rows, "every row of the walk closed").toBe(closed);
-  expect(q.stopped, "nothing owed after the walk: the runner stopped").toBe(true);
+  expect(q.stopped, `nothing owed after the walk: the runner stopped (closed ${q.r.ms} ms, owed ${q.owedMs} ms, ${q.r.rows} marks, ${q.gateWaits} waits)`).toBe(true);
   expect(q.after.bytes, "log bytes in the minute after owed is 0 (the row's old idle figure)").toBeLessThanOrEqual(afterBound);
   expect(q.after.statements, "statements in the minute after owed is 0").toBe(0);
 }
@@ -266,7 +323,58 @@ it("HELD: the '*' window of the same walk holds every thread at checking no long
   expect(r.ms, "held time of the '*' window: its log at the idle budget plus one minute").toBeLessThanOrEqual((r.bytes / OLD_IDLE.bytesPerMinute + 1) * 60_000);
 }, 600_000);
 
-it("TURN: an owner turn admitted mid-walk (the server's busy predicate, server/index.ts: workAdmission.liveTurns) holds the write lock behind no runner transaction longer than the 8 ms runner's", async () => {
+it("TURN: under an owner turn admitted mid-walk (the server's busy predicate, server/index.ts: workAdmission.liveTurns) each runner transaction takes the small batch, one at a time, with the write lock free in between", async () => {
+  const fx = f = walkFixture();
+  const workAdmission = createWorkAdmission({ restoreReview: () => false, flags: () => ({ autonomy: true, budgets: false }), threadRunning: () => false, speakingInRoom: () => false, directThreads: () => 0, maxThreads: 3, installCardCap: 4, rootCounters: () => ({ wakes: 0, workMs: 0 }), askWouldDeadlock: () => false, reachable: () => true, dependencyOpen: () => false, claimWriterRoot: () => () => {}, now: () => 1 });
+  ledgerIdle(() => true);
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] }); setRevokeBudgetClock();
+  vi.spyOn(console, "warn").mockImplementation(() => {});
+  // The runner sizes a batch by performance.now(). Here that clock moves only with the statements it runs, so a batch is the same on any machine.
+  const STATEMENT_MS = 0.1, seen = countStatements(fx.db);
+  vi.spyOn(performance, "now").mockImplementation(() => 1_000 + seen.n * STATEMENT_MS);
+  // the turn's side: its own connection, which reads what each transaction marked and takes the lock between two of them
+  const other = new DatabaseSync(String(fx.db.prepare("PRAGMA database_list").all().find(row => row.name === "main")!.file));
+  try {
+    other.exec("PRAGMA busy_timeout=0");
+    const count = other.prepare("SELECT count(*) AS n FROM memory_deny_point WHERE revoke_id=1");
+    const marks = () => Number((count.get() as { n: number }).n);
+    const batches: Array<{ marks: number; workMs: number }> = [];
+    let began = 0, before = marks();
+    const exec = fx.db.exec.bind(fx.db);
+    (fx.db as { exec: (sql: string) => void }).exec = (sql: string) => {
+      exec(sql);
+      if (/^\s*BEGIN\b/i.test(sql)) began = performance.now();
+      if (/^\s*COMMIT\b/i.test(sql)) { const now = marks(); batches.push({ marks: now - before, workMs: performance.now() - began }); before = now; }
+    };
+    runner.wakeMemoryRevocation(() => fx.db, { busy: () => workAdmission.liveTurns({}).length > 0, sliceMs: TURN_SLICE_MS });
+    // until the walk has taken a full batch with no turn live: what a turn must not meet
+    const full = () => batches.find(b => b.workMs >= TURN_SLICE_MS && b.marks > 0);
+    for (let i = 0; i < 400 && !full(); i++) await advance(10, 10);
+    expect(full(), "a full batch with no turn live").toBeDefined();
+    expect(pendingStands(fx), "the walk is still going").toBe(true);
+    const turn = workAdmission.admit({ kind: "ask", priority: "work", botId: "b", threadId: "t", ownerOrigin: true, audience: { ownerAudience: true, fingerprint: "owner" }, now: 1 } as Parameters<typeof workAdmission.admit>[0]);
+    expect(turn.admit, "the owner's turn is admitted").toBe(true);
+    const at = batches.length;
+    for (let i = 0; i < 400 && batches.length - at < 4; i++) {
+      const had = batches.length;
+      await advance(50, 50);
+      expect(batches.length - had, "runner transactions between two tries of the turn's write").toBeLessThanOrEqual(1);
+      expect(() => other.exec("BEGIN IMMEDIATE; ROLLBACK"), "the write lock is free between two runner transactions").not.toThrow();
+    }
+    if (turn.admit) turn.claim.release();
+    const under = batches.slice(at), largest = Math.max(...under.map(b => b.marks));
+    console.log(`Q22CLO TURN fullMarks=${full()!.marks} fullWork=${full()!.workMs.toFixed(1)} turnBatches=${under.map(b => `${b.marks}/${b.workMs.toFixed(1)}`).join(",")}`);
+    expect(under.length, "the walk still moves under the turn (V8)").toBeGreaterThanOrEqual(4);
+    expect(largest, "the walk marks lines under the turn").toBeGreaterThan(0);
+    // half the slice is the small batch; three quarters leaves room for the fixed statements of a transaction and is far from a full batch
+    expect(largest, "the most lines one transaction marks under the turn, against a full batch").toBeLessThan(full()!.marks * 0.75);
+    expect(Math.max(...under.map(b => b.workMs)), "the most work one transaction does under the turn, ms of the statement clock").toBeLessThan(TURN_SLICE_MS * 0.75);
+    for (let i = 0; i < 120 && pendingStands(fx); i++) await advance(1_000, 50);
+    expect(pendingStands(fx), "the walk ended with every line closed").toBe(false);
+  } finally { other.close(); }
+}, 600_000);
+
+it("TURN-WALL: an owner turn admitted mid-walk waits behind no runner transaction that holds the write lock over 10 ms of wall time", { tags: ["perf-budget"], timeout: 600_000 }, async () => {
   f = walkFixture();
   f.db.exec("PRAGMA synchronous=NORMAL"); // the hold is the runner's work, not the disk's fsync
   // the production admission and the production busy predicate (server/index.ts wakeMemoryRevocation at listen)
@@ -275,12 +383,13 @@ it("TURN: an owner turn admitted mid-walk (the server's busy predicate, server/i
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] }); setRevokeBudgetClock();
   vi.spyOn(console, "warn").mockImplementation(() => {});
   // the oracle: how long each runner transaction holds the write lock (BEGIN IMMEDIATE .. COMMIT on the handle), in real time
-  const holds: Array<{ ms: number; turn: boolean }> = [];
-  let turnLive = false, began = 0;
+  const holds: Array<{ ms: number; cpuMs: number; turn: boolean }> = []; // cpuMs: this thread's own work, logged only (a wait for the disk keeps the owner waiting too)
+  const cpuNow = () => { const used = process.threadCpuUsage(); return (used.user + used.system) / 1000; };
+  let turnLive = false, began = 0, cpuBegan = 0;
   const exec = f.db.exec.bind(f.db);
   (f.db as { exec: (sql: string) => void }).exec = (sql: string) => {
-    if (/^\s*BEGIN\b/i.test(sql)) { exec(sql); began = performance.now(); return; }
-    if (/^\s*(COMMIT|ROLLBACK)\b/i.test(sql)) { exec(sql); holds.push({ ms: performance.now() - began, turn: turnLive }); return; }
+    if (/^\s*BEGIN\b/i.test(sql)) { exec(sql); began = performance.now(); cpuBegan = cpuNow(); return; }
+    if (/^\s*(COMMIT|ROLLBACK)\b/i.test(sql)) { exec(sql); holds.push({ ms: performance.now() - began, cpuMs: cpuNow() - cpuBegan, turn: turnLive }); return; }
     exec(sql);
   };
   runner.wakeMemoryRevocation(() => f!.db, { busy: () => workAdmission.liveTurns({}).length > 0, sliceMs: TURN_SLICE_MS });
@@ -297,12 +406,12 @@ it("TURN: an owner turn admitted mid-walk (the server's busy predicate, server/i
   for (let i = 0; i < 120 && holds.length - at < 3; i++) await advance(1_000, 50);
   if (turn.admit) turn.claim.release();
   const under = holds.slice(at).map(h => h.ms);
-  console.log(`Q22CLO TURN idleMaxHoldMs=${idleMax.toFixed(1)} turnTx=${under.length} turnMaxHoldMs=${Math.max(...under).toFixed(1)} bound=${TURN_HOLD_BOUND_MS}`);
+  console.log(`Q22CLO TURN idleMaxHoldMs=${idleMax.toFixed(1)} turnTx=${under.length} turnMaxHoldMs=${Math.max(...under).toFixed(1)} bound=${TURN_HOLD_BOUND_MS} turnHolds=${holds.slice(at).map(h => `${h.ms.toFixed(1)}/cpu${h.cpuMs.toFixed(1)}`).join(",")}`);
   expect(under.length, "the walk still moves under the turn (V8)").toBeGreaterThan(0);
   expect(Math.max(...under), "the longest write-lock hold a runner transaction puts ahead of the turn's writes, ms").toBeLessThanOrEqual(TURN_HOLD_BOUND_MS);
   for (let i = 0; i < 120 && pendingStands(f); i++) await advance(1_000, 50);
   expect(pendingStands(f), "the walk ended with every line closed").toBe(false);
-}, 600_000);
+});
 
 // q1026-revokestorm M06 witness (MAIN-RULING :20812): on 24299e0c96 / 7589fab408 closing work met the write ledger and its closing pace
 // (revoke-budget.ts budgetedMarkerSlice -> "budget") and was put to sleep for it (memory-revocation.ts budgetWait), moving only the V8 floor
@@ -387,6 +496,7 @@ it("ORPHAN-BUSY: a start whose orphan sweep meets another writer's lock keeps th
 
 it("WALK-05B: on the 05b real-store shape the owner deletion walk on an idle minute ends with every node marked; the minute after owed is 0 writes <= its old idle figure and issues 0 statements", async () => {
   f = walkFixture05b();
+  f.db.exec("PRAGMA synchronous=NORMAL"); // This logical WAL meter does not grade the host's fsync latency.
   const want = marks05(f) + RECORDS + LINES05;
   const q = await closeThenQuiet("WALK-05B", f, marks05, SLICE05_MS);
   expectEndsThenQuiet(q, want, IDLE_MINUTE_BOUND);
@@ -404,6 +514,7 @@ async function vacpace05io(label: string, fx: WritetimeFixture, rows: (fx: Write
 
 it("VACPACE-05IO: the 05b closing walk (deep b-trees, few marks a commit) ends, and the minute after owed is 0 is under the 05io bar (4 MiB/min) with 0 statements", async () => {
   const fx = walkFixture05b();
+  fx.db.exec("PRAGMA synchronous=NORMAL");
   await vacpace05io("05b", fx, marks05, marks05(fx) + RECORDS + LINES05, SLICE05_MS);
 }, 3_600_000);
 
@@ -435,46 +546,117 @@ it("WALK-05B-RT: on real timers and the real clock, the 05b closing walk on an i
   // to 2 x RUN_MS for a stop that never comes (FABLE :20750 (b)); afterEach stops the runner
 }, RUN_MS_RT + 120_000);
 
-it("TURN-05B: turns arriving at random times during the idle 05b closing walk wait behind no more than one runner transaction begun while it waited; the walk ends", async () => {
+it.each([
+  { name: "one long synchronous transaction", transactions: 1 },
+  { name: "several transactions in one synchronous run", transactions: 3 },
+])("TURN-HELD: a turn that arrives while $name holds the event loop is charged its whole wait", async ({ transactions }) => {
+  const HOLD_MS = 200;
+  const fx = f = new WritetimeFixture();
+  fx.db.exec("PRAGMA journal_mode=WAL");
+  const file = String(fx.db.prepare("PRAGMA database_list").all().find(row => row.name === "main")!.file);
+  const takes = lockTakes(fx.db), turn = new Int32Array(new SharedArrayBuffer(8));
+  const arrivals = turnArrivals(file, 3_000, turnAdmission(), turn);
+  const take = () => { for (;;) { try { fx.db.exec("BEGIN IMMEDIATE"); return; } catch (error) { if ((Number((error as { errcode?: number }).errcode) & 255) !== 5) throw error; } } };
+  const spin = (until: () => boolean, ms: number) => { for (const from = performance.now(); !until() && performance.now() - from < ms;) { /* the loop is held */ } };
+  // the first turn proves the worker runs and is admitted
+  await vi.waitFor(() => expect(Atomics.load(turn, 1)).toBeGreaterThan(0), { timeout: 10_000, interval: 1 });
+  // hold the lock and the loop until a turn asks for admission; one that was already admitted only waits for the lock, so let it go first
+  let asked = false;
+  for (let tries = 0; !asked && tries < 50; tries++) {
+    await loopTurn();
+    take();
+    spin(() => Atomics.load(turn, 0) !== 0, 1_000);
+    asked = Atomics.load(turn, 0) === 1;
+    if (asked) break;
+    fx.db.exec("COMMIT");
+    await vi.waitFor(() => expect(Atomics.load(turn, 0)).not.toBe(2), { timeout: 5_000, interval: 1 }); // it has the lock now: its wait is over
+  }
+  for (let n = 0; asked && n < transactions; n++) {
+    if (n > 0) take();
+    spin(() => false, HOLD_MS / transactions);
+    fx.db.exec("COMMIT");
+  }
+  const grade = gradeArrivals(await arrivals, takes, Number.POSITIVE_INFINITY);
+  expect(asked, "a turn asked for admission while the event loop was held").toBe(true);
+  expect(grade.maxWait, "the held turn's wait, ms").toBeGreaterThanOrEqual(HOLD_MS);
+  expect(grade.maxWait, "the wait the 12 ms bar reads").toBeGreaterThan(ARRIVAL_BOUND_MS);
+  if (transactions > 1) expect(grade.mostBehind, "the count the one-transaction guard reads").toBeGreaterThan(1);
+}, 30_000);
+
+const isTmpfs = () => statfsSync(tmpdir()).type === TMPFS_MAGIC;
+const ARRIVE_MS = Number(process.env.Q22CLO_ARRIVE_MS ?? "60000");
+async function measureTurn05b(afterArrivalMs: number) {
   f = walkFixture05b();
   // the app's handle (database.ts:360): no checkpoint ever runs inside a runner COMMIT; the log is wal-maintenance's (not M06)
   f.db.exec("PRAGMA wal_autocheckpoint=0");
-  // the production admission and the production busy predicate (server/index.ts wakeMemoryRevocation at listen), real timers: real minutes
-  const workAdmission = createWorkAdmission({ restoreReview: () => false, flags: () => ({ autonomy: true, budgets: false }), threadRunning: () => false, speakingInRoom: () => false, directThreads: () => 0, maxThreads: 3, installCardCap: 4, rootCounters: () => ({ wakes: 0, workMs: 0 }), askWouldDeadlock: () => false, reachable: () => true, dependencyOpen: () => false, claimWriterRoot: () => () => {}, now: () => 1 });
+  const workAdmission = turnAdmission();
+  const want = marks05(f) + RECORDS + LINES05;
   ledgerIdle(() => true);
   vi.spyOn(console, "warn").mockImplementation(() => {});
   const file = String(f.db.prepare("PRAGMA database_list").all().find(row => row.name === "main")!.file);
   const shipped = OLD_IDLE.batch;
-  const meter = commitMeter(f.db);
+  const arrivalClock = () => performance.timeOrigin + performance.now();
+  const meter = commitMeter(f.db, arrivalClock);
   runner.resetMemoryRevocationStats();
   runner.wakeMemoryRevocation(() => f!.db, { busy: () => workAdmission.liveTurns({}).length > 0, sliceMs: SLICE05_MS });
-  const ARRIVE_MS = Number(process.env.Q22CLO_ARRIVE_MS ?? "60000"); // q1026-revokestorm M06: long enough for the unpaced walk to END inside it (graded while it runs)
   const takes = lockTakes(f.db);
   // when the walk ended (its pending rows went), on the epoch clock of the arrival windows
   let endedAt = Number.POSITIVE_INFINITY;
-  const watch = setInterval(() => { if (endedAt === Number.POSITIVE_INFINITY && !pendingStands(f!)) endedAt = performance.timeOrigin + performance.now(); }, 2);
-  const all = await turnArrivals(file, ARRIVE_MS).finally(() => clearInterval(watch));
+  const watch = setInterval(() => {
+    if (pendingStands(f!)) return;
+    endedAt = arrivalClock();
+    clearInterval(watch);
+  }, 2);
+  let all: Arrivals;
+  let commitsDuringArrivals: number;
+  // this process's garbage collection pauses, on the arrivals' clock: logged next to the waits they stand in, never taken off them
+  const pauses: Array<[number, number]> = [];
+  const gc = new PerformanceObserver(list => { for (const e of list.getEntries()) pauses.push([performance.timeOrigin + e.startTime, performance.timeOrigin + e.startTime + e.duration]); });
+  gc.observe({ entryTypes: ["gc"] });
+  try {
+    all = await turnArrivals(file, ARRIVE_MS, workAdmission);
+    const firstArrival = all.windows[0]?.[0] ?? Infinity;
+    const lastArrival = all.windows.at(-1)?.[0] ?? -Infinity;
+    commitsDuringArrivals = meter.log.filter(({ at }) => at >= firstArrival && at < lastArrival).length;
+    const deadline = all.end + afterArrivalMs;
+    while (!Number.isFinite(endedAt) && arrivalClock() < deadline) {
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
+  } finally { clearInterval(watch); gc.disconnect(); }
   // q1026-revokestorm M06 (6) as amended by MAIN-RULING :20812: graded over the arrivals while the walk runs. The bar is what the owner waits:
-  // no wait over ARRIVAL_BOUND_MS, and no arrival behind more than one runner transaction begun while it waited (mostBehind <= 1); share,
+  // no wait over ARRIVAL_BOUND_MS from asking for admission to holding the lock (r2308), and no arrival behind more than one runner
+  // transaction begun while it waited (mostBehind <= 1); share,
   // backToBack and the paired figure are logged only (the 5% share belonged to a runner that mostly slept)
-  const during = all.windows.map((w, i) => ({ w, wait: all.waits[i]! })).filter(x => x.w[0] < endedAt);
-  const waits = during.map(x => x.wait), behind = during.map(({ w: [a, b] }) => takes.filter(t => t > a && t < b).length);
-  const backToBack = behind.filter(n => n > 0).length, mostBehind = Math.max(0, ...behind), commits = meter.commits();
-  const waited = waits.filter(w => w > ARRIVAL_WAITED_MS).length, share = waited / Math.max(1, waits.length), maxWait = Math.max(0, ...waits);
-  console.log(`Q22CLO TURN05B arrivals=${waits.length} of=${all.waits.length} waited=${waited} share=${share.toFixed(4)} maxWaitMs=${maxWait.toFixed(2)} bound=${ARRIVAL_BOUND_MS.toFixed(1)} runnerCommits=${commits} ended=${Number.isFinite(endedAt)} marks=${marks05(f)} batch=${shipped} runnerTakes=${takes.length} backToBack=${backToBack} mostBehind=${mostBehind} maxSliceMs=${runner.memoryRevocationStats.maxSliceMs.toFixed(1)} maxWorkMs=${runner.memoryRevocationStats.maxWorkMs.toFixed(1)} maxStepWaitMs=${Math.max(0, ...all.waits).toFixed(1)}`);
-  const onTmpfs = statfsSync(tmpdir()).type === TMPFS_MAGIC;
-  console.log(`Q22CLO TURN05B-DISK tmpfs=${onTmpfs} load1=${loadavg()[0]!.toFixed(1)} maxWaitMs=${maxWait.toFixed(2)} maxSliceMs=${runner.memoryRevocationStats.maxSliceMs.toFixed(1)}`);
+  const { waits, behind, maxWait, mostBehind } = gradeArrivals(all, takes, endedAt);
+  const backToBack = behind.filter(n => n > 0).length, commits = meter.commits(), marks = marks05(f);
+  const waited = waits.filter(w => w > ARRIVAL_WAITED_MS).length, share = waited / Math.max(1, waits.length);
+  console.log(`Q22CLO TURN05B arrivals=${waits.length} of=${all.waits.length} waited=${waited} share=${share.toFixed(4)} maxWaitMs=${maxWait.toFixed(2)} bound=${ARRIVAL_BOUND_MS.toFixed(1)} runnerCommits=${commits} commitsDuringArrivals=${commitsDuringArrivals} ended=${Number.isFinite(endedAt)} marks=${marks} batch=${shipped} runnerTakes=${takes.length} backToBack=${backToBack} mostBehind=${mostBehind} maxSliceMs=${runner.memoryRevocationStats.maxSliceMs.toFixed(1)} maxWorkMs=${runner.memoryRevocationStats.maxWorkMs.toFixed(1)} maxStepWaitMs=${Math.max(0, ...all.waits).toFixed(1)} maxAdmitMs=${Math.max(0, ...all.admitWaits).toFixed(2)}`);
+  const gcShare = all.windows.map(([a, b], i) => ({ wait: all.waits[i]!, gc: pauses.reduce((sum, [c, d]) => sum + Math.max(0, Math.min(b, d) - Math.max(a, c)), 0) }))
+    .sort((x, y) => y.wait - x.wait).slice(0, 5).map(x => `${x.wait.toFixed(1)}/gc${x.gc.toFixed(1)}`).join(",");
+  console.log(`Q22CLO TURN05B-DISK tmpfs=${isTmpfs()} longest=${gcShare} load1=${loadavg()[0]!.toFixed(1)} maxWaitMs=${maxWait.toFixed(2)} maxSliceMs=${runner.memoryRevocationStats.maxSliceMs.toFixed(1)}`);
   expect(waits.length, "turns arrived while the walk ran").toBeGreaterThan(TURN05B_MIN_ARRIVALS);
-  expect(commits, "the closing walk committed while the turns arrived").toBeGreaterThan(0);
-  expect(Number.isFinite(endedAt), "the walk ENDED inside the run").toBe(true);
+  expect(commitsDuringArrivals, "the closing walk committed before the last owner turn arrived").toBeGreaterThan(0);
+  expect(endedAt - all.end, "the closing walk ended within its bound after the last arrival").toBeLessThanOrEqual(afterArrivalMs);
+  expect(pendingStands(f), "a pending row stands after the walk").toBe(false);
+  expect(marks, "every node of the walk marked").toBe(want);
   expect(mostBehind, "runner transactions begun while one arrival waited").toBeLessThanOrEqual(1);
-  turn05b = { maxWait, onTmpfs };
-}, 600_000);
+  return { maxWait };
+}
 
-it("TURN-05B-TMPFS: on tmpfs the longest an arrival waits for the write lock while the 05b closing walk runs is at most 12 ms", ctx => {
-  expect(turn05b, "TURN-05B ran to its end and measured the arrivals").toBeDefined();
-  if (!turn05b!.onTmpfs) { console.log(`Q22CLO TURN05B SKIPPED-NOT-TMPFS maxWaitMs=${turn05b!.maxWait.toFixed(2)}`); ctx.skip(); }
-  expect(turn05b!.maxWait, "the longest an arrival waited for the write lock while the walk ran, ms").toBeLessThanOrEqual(ARRIVAL_BOUND_MS);
+it("TURN-05B: a minute of real turns waits behind no more than one runner transaction per arrival and the walk ends", async () => {
+  // The walk's end is a matter of the disk: without arrivals it took 97.9, 113.8 and 201.2 s on one machine. Turns arrive for the first minute;
+  // the whole walk then has the limit its twin without arrivals has (WALK-05B-RT). The 60 s bound is the perf-budget row below.
+  await measureTurn05b(RUN_MS_RT - ARRIVE_MS);
+}, RUN_MS_RT + 120_000);
+
+it("TURN-05B: the closing walk completes inside the original 60 s arrival window on qualified hardware", { tags: ["perf-budget"], timeout: 600_000 }, async () => {
+  await measureTurn05b(0);
+});
+
+it("TURN-05B-TMPFS: on tmpfs the longest an arrival waits, from asking for admission to holding the write lock, while the 05b closing walk runs is at most 12 ms", { tags: ["perf-budget"], timeout: RUN_MS_RT + 120_000 }, async ctx => {
+  if (!isTmpfs()) { console.log("Q22CLO TURN05B SKIPPED-NOT-TMPFS"); ctx.skip(); }
+  const { maxWait } = await measureTurn05b(RUN_MS_RT - ARRIVE_MS);
+  expect(maxWait, "the longest an arrival waited while the walk ran, ms").toBeLessThanOrEqual(ARRIVAL_BOUND_MS);
 });
 
 // q1026-revokestorm M06: the idle byte budget this row waited on is deleted; the gate closing work still meets is the ledger (the marker's

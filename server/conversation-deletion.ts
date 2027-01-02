@@ -50,8 +50,9 @@ import { runningAppVersion } from "./memory/app-version.ts";
 import { OPEN_PASS_ENGINES } from "./engine-history-run.ts";
 import { closeThreadLog, threadLogNames, threadSessionLines, threadTempFiles, type SessionReadOptions } from "./harness/event-log.ts";
 import { observeDeletionAttempt, observeDeletionCompleted, observeDeletionEvent, observeDeletionJournal } from "./health/deletion-observer.ts";
-import { botDeletionKey, deletedForCertain, ownerDeletedThread } from "./owner-deletions.ts";
+import { botDeletionKey, deletedForCertain, ownerDeletedThread, taskDeletionKey } from "./owner-deletions.ts";
 import { readPersistedRecords } from "./persisted-state.ts";
+import { onAttachmentIndexComplete, readIndexState } from "./transcript-backfill.ts";
 
 const ID = /^[\w-]+$/;
 /** How long a synced-folder line stays on screen. */
@@ -107,9 +108,9 @@ export function instancesForHomes(homes: readonly DeletionEngineHome[], instance
   }
   return { ids: [...ids], byHome };
 }
-/** `staying`: the copies this attempt told the owner it leaves (a scope that is not private), by engine; only an attempt the owner
- * reads names them (WHEN "REMOVED" MAY BE SAID rule 3). */
-export interface DeletionReport { leftovers: DeletionLeftover[]; failed: string[]; staying?: Array<DeletionLeftover & { engine: string }> }
+/** `staying`: the engine copies this attempt told the owner it leaves: a scope that is not private (only an attempt the owner reads
+ * names it, WHEN "REMOVED" MAY BE SAID rule 3) and history a plan keeps because another folder shares it. */
+export interface DeletionReport { leftovers: DeletionLeftover[]; failed: string[]; staying?: DeletionLeftover[] }
 
 /** A deletion that has started. Everything a crash needs to finish it. */
 export interface PendingConversationDeletion {
@@ -136,11 +137,10 @@ export interface PendingConversationDeletion {
   engineDiscovery?: EngineDiscovery;
   /** The engines' removal as a PLAN, saved BEFORE the first engine step runs: every step (a removal, a file rewrite, a SQL
    * delete, a checkpoint...) with a `done` mark, per engine home. It is the record of what this attempt is doing. Every attempt
-   * begins with a fresh plan of ALL homes and nothing in an earlier plan counts as proof that a home is finished. */
+   * begins with a fresh plan of the homes it visits; nothing in an earlier plan is proof that a home is finished. */
   enginePlan?: EnginePlanData;
-  /** Homes (`engine\0home`) an attempt found clean with their engine closed. A report only: these homes are left out of what is shown as
-   * owed, every attempt still plans them, and the record clears only when one attempt finds every home free. A later plan with content in
-   * a home takes it out again. */
+  /** Homes (`engine\0home`) an attempt found clean with their engine closed. A report only: every attempt checks them again, and a
+   * later plan with content in a home takes it out. */
   homesVerified?: string[];
   /** When the start-up pass last tried this record: the pass goes to the least recently tried first, so a record a kill cut short does not
    * keep the next ones waiting. */
@@ -166,7 +166,7 @@ export interface OwedItem { engine: DeletionEngine; code: OwedCode; /** the desk
 export interface OwedStatus { since: number; items: OwedItem[] }
 /** What the owner is told about engine copies that are still owed: one line per engine. `covers`: the obligations (`<deletion id>:<engine>`)
  * the line stands for, which Dismiss names, so a newer deletion owed by the same engine is never dismissed with it. */
-export interface OwnerNotice { id: string; text: string; /** the owner may ask Murage to try again now (false for a line that says a copy is gone) */ tryAgain: boolean; covers?: string[];
+export interface OwnerNotice { id: string; text: string; /** the owner may ask Murage to try again now (false for a line that says a copy is gone) */ tryAgain: boolean; covers?: string[]; code?: OwedCode; app?: string; count?: number;
   /** Murage's helper cannot load on this system: the copy is not cleared by itself, it is tried again after Murage's next update */
   waitsForUpdate?: true;
   /** the bots whose conversations the line is about */
@@ -175,8 +175,10 @@ export interface OwnerNotice { id: string; text: string; /** the owner may ask M
   label?: string }
 /** What "Try again now" did: the engines whose copies are now gone, those still owed (one per engine), whether anything changed at all,
  * and one short line saying so. */
-/** `leftovers`: the copies this retry told the owner stay (shown as a Delete's leftovers are); an engine with one is never `finished`. */
-export interface RetryResult { started: number; finished: DeletionEngine[]; still: Array<{ engine: DeletionEngine; code: OwedCode; app?: string }>; unchanged: boolean; line: string; leftovers: DeletionLeftover[] }
+/** `leftovers`: the copies this retry told the owner stay (shown as a Delete's leftovers are); with one, no engine is `finished`. */
+export interface RetryResult { started: number; finished: DeletionEngine[]; still: Array<{ engine: DeletionEngine; code: OwedCode; label: string; app?: string }>; unchanged: boolean; line: string; leftovers: DeletionLeftover[] }
+
+type RetryScope = "ready" | "all";
 
 /** The journal of pending deletions exists but could not be read or parsed. Never read as "nothing pending": nothing is written over it,
  * and the owner is told Murage could not read its list. */
@@ -227,7 +229,6 @@ export function normalizeOwed(owed: unknown): OwedStatus | undefined {
  * nothing of that engine is cleared before Murage's next update, whatever else holds another of its homes, so no other line is true. */
 const CODE_RANK: readonly OwedCode[] = ["helper-unloadable", "engine-open", "held", "aside", "engine-unchecked", "helper", "using", "unopenable", "unreadable", "other"];
 const rankOf = (code: OwedCode): number => { const at = CODE_RANK.indexOf(code); return at < 0 ? CODE_RANK.length : at; };
-
 /** How long a line for a helper that cannot load waits before it is shown: none. It never clears by itself, so it cannot flash. */
 export const UNLOADABLE_GRACE_MS = 0;
 
@@ -236,42 +237,42 @@ export const EXIT_WAIT_WARN_MS = 30_000;
 /** The code for a home's first failure reason. */
 export function owedCodeOf(reason: string | undefined): OwedCode {
   const text = reason ?? "";
-  if (text === "engine-open") return "engine-open";
-  if (text === "engine-unchecked") return "engine-unchecked";
-  if (text === "held") return "held";
-  if (text === "aside") return "aside";
+  if (CODE_RANK.includes(text as OwedCode)) return text as OwedCode;
   if (/^(EACCES|EPERM|EROFS)$/.test(text)) return "unopenable";
   if (/^(EIO|EMFILE|ENFILE|ENAMETOOLONG|ENOENT|ENOTDIR|EISDIR)$/.test(text)) return "unreadable";
   if (/^(busy|changed|locked|engine-running)$/.test(text) || /locked by its engine|kept changing|still being written/.test(text)) return "using";
-  if (text === "helper-unloadable") return "helper-unloadable";
-  if (text === "worker-unavailable" || text === "helper") return "helper";
+  if (text === "worker-unavailable") return "helper";
   return "other";
 }
 /** The line for an engine that keeps its files in a synced folder (shown once, after the conversation is removed from it). */
 export function syncedHomeText(label: string): string {
   return `This conversation is removed from ${label}. ${label} keeps its files in a synced folder, so your cloud provider may still hold older copies in its version history.`;
 }
-/** The words for one engine whose copies are still owed, for `count` deletions. Authored here, keyed by code; no paths, no errors. Short,
- * and they say what Murage does: a folder in use is cleared at the next start, or by Try again now (MAIN 12-01T19:15:39Z). */
+function retryBlockers(keys: string[], probe: EngineHistoryResult | undefined) {
+  const blocked = new Map<string, { code: "engine-open" | "engine-unchecked"; app?: string }>();
+  for (const key of keys) {
+    const found = probe?.foreignHomes?.[key];
+    const lock = probe?.fuigoLogLocks?.[key];
+    if (found || lock === "open") blocked.set(key, { code: "engine-open", ...(found?.app ? { app: found.app } : {}) });
+    else if (!probe || lock === "unknown" || probe.failed.length || probe.uncheckedHomes?.includes(key)) blocked.set(key, { code: "engine-unchecked" });
+  }
+  return blocked;
+}
+
+/** The words for one engine whose copies are still owed. Only known program names are shown. */
 export function ownerNoticeText(label: string, code: OwedCode, app?: string, count = 1): string {
   const what = count > 1 ? `these ${count.toLocaleString("en-US")} conversations` : "this conversation";
-  const tail = "Nothing is needed from you.";
   switch (code) {
-    case "engine-open": {
-      const shown = app?.trim();
-      return shown
-        ? `${label} or the ${shown} app is open, so Murage could not finish removing ${what} yet. A folder in use is cleared at the next start, or press Try again now once it is closed.`
-        : `${label} is open, so Murage could not finish removing ${what} yet. A folder in use is cleared at the next start, or press Try again now once it is closed.`;
-    }
-    case "engine-unchecked": return `Murage could not check whether ${label} is open. A folder in use is cleared at the next start, or press Try again now once it is closed.`;
-    case "held": return `Another program is using ${label}'s files. A folder in use is cleared at the next start, or press Try again now once it is closed.`;
-    case "aside": return `${label} started a new file while Murage was removing ${what}. Murage finishes at the next start.`;
+    case "engine-open": return `${app?.trim() || label} is still open. ${count > 1 ? `These ${count.toLocaleString("en-US")} conversations still have copies waiting to be removed. ` : ""}Close it and press Finish now, or Murage will try again at the next start.`;
+    case "engine-unchecked": return `Murage could not check whether ${label} is open. Press Finish now to check again, or Murage will try at the next start.`;
+    case "held": return `Another program is using ${label}'s files. Close it and press Finish now, or Murage will try again at the next start.`;
+    case "aside": return `${label} started a new file while Murage was removing ${what}. Murage will try again at the next start.`;
     case "unopenable": return `Murage was not allowed to open ${label}'s history. It tries again when it starts and finishes removing ${what} once it can.`;
-    case "using": return `${label} was using its history. A folder in use is cleared at the next start, or press Try again now once it is closed.`;
+    case "using": return `${label} is using its history. Press Finish now when it stops using the history, or Murage will try again at the next start.`;
     case "unreadable": return `Murage could not read ${label}'s history yet. It tries again at the next start.`;
     case "helper": return `Murage could not start its cleanup helper for ${label}. It tries again at the next start.`;
     case "helper-unloadable": return `Murage removed ${what}, but could not clear ${count > 1 ? "them" : "it"} from ${label}'s own history on this system. Murage tries again after its next update.`;
-    default: return `Murage is still removing ${what} from ${label}. It finishes this at the next start. ${tail}`;
+    default: return `${label} still has copies waiting to be removed. Murage will try again at the next start.`;
   }
 }
 
@@ -668,13 +669,36 @@ export class ConversationDeletions {
     if (rest.length !== this.pending().length) this.save(rest);
   }
 
-  /** Remove everything the record names, then clear the record. A record still pending after the attempt (a held folder, a throw) stays
-   * queued for the next start's pass (MAIN-RULING 12-01 delsimple: one attempt when the owner deletes, one pass at each start). */
-  async finish(entry: PendingConversationDeletion, options: { allHomes?: boolean; unread?: boolean } = {}): Promise<DeletionReport> {
+  // Both Delete replies use the current cleanup proofs, even after the journal clears.
+  private localCleanupLeftovers(recordsOwed: boolean): DeletionLeftover[] {
+    const leftovers: DeletionLeftover[] = [];
+    const { memory, search } = this.cleanupStatus(recordsOwed);
+    if (memory) leftovers.push({ what: "Removed; finishing cleanup", where: "local memory; Murage retries automatically" });
+    if (search) {
+      void runSearchRemoval().catch(error => console.warn("[search-removal] earlier search index not erased yet:", error instanceof Error ? error.message : String(error)));
+      leftovers.push({ what: "Removed; finishing cleanup", where: "local search index; Murage retries automatically" });
+    }
+    return leftovers;
+  }
+
+  async replayTask(botId: string, threadId: string): Promise<DeletionReport | undefined> {
+    await this.recovery;
+    const db = this.options.database();
+    if (this.bootIsLive?.(threadId) || !ownerDeletedThread(db, taskDeletionKey(botId, threadId)) || !deletedForCertain(db, [threadId]).length) return;
+    const entry = this.pending().find(item => !item.botIds?.length && item.threadIds.length === 1 && item.threadIds[0] === threadId);
+    if (!entry) return { leftovers: this.localCleanupLeftovers(this.isDeleting(threadId)), failed: [] };
+    // The original request still owns engine retirement until finish starts.
+    if (this.active.has(entry.id) && !this.inFlight.has(entry.id))
+      return { leftovers: this.localCleanupLeftovers(true), failed: [] };
+    return this.finish(entry);
+  }
+
+  /** Remove everything the record names, then clear the record. Pending records survive until the next start or Finish now. */
+  async finish(entry: PendingConversationDeletion, options: { manual?: RetryScope; unread?: boolean } = {}): Promise<DeletionReport> {
     // One attempt per deletion at a time: two plan/execute loops on one engine home could each rewrite a file from a stale copy and
     // put back lines the other just removed (engine-history-offthread.ts). A call that arrives while an attempt runs ("Try again now")
     // gets that attempt's answer, and one more attempt follows it at once when the record is still pending.
-    if (options.allHomes) this.allHomes.add(entry.id);
+    if (options.manual) this.manual.set(entry.id, options.manual);
     // an attempt nobody reads (the start-up pass) takes no copy out of the record; one the owner reads does (rule 3)
     if (!options.unread) this.readers.add(entry.id);
     const running = this.inFlight.get(entry.id);
@@ -686,15 +710,16 @@ export class ConversationDeletions {
       const answer = (report: DeletionReport): DeletionReport => {
         if (!told.length) return report;
         const staying = [...told, ...(report.staying ?? [])];
-        return { ...report, leftovers: dedupeLeftovers([...report.leftovers, ...staying.map(({ what, where }) => ({ what, where }))]), staying };
+        return { ...report, leftovers: dedupeLeftovers([...report.leftovers, ...staying]), staying };
       };
       try {
         for (;;) {
           this.again.delete(current.id);
-          const allHomes = this.allHomes.delete(current.id);
+          const manual = this.manual.get(current.id);
+          this.manual.delete(current.id);
           // once the owner asked, every later pass of this chain answers to the owner too
           const reader = this.readers.has(current.id);
-          const report = await this.finishGuarded(current, allHomes, reader);
+          const report = await this.finishGuarded(current, manual, reader);
           if (!this.again.has(current.id) || this.disposed) return answer(report);
           told.push(...(report.staying ?? []));
           let next: PendingConversationDeletion | undefined;
@@ -706,8 +731,9 @@ export class ConversationDeletions {
         this.active.delete(entry.id);
         this.inFlight.delete(entry.id);
         this.again.delete(entry.id);
-        this.allHomes.delete(entry.id);
+        this.manual.delete(entry.id);
         this.readers.delete(entry.id);
+        this.queueIndexedAttachments(entry.id);
       }
     })();
     this.inFlight.set(entry.id, attempt);
@@ -717,16 +743,16 @@ export class ConversationDeletions {
   /** The attempt in flight for each deletion, and the deletions asked for again while theirs ran. */
   private readonly inFlight = new Map<string, Promise<DeletionReport>>();
   private readonly again = new Set<string>();
-  /** The deletions whose next attempt plans every home, a home that waits for Murage's next update too ("Try again now"). */
-  private readonly allHomes = new Set<string>();
+  /** The scope of the next manual attempt. */
+  private readonly manual = new Map<string, RetryScope>();
   /** The deletions whose next attempt goes back to the owner (a Delete, "Try again now"). */
   private readonly readers = new Set<string>();
 
-  private async finishGuarded(entry: PendingConversationDeletion, allHomes = false, reader = true): Promise<DeletionReport> {
+  private async finishGuarded(entry: PendingConversationDeletion, manual?: RetryScope, reader = true): Promise<DeletionReport> {
     await this.prepare(entry);
     // the delete itself has just tried these; "Try again now" tries them again
     if (this.recordsOwed.has(entry.id) && !this.active.has(entry.id)) await this.forget(entry);
-    return await this.finishOnce(entry, allHomes, reader);
+    return await this.finishOnce(entry, manual, reader);
   }
 
   /** The deleted bots of a record that are not listed (again): an older record never reaches what a listed bot has of its own. */
@@ -738,41 +764,11 @@ export class ConversationDeletions {
     return (entry.botIds ?? []).some((id) => this.options.botListed?.(id));
   }
 
-  private async finishOnce(entry: PendingConversationDeletion, allHomes = false, reader = true): Promise<DeletionReport> {
+  private deletionTargets(entry: PendingConversationDeletion, workspaces: string, threadIds: string[]) {
     const dirs = this.dir;
-    // C9: before anything is removed; a not-ok root throws and this attempt removes nothing
-    let workspaces: string;
-    try { workspaces = this.workspacesBase(); }
-    catch (error) {
-      if (error instanceof WorkspacesRootBlockedError) {
-        console.warn(`conversation-delete-pending code=workspaces-root id=${entry.id}`);
-        this.markBlocked(entry.id, true);
-      }
-      throw error;
-    }
-    if (entry.blockedBy) { this.markBlocked(entry.id, false); delete entry.blockedBy; }
-    const removed: string[] = [];
-    const failed: string[] = [];
-    const leftovers = [...entry.leftovers];
-    const trees: Array<{ root: string; target: string }> = [];
-    const threadIds = entry.threadIds.filter((id) => ID.test(id));
-    this.deleteArtifactRows(threadIds);
-    for (const threadId of threadIds) {
-      // a late event from a turn still winding down never brings the log back
-      closeThreadLog(threadId);
-      // the event log with its rotation, its sessions file and any rewrite in flight (harness/event-log.ts)
-      for (const name of [...threadLogNames(threadId), ...threadTempFiles(dirs.events, threadId)]) record(removeConfined(dirs.events, nodePath.join(dirs.events, name)), nodePath.join(dirs.events, name), removed, failed);
-      for (const name of [`${threadId}.ndjson`, `${threadId}.previous.ndjson`]) record(removeConfined(dirs.native, nodePath.join(dirs.native, name)), nodePath.join(dirs.native, name), removed, failed);
-      // an old version's transcript file (store.ts messagesFile), waiting for its import or kept beside it after; a folder of that name is not one
-      for (const name of [`messages-${threadId}.json`, `messages-${threadId}.json.imported`]) {
-        const file = nodePath.join(this.options.dataDir, name);
-        if (!lstatOrNull(file)?.isDirectory()) record(removeConfined(this.options.dataDir, file), file, removed, failed);
-      }
-      const grok = nodePath.join(dirs.grokContext, createHash("sha256").update(threadId).digest("hex"));
-      record(removeConfined(dirs.grokContext, grok), grok, removed, failed);
-    }
     const folders: string[] = [];
-    // engines name folders by either spelling; removal walks only from the root's canonical T
+    const trees: Array<{ root: string; target: string }> = [];
+    // Engines can name either spelling of the working folder.
     const realWorkspaces: string | undefined = workspaces;
     for (const desk of entry.desks) {
       if (!ID.test(desk.botId) || !ID.test(desk.threadId) || !threadIds.includes(desk.threadId)) continue;
@@ -815,6 +811,42 @@ export class ConversationDeletions {
         trees.push({ root: dirs.skillState, target: nodePath.join(dirs.skillState, botId, "task-bundles", threadId) });
       }
     }
+    return { folders: [...new Set(folders)], trees };
+  }
+
+  private async finishOnce(entry: PendingConversationDeletion, manual?: RetryScope, reader = true): Promise<DeletionReport> {
+    const dirs = this.dir;
+    // C9: before anything is removed; a not-ok root throws and this attempt removes nothing
+    let workspaces: string;
+    try { workspaces = this.workspacesBase(); }
+    catch (error) {
+      if (error instanceof WorkspacesRootBlockedError) {
+        console.warn(`conversation-delete-pending code=workspaces-root id=${entry.id}`);
+        this.markBlocked(entry.id, true);
+      }
+      throw error;
+    }
+    if (entry.blockedBy) { this.markBlocked(entry.id, false); delete entry.blockedBy; }
+    const removed: string[] = [];
+    const failed: string[] = [];
+    const leftovers = [...entry.leftovers];
+    const threadIds = entry.threadIds.filter((id) => ID.test(id));
+    this.deleteArtifactRows(threadIds);
+    for (const threadId of threadIds) {
+      // a late event from a turn still winding down never brings the log back
+      closeThreadLog(threadId);
+      // the event log with its rotation, its sessions file and any rewrite in flight (harness/event-log.ts)
+      for (const name of [...threadLogNames(threadId), ...threadTempFiles(dirs.events, threadId)]) record(removeConfined(dirs.events, nodePath.join(dirs.events, name)), nodePath.join(dirs.events, name), removed, failed);
+      for (const name of [`${threadId}.ndjson`, `${threadId}.previous.ndjson`]) record(removeConfined(dirs.native, nodePath.join(dirs.native, name)), nodePath.join(dirs.native, name), removed, failed);
+      // an old version's transcript file (store.ts messagesFile), waiting for its import or kept beside it after; a folder of that name is not one
+      for (const name of [`messages-${threadId}.json`, `messages-${threadId}.json.imported`]) {
+        const file = nodePath.join(this.options.dataDir, name);
+        if (!lstatOrNull(file)?.isDirectory()) record(removeConfined(this.options.dataDir, file), file, removed, failed);
+      }
+      const grok = nodePath.join(dirs.grokContext, createHash("sha256").update(threadId).digest("hex"));
+      record(removeConfined(dirs.grokContext, grok), grok, removed, failed);
+    }
+    const { folders, trees } = this.deletionTargets(entry, workspaces, threadIds);
     // A live delete keeps its one step on this thread. A boot or retry attempt hands the folders to the worker, so a large one never holds
     // the thread that serves the app.
     if (this.active.has(entry.id)) for (const { root, target } of trees) record(removeConfined(root, target), target, removed, failed);
@@ -823,24 +855,7 @@ export class ConversationDeletions {
       removed.push(...ran.removed);
       failed.push(...ran.failed);
     }
-    const removeAttachment = (name: string) => {
-      const path = nodePath.join(dirs.attachments, name);
-      if (this.options.deleteAttachment) {
-        // The injected deleter checks the lexical parent only, so a root that is itself a link would be followed by its unlink.
-        if (lstatOrNull(dirs.attachments)?.isSymbolicLink()) { failed.push(path); return; }
-        try { this.options.deleteAttachment(path); } catch { failed.push(path); }
-        if (lstatOrNull(path)) failed.push(path);
-        else removed.push(path);
-      } else record(removeConfined(dirs.attachments, path), path, removed, failed);
-    };
-    // Recheck after the commit: another chat or bot may have adopted a file
-    // while the engines were settling. Unknown references stay owed.
-    const stillDeferred: string[] = [];
-    for (const name of new Set([...entry.attachments, ...(entry.deferredAttachments ?? [])].filter((item) => ATTACHMENT_NAME.test(item)))) {
-      const verdict = this.referencedElsewhere(name, threadIds);
-      if (verdict === "unknown") stillDeferred.push(name);
-      else if (verdict === "no" && (entry.attachments.includes(name) || lstatOrNull(nodePath.join(dirs.attachments, name))?.isFile())) removeAttachment(name);
-    }
+    const { stillDeferred, failedNames } = this.finishAttachments(entry, threadIds, removed, failed);
     this.pendingFiles.delete(entry.id);
     for (const name of entry.artifactBlobs.filter((item) => ARTIFACT_BLOB.test(item))) {
       const path = nodePath.join(dirs.artifacts, name);
@@ -856,16 +871,19 @@ export class ConversationDeletions {
     const memoryFolders = entry.desks.filter((desk) => threadIds.includes(desk.threadId) && typeof desk.memoryFolder === "string" && desk.memoryFolder.endsWith(desk.threadId)).map((desk) => desk.memoryFolder!);
     // Murage's private Codex and Grok scopes of these bots join the homes (saved in the record before anything is planned).
     const staying: Array<DeletionLeftover & { engine: string }> = [];
-    if (folders.length) this.mergeScopes(entry, staying, reader);
+    const scoped = folders.length ? this.scopedHomes(entry, staying, reader) : undefined;
+    // Keep disclosed copies on a record that may still owe another home, even if a scope's marker becomes unreadable.
+    if (scoped) this.mergeScopes(entry, { ...scoped, homes: [...scoped.homes, ...scoped.retained] });
+    const selection = scoped ? { ...entry, engineHomes: scoped.homes } : entry;
     leftovers.push(...staying.map(({ what, where }) => ({ what, where })));
-    // A home whose helper would not load under this same version waits for Murage's next update: an automatic attempt (the schedule,
-    // the end of Murage's own turn, a start) leaves it as it is owed and works on the other homes. "Try again now" plans it too.
-    const deferred = allHomes ? [] : this.deferredHomes(entry);
+    // Every attempt visits all homes, also those an earlier one found clean. Only a helper that could not load in this version waits;
+    // an owner may try it explicitly.
+    const homes = this.retryHomes(selection, manual ?? "ready");
+    const deferred = manual === "all" ? [] : this.deferredHomes(selection);
     const deferredKeys = new Set(deferred.map((home) => homeKey(home.engine, home.home)));
-    const homes = deferred.length ? entry.engineHomes.filter((home) => !deferredKeys.has(homeKey(home.engine, home.home))) : entry.engineHomes;
     // The engines' history and messages.db's log are independent: both start now, and neither waits for the other (an engine
     // job can take as long as its own timeout).
-    const engineWork = folders.length || entry.indexPass ? this.removeEngineHistory(entry, { homes, folders: [...new Set(folders)], memoryFolders, sessions: entry.engineSessions ?? {}, redoDir: this.redoDir, nativeDir: this.dir.native }) : undefined;
+    const engineWork = folders.length || entry.indexPass ? this.removeEngineHistory(entry, { homes, folders, memoryFolders, sessions: entry.engineSessions ?? {}, redoDir: this.redoDir, nativeDir: this.dir.native }, !!manual) : undefined;
     // The rows are gone and overwritten (secure_delete); the write-ahead log still holds the old pages until the log is
     // copied and restarted. That happens without holding the writer lock (wal-maintenance.ts); if a reader holds the log
     // for now, the scrub stays owed there and is retried, and the next start's TRUNCATE settles it after a crash.
@@ -876,16 +894,8 @@ export class ConversationDeletions {
     // cleanup retries across restarts. They must never keep a removed chat in
     // the deletion journal or hold up another deletion. The WAL wait above is
     // bounded; a missing memory-worker acknowledgement is not awaited here.
-    // an earlier build's index still holds the deleted words until the removal has erased it (search-removal.ts): the in-file table, and
-    // search.db with its log when the start could not unlink them (a failed unlink is only logged there), so the delete runs the removal
-    // again and names the leftover until the files are gone (q1026-ftskeys W-SDB1, MAIN-RULER r173)
-    const retiredSearch = searchLeftoversPresent(this.options.database(), this.options.dataDir);
-    // ...and this delete drives that erase now, in process, instead of leaving it to a restart (MAIN-RULING n4:12699 H4)
-    if (retiredSearch) void runSearchRemoval().catch(error => console.warn("[search-removal] earlier search index not erased yet:", error instanceof Error ? error.message : String(error)));
-    // ...and so does a chat window purge of the core this process still owes (its words may still be in memcore.db until the retry)
     const recordsOwed = this.recordsOwed.has(entry.id);
-    if (recordsOwed || walScrubPending() || this.memoryCleanupPending() || chatWindowsPurgeOwed()) leftovers.push({ what: "Removed; finishing cleanup", where: "local memory; Murage retries automatically" });
-    if (retiredSearch) leftovers.push({ what: "Removed; finishing cleanup", where: "local search index; Murage retries automatically" });
+    leftovers.push(...this.localCleanupLeftovers(recordsOwed));
     // the homes left for Murage's next update are still owed, for the same reason
     const engines = ran && deferred.length ? {
       ...ran,
@@ -894,14 +904,13 @@ export class ConversationDeletions {
       homeReasons: { ...ran.homeReasons, ...Object.fromEntries([...deferredKeys].map((key) => [key, "helper-unloadable"])) },
     } : ran;
     if (engines) { removed.push(...engines.removed); failed.push(...engines.failed); leftovers.push(...engines.leftovers); }
-    if (engines) observeDeletionAttempt(entry.engineHomes.map((home) => homeKey(home.engine, home.home)), Object.fromEntries(engines.failedHomes.map((key) => [key, engines.homeReasons?.[key]])));
-    // What is still owed is named for the owner (it is NOT done) and tried again at the next start. The words come from ownerNoticeText
-    // by reason code; nothing from the engine's error is shown.
+    if (engines) observeDeletionAttempt([...homes.map((home) => homeKey(home.engine, home.home)), ...deferredKeys], Object.fromEntries(engines.failedHomes.map((key) => [key, engines.homeReasons?.[key]])));
+    // The owner sees what is still owed and why. A raw engine error is never a notice.
     if (engines && failed.length && !entry.indexPass) {
       // Every home still owed is kept (what "Try again now" compares), and named at once: there is no schedule to wait out.
       const version = this.appVersion();
-      const verified = new Set(verifiedHomes(entry));
-      const items = engines.failedHomes.filter((key) => !verified.has(key)).map((key) => {
+      const verifiedAfter = new Set(verifiedHomes(entry));
+      const items = engines.failedHomes.filter((key) => manual || !verifiedAfter.has(key)).map((key) => {
         const code = owedCodeOf(engines.homeReasons?.[key]);
         return { engine: key.split("\0")[0] as DeletionEngine, code, home: key, ...(engines.homeApps?.[key] ? { app: engines.homeApps[key] } : {}), named: true, ...(code === "helper-unloadable" && version ? { version } : {}) };
       });
@@ -909,18 +918,23 @@ export class ConversationDeletions {
     } else if (!failed.length && stillDeferred.length) this.setOwed(entry, []);
     // MUTANT:owed-cleared-before-removal (`} else if (!failed.length) this.setOwed(entry, []);` above)
     // A home in a synced folder: once its copy is gone the owner is told, once, that the cloud provider may keep older copies.
-    if (engines && !entry.indexPass) this.tellSynced(entry, engines, !failed.length && !stillDeferred.length, new Set(staying.map((item) => item.engine)));
-    if (stillDeferred.length) leftovers.push({ what: `${stillDeferred.length === 1 ? "An attachment file" : `${stillDeferred.length} attachment files`} still being checked against your other conversations`, where: "your attachments folder; cleared at the next start" });
+    const ended = !failed.length && !stillDeferred.length && !recordsOwed;
+    if (engines && !entry.indexPass) this.tellSynced(entry, engines, ended && !engines.leftovers.length, new Set(staying.map((item) => item.engine)));
+    if (stillDeferred.length) leftovers.push({ what: `${stillDeferred.length === 1 ? "An attachment file" : `${stillDeferred.length} attachment files`} still being checked against your other conversations`, where: "your attachments folder; Murage checks again when its index is ready" });
+    const preparedAttachments = this.preparedAttachments.delete(entry.id) || this.active.has(entry.id);
     this.active.delete(entry.id);
-    // files the attachment index could not yet vouch for keep the record (the next start's pass decides them); nothing is retried before then
+    // Keep files the attachment index could not yet vouch for on the durable retry record.
+    this.indexedAttachmentDebts.delete(entry.id);
     if (stillDeferred.length) {
-      this.save(this.pending().map((other) => other.id === entry.id ? { ...other, attachments: [], deferredAttachments: stillDeferred } : other));
+      this.save(this.pending().map((other) => other.id === entry.id ? { ...other, attachments: failedNames, deferredAttachments: stillDeferred } : other));
+      // Only a completed attempt in this process can vouch for all of its other cleanup steps.
+      if (preparedAttachments) this.indexedAttachmentDebts.set(entry.id, !failed.length && !recordsOwed);
     }
     // delsimple: the homes this attempt found held (another program, Murage's own turn): the start-up pass tries no other deletion owed
     // only on them (drain). A whole home held, never one locked file; and only when nothing but engine homes failed.
     const heldKeys = failed.length && engines && failed.length === engines.failed.length
       ? [...new Set([...engines.failedHomes.filter((key) => engines.homeReasons?.[key] === "engine-running" || engines.homeReasons?.[key] === "engine-open"), ...(engines.yieldedHomes ?? [])])] : [];
-    if (!failed.length && !stillDeferred.length && !recordsOwed) {
+    if (ended) {
       // q1024-idlecpu: the record goes whole, with what it owed; the owner's line is told once it is gone (no write of an emptied owed first)
       this.abandon(entry);
       // MUTANT:publish-dropped (drop the next line)
@@ -928,7 +942,8 @@ export class ConversationDeletions {
       this.heldAfter.delete(entry.id);
       observeDeletionCompleted(entry);
     } else if (failed.length) this.heldAfter.set(entry.id, heldKeys);
-    return { leftovers: dedupeLeftovers(leftovers), failed, ...(staying.length ? { staying } : {}) };
+    const kept = dedupeLeftovers([...staying.map(({ what, where }) => ({ what, where })), ...(engines?.leftovers ?? [])]);
+    return { leftovers: dedupeLeftovers(leftovers), failed, ...(kept.length ? { staying: kept } : {}) };
   }
 
   /** The engine homes an earlier attempt left a deletion owing (`engine\0home`). Empty when it was never tried, an attachment is still
@@ -949,7 +964,6 @@ export class ConversationDeletions {
    * "Removed from <Engine>." line: when nothing is owed, nothing is shown. */
   private doneLines: Array<{ id: string; text: string; at: number; botIds?: string[] }> = [];
   private readonly expiryTimers = new Set<ReturnType<typeof setTimeout>>();
-
   currentRev(): number { return this.rev; }
 
   private appVersion(): string | null {
@@ -992,7 +1006,7 @@ export class ConversationDeletions {
         byEngine.set(item.engine, line);
       }
     }
-    const out: OwnerNotice[] = [...byEngine].map(([engine, line]) => ({ id: `owed:${engine}`, text: ownerNoticeText(this.labelFor(engine), line.code, line.app, line.deletions.size), tryAgain: true, covers: [...line.covers], label: this.labelFor(engine), ...(line.code === "helper-unloadable" && !line.retry ? { waitsForUpdate: true as const } : {}), ...(line.bots.size ? { botIds: [...line.bots].sort() } : {}) }));
+    const out: OwnerNotice[] = [...byEngine].map(([engine, line]) => ({ id: `owed:${engine}`, text: ownerNoticeText(this.labelFor(engine), line.code, line.app, line.deletions.size), code: line.code, ...(line.app ? { app: line.app } : {}), ...(line.deletions.size > 1 ? { count: line.deletions.size } : {}), tryAgain: true, covers: [...line.covers], label: this.labelFor(engine), ...(line.code === "helper-unloadable" && !line.retry ? { waitsForUpdate: true as const } : {}), ...(line.bots.size ? { botIds: [...line.bots].sort() } : {}) }));
     this.expireDoneLines();
     for (const line of this.doneLines) out.push({ id: line.id, text: line.text, tryAgain: false, covers: [line.id], ...(line.botIds?.length ? { botIds: line.botIds } : {}) });
     return out;
@@ -1129,52 +1143,105 @@ export class ConversationDeletions {
     return out;
   }
 
-  /** "Try again now": every unfinished deletion is replayed at once (after any attempt already running on it), and the answer says what changed: the engines now finished, those still owed, or nothing. Throws when the journal cannot be read. */
-  async retryNow(): Promise<RetryResult> {
+  private retryHomes(entry: PendingConversationDeletion, scope: RetryScope): DeletionEngineHome[] {
+    const deferred = new Set((scope === "all" ? [] : this.deferredHomes(entry)).map(home => homeKey(home.engine, home.home)));
+    return entry.engineHomes.filter(home => !deferred.has(homeKey(home.engine, home.home)));
+  }
+
+  /** Leave a wholly blocked record untouched except for updating the owner's notice. */
+  private async checkRetry(entries: PendingConversationDeletion[], scope: RetryScope): Promise<Set<string>> {
+    const blocked = new Set<string>();
+    for (const entry of entries) {
+      if (entry.indexPass || entry.threadIds.some(id => this.bootIsLive?.(id))) continue;
+      let workspaces: string;
+      try { workspaces = this.workspacesBase(); } catch { continue; }
+      const { folders } = this.deletionTargets(entry, workspaces, entry.threadIds.filter(id => ID.test(id)));
+      if (!folders.length) continue;
+      const homes = this.retryHomes(entry, scope);
+      if (!homes.length) continue;
+      const keys = [...new Set(homes.map(home => homeKey(home.engine, home.home)))];
+      const probe = await this.probeHomes({ homes, folders, memoryFolders: [], sessions: entry.engineSessions ?? {}, known: entry.engineDiscovery,
+        redoDir: this.redoDir, nativeDir: this.dir.native }, keys, runEngineHistoryOffThread);
+      const blocks = retryBlockers(keys, probe);
+      if (blocks.size !== keys.length) continue;
+      blocked.add(entry.id);
+      if (this.active.has(entry.id) || this.inFlight.has(entry.id)) continue;
+      const owed = normalizeOwed(entry.owed)?.items ?? [];
+      const items: Array<Omit<OwedItem, "since">> = [];
+      for (const item of owed) {
+        const blocker = item.home ? blocks.get(item.home) : [...blocks].find(([key]) => key.startsWith(`${item.engine}\0`))?.[1];
+        if (!blocker || (item.code === "helper-unloadable" && item.version === this.appVersion())) {
+          items.push(item);
+          continue;
+        }
+        const { app: _app, ...rest } = item;
+        items.push({ ...rest, ...blocker });
+      }
+      for (const [home, blocker] of blocks) {
+        const engine = home.split("\0")[0] as DeletionEngine;
+        if (owed.some(item => item.home === home || (!item.home && item.engine === engine))) continue;
+        // A failed process list can flag many unused homes; keep at least one visible reason for the blocked check.
+        if (blocker.code === "engine-unchecked" && items.some(item => item.code === "engine-unchecked")) continue;
+        items.push({ engine, home, named: true, ...blocker });
+      }
+      if (items.length) this.setOwed(entry, items);
+    }
+    return blocked;
+  }
+
+  private retryInFlight?: Promise<RetryResult>;
+
+  /** One explicit pass per press, after any earlier press has finished. */
+  retryNow(): Promise<RetryResult> {
+    const run = () => this.retryPending();
+    const attempt = this.retryInFlight ? this.retryInFlight.then(run, run) : run();
+    this.retryInFlight = attempt;
+    return attempt.finally(() => {
+      if (this.retryInFlight === attempt) this.retryInFlight = undefined;
+    });
+  }
+
+  private async retryPending(): Promise<RetryResult> {
     const before = this.owedEngines();
-    let started = 0, busy = false;
-    // "Removed from <Engine>." only on this retry's own proof (WHEN "REMOVED" MAY BE SAID rule 1): every record that owed the engine
-    // ended in an attempt that failed on nothing, threw nothing and named no copy of the engine that stays. Never from what is
-    // merely no longer owed.
-    const proven = new Map<DeletionEngine, boolean>();
-    const leftovers: DeletionLeftover[] = [];
-    for (const entry of this.pending()) {
+    // The copies that stay, told for every record, also one this press cannot work on.
+    const retained: Array<DeletionLeftover & { engine: string }> = [];
+    const pending = this.pending().filter(entry => !entry.indexPass && !entry.threadIds.some(id => this.bootIsLive?.(id)))
+      .map(entry => ({ ...entry, engineHomes: this.scopedHomes(entry, retained, true).homes }));
+    const staying: DeletionLeftover[] = retained.map(({ what, where }) => ({ what, where }));
+    // A copy waiting for an update must not make actionable work wait with it.
+    const scope = pending.some(entry => this.retryHomes(entry, "ready").length) ? "ready" : "all";
+    const blocked = await this.checkRetry(pending, scope);
+    let started = blocked.size, busy = false;
+    for (const { id } of pending) {
+      const entry = this.pending().find(item => item.id === id);
+      if (!entry) continue;
       // the start pass over the engine indexes is not a deletion the owner is waiting on: it runs at starts only
       if (entry.indexPass) continue;
-      // Before finish there is no attempt to join. Retirement and record removal still own the journal.
+      // Retirement owns a live record until the deletion attempt has started.
       if (this.active.has(entry.id) && !this.inFlight.has(entry.id)) { busy = true; continue; }
       // still listed: nothing of a conversation the owner can open goes (triage kept the record for the next start)
       if (entry.threadIds.some((id) => this.bootIsLive?.(id))) continue;
+      if (blocked.has(id)) continue;
       started++;
-      const owing = new Set((normalizeOwed(entry.owed)?.items ?? []).map((item) => item.engine));
-      let ended = false;
       try {
-        const report = await this.finish(entry, { allHomes: true });
-        const kept = new Set((report.staying ?? []).map((item) => item.engine));
-        for (const item of report.staying ?? []) leftovers.push({ what: item.what, where: item.where });
-        ended = !report.failed.length && this.pendingIds()?.has(entry.id) === false;
-        // a copy that stays, on any record, keeps its engine from being named (rule 4: never implied done)
-        for (const engine of kept) proven.set(engine as DeletionEngine, false);
-        for (const engine of owing) if (!kept.has(engine)) proven.set(engine, (proven.get(engine) ?? true) && ended);
+        const report = await this.finish(entry, { manual: scope });
+        staying.push(...(report.staying ?? []));
       } catch (error) {
         console.warn("conversation deletion: a retry could not finish", error);
-        for (const engine of owing) proven.set(engine, false);
       }
     }
     // The owner asked: tell the window what is owed now, once, so a window that missed or dropped an earlier broadcast (a dismiss
     // answered while a deletion became owed) shows it without a reconnect. A line the owner dismissed is not told again.
     if (started && this.hasUndismissedOwed()) this.publish();
     const after = this.owedEngines();
-    const finished = [...before.keys()].filter((engine) => !after.has(engine) && proven.get(engine) === true);
-    const still = [...after].map(([engine, value]) => ({ engine, ...value }));
-    const unchanged = !finished.length && !leftovers.length && before.size === after.size && [...after].every(([engine, value]) => before.get(engine)?.code === value.code);
+    // "Removed from <Engine>." is said only once every deletion is finished and no copy stays. Until then the answer names what is
+    // still open and what was kept.
+    const leftovers = dedupeLeftovers(staying);
+    const finished = leftovers.length || this.pending().some(entry => !entry.indexPass) ? [] : [...before.keys()];
+    const still = [...after].map(([engine, value]) => ({ engine, label: this.labelFor(engine), ...value }));
+    const unchanged = !finished.length && !leftovers.length && before.size === after.size && [...after].every(([engine, value]) => before.get(engine)?.code === value.code && before.get(engine)?.app === value.app);
     const line = busy && !started ? "Deletion is still in progress. Murage will check again at the next start." : this.retryLine(started, finished, still, unchanged);
-    return { started, finished, still, unchanged, line, leftovers: dedupeLeftovers(leftovers) };
-  }
-
-  /** The ids of the deletions still pending; null when the journal cannot be read (then nothing counts as ended). */
-  private pendingIds(): Set<string> | null {
-    try { return new Set(this.pending().map((entry) => entry.id)); } catch { return null; }
+    return { started, finished, still, unchanged, line, leftovers };
   }
 
   /** True when a pending deletion still owes a line the owner has not dismissed. False when the journal cannot be read. */
@@ -1185,30 +1252,35 @@ export class ConversationDeletions {
   /** One short line for the answer to "Try again now". */
   private retryLine(started: number, finished: DeletionEngine[], still: RetryResult["still"], unchanged: boolean): string {
     const names = (engines: DeletionEngine[]) => { const labels = engines.map((engine) => this.labelFor(engine)); return labels.length > 1 ? `${labels.slice(0, -1).join(", ")} and ${labels.at(-1)}` : labels[0] ?? ""; };
-    if (!started) return "Nothing is waiting to be removed.";
+    if (!started && !still.length) return "Nothing is waiting to be removed.";
     const parts: string[] = [];
     if (finished.length) parts.push(`Removed from ${names(finished)}.`);
-    const update = still.filter((item) => item.code === "helper-unloadable").map((item) => item.engine);
-    const others = still.filter((item) => item.code !== "helper-unloadable").map((item) => item.engine);
-    if (!finished.length && unchanged) {
-      // an engine whose helper cannot load is never promised a try before Murage's next update
-      if (!update.length) parts.push("Nothing changed yet. A folder in use is cleared at the next start, or press Try again now once it is closed.");
-      else if (!others.length) parts.push("Nothing changed. Murage tries again after its next update.");
-      else parts.push(`Nothing changed yet. A folder in use is cleared at the next start, or press Try again now once it is closed. Murage tries ${names(update)} again after its next update.`);
-    } else {
-      const open = still.filter((item) => item.code === "engine-open").map((item) => item.engine);
-      const waiting = still.filter((item) => item.code !== "engine-open" && item.code !== "helper-unloadable").map((item) => item.engine);
-      if (open.length) parts.push(`${names(open)} ${open.length > 1 ? "are" : "is"} still open.`);
-      if (waiting.length) parts.push(`Still finishing ${names(waiting)}.`);
-      if (update.length) parts.push(`Murage tries ${names(update)} again after its next update.`);
+    const updates = still.filter(item => item.code === "helper-unloadable").map(item => item.engine);
+    const blockers = still.filter(item => item.code === "engine-open" || item.code === "engine-unchecked" || item.code === "held" || item.code === "using");
+    for (const item of blockers) parts.push(ownerNoticeText(item.label, item.code, item.app));
+    const waiting = still.filter(item => item.code !== "helper-unloadable" && !blockers.includes(item)).map(item => item.engine);
+    if (!finished.length && unchanged && !blockers.length) {
+      parts.push(waiting.length || !updates.length ? "Nothing changed yet. Murage will try again at the next start." : "Nothing changed. Murage tries again after its next update.");
+    } else if (waiting.length) {
+      parts.push(`Still waiting to finish ${names(waiting)}.`);
     }
+    if (updates.length && (blockers.length || waiting.length || finished.length || !unchanged))
+      parts.push(`Murage tries ${names(updates)} again after its next update.`);
     return parts.join(" ");
   }
 
   private disposed = false;
+  private unlistenAttachmentIndex?: () => void;
+  private attachmentIndexReady = false;
+  private readonly preparedAttachments = new Set<string>();
+  private readonly indexedAttachmentDebts = new Map<string, boolean>();
   /** Stops the line timers (shutdown). The pending records stay. */
   dispose(): void {
     this.disposed = true;
+    this.unlistenAttachmentIndex?.();
+    this.unlistenAttachmentIndex = undefined;
+    this.preparedAttachments.clear();
+    this.indexedAttachmentDebts.clear();
     for (const timer of this.expiryTimers) clearTimeout(timer);
     this.expiryTimers.clear();
     if (this.graceTimer) { clearTimeout(this.graceTimer); this.graceTimer = undefined; }
@@ -1228,8 +1300,9 @@ export class ConversationDeletions {
    * Every attempt starts from a fresh plan of all homes; nothing saved by an earlier attempt counts as proof. Up to
    * MAX_ENGINE_ROUNDS plan/execute/verify rounds per attempt; what is still owed stays in the record for the next start.
    * Never throws. */
-  private async removeEngineHistory(entry: PendingConversationDeletion, base: Omit<EngineHistoryJob, "kind" | "known" | "only" | "plans">): Promise<EngineHistoryResult & { failedHomes: string[]; yielded?: boolean; yieldedHomes?: string[] }> {
+  private async removeEngineHistory(entry: PendingConversationDeletion, base: Omit<EngineHistoryJob, "kind" | "known" | "only" | "plans">, manual: boolean): Promise<EngineHistoryResult & { failedHomes: string[]; yielded?: boolean; yieldedHomes?: string[] }> {
     const homesFailed = (): EngineHistoryResult & { failedHomes: string[] } => ({ removed: [], failed: [...new Set(base.homes.map((home) => home.home))], leftovers: [], failedHomes: [...new Set(base.homes.map((home) => homeKey(home.engine, home.home)))] });
+    const keys = [...new Set(base.homes.map((home) => homeKey(home.engine, home.home)))];
     if (!base.homes.length) return { removed: [], failed: [], leftovers: [], failedHomes: [] };
     const removed: string[] = [], leftovers: EngineHistoryResult["leftovers"] = [];
     const failed = new Set<string>();
@@ -1238,7 +1311,6 @@ export class ConversationDeletions {
     const reasons: Record<string, string> = {};
     const homeReasons: Record<string, string> = {};
     const homeApps: Record<string, string> = {};
-    const keys = [...new Set(base.homes.map((home) => homeKey(home.engine, home.home)))];
     const homeOf = (key: string) => base.homes.find((home) => homeKey(home.engine, home.home) === key)!;
     const stuck = new Set<string>(); // could not be planned, or a step failed, or Murage's own turn was still running: left for the retry
     const executed = new Set<string>(); // executed in THIS attempt
@@ -1325,19 +1397,26 @@ export class ConversationDeletions {
     try {
       // A home a program Murage did not start has open (the owner's own Claude Code or Grok in a terminal) is left as it is before
       // anything is paused or held: the full gate below would only find it open again, after closing Murage's own idle sessions on it
-      // and pausing its background runs for nothing. A probe that fails or sees
-      // nothing changes nothing: the attempt goes on exactly as before.
+      // and pausing its background runs for nothing. A manual attempt also waits if it cannot check a process.
       // delholder-1024: with the ids earlier plans found, so a default-home CLI in this conversation holds its home here as at the gate
-      const foreign = await this.foreignHomes({ ...base, known: entry.engineDiscovery ?? {} }, keys, job);
-      for (const [key, seen] of Object.entries(foreign)) {
+      const probed = await this.probeHomes({ ...base, known: entry.engineDiscovery ?? {} }, keys, job);
+      const foreign = probed?.foreignHomes ?? {};
+      const blockers = manual ? retryBlockers(keys, probed) : undefined;
+      for (const key of keys) {
+        const blocker = blockers?.get(key);
+        const lock = probed?.fuigoLogLocks?.[key];
+        const reason = blocker?.code ?? (foreign[key] || lock === "open" ? "engine-open" : lock === "unknown" ? "engine-unchecked" : undefined);
+        if (!reason) continue;
+        const app = blocker?.app ?? foreign[key]?.app;
+        if (app) homeApps[key] = app;
         stuck.add(key); failedHomes.add(key); failed.add(homeOf(key).home);
-        homeReasons[key] ??= "engine-open";
-        if (seen.app) homeApps[key] = seen.app;
+        homeReasons[key] = reason;
       }
+      if (manual && stuck.size === keys.length) return { ...homesFailed(), homeReasons, homeApps };
       // DELETION-WHILE-OPEN-107: a home the owner's own CLI keeps open (Claude Code, Fuigo, Grok in a terminal, all day) still has the
       // conversation's OWN files removed now: its project or session folder and its session side files, each under the per-file hold,
       // with no database opened (engine-history-run.ts openHomePass). Its shared files and databases stay owed for the closed pass.
-      const openPass = [...stuck].filter((key) => foreign[key] !== undefined && OPEN_PASS_ENGINES.has(homeOf(key).engine));
+      const openPass = manual ? [] : [...stuck].filter((key) => foreign[key] !== undefined && OPEN_PASS_ENGINES.has(homeOf(key).engine));
       if (openPass.length) {
         try {
           // the plan first, and the ids it found saved, before anything they name is removed: a transcript removed now is where the
@@ -1435,8 +1514,9 @@ export class ConversationDeletions {
         }
         const closedNow = new Set<string>();
         if (only.length) for (const key of closedOfLastPlan) closedNow.add(key);
-        // A home that was changed is finished only when the plan that shows nothing left was made while its engine was closed.
-        for (const key of keys) if (!stuck.has(key) && executed.has(key) && plans[key] && !hasContentSteps(plans[key]!) && only.includes(key) && !closedNow.has(key)) giveUp(key, uncheckedOfLastPlan.has(key) ? "engine-unchecked" : "engine-open", homeOf(key).home);
+        // A home that was changed is finished only when the plan that shows nothing left was made while its engine was closed. On
+        // Finish now that goes for every home: the record ends only on this press's own proof.
+        for (const key of keys) if (!stuck.has(key) && (manual || executed.has(key)) && plans[key] && !hasContentSteps(plans[key]!) && only.includes(key) && !closedNow.has(key)) giveUp(key, uncheckedOfLastPlan.has(key) ? "engine-unchecked" : "engine-open", homeOf(key).home);
         const todo = (plan: HomePlanData | undefined, key: string): boolean => !!plan && (executed.has(key) ? hasContentSteps(plan) : plan.steps.length > 0);
         const active = keys.filter((key) => !stuck.has(key) && todo(plans[key], key));
         if (round === MAX_ENGINE_ROUNDS || !active.length) {
@@ -1484,8 +1564,7 @@ export class ConversationDeletions {
       }
       // What this attempt proved, home by home, for the report only. Not stuck means held and planned in the last round; the rest of the
       // finished test is the closed check of that plan and nothing left in it.
-      const clean = keys.filter((key) => !stuck.has(key) && verifiedKeys.has(key));
-      const verified = [...new Set([...verifiedHomes(entry), ...clean])];
+      const verified = [...new Set([...verifiedHomes(entry), ...keys.filter((key) => !stuck.has(key) && verifiedKeys.has(key))])];
       const changed = JSON.stringify(verified) !== JSON.stringify(entry.homesVerified ?? []);
       if (changed) { if (verified.length) entry.homesVerified = verified; else delete entry.homesVerified; }
       // q1024-idlecpu: only a deletion that still owes a home keeps this attempt's state. One that owes none is removed whole by
@@ -1514,9 +1593,9 @@ export class ConversationDeletions {
    * Logs one `home not read` line per home when another program starts holding it, then at most once an hour while it is still held,
    * and only when what holds it changed (by program and rule, not by pid). The owner's own Claude Code starts a shell or a search
    * for every tool call, so its holder list changes all day; a line per change was a line every few seconds (Sean's 1.0.6 log). */
-  private async foreignHomes(base: Omit<EngineHistoryJob, "kind" | "only" | "plans">, keys: string[], run: (job: EngineHistoryJob) => Promise<EngineHistoryResult> = runEngineHistoryOffThread): Promise<NonNullable<EngineHistoryResult["foreignHomes"]>> {
+  private async probeHomes(base: Omit<EngineHistoryJob, "kind" | "only" | "plans">, keys: string[], run: (job: EngineHistoryJob) => Promise<EngineHistoryResult>): Promise<EngineHistoryResult | undefined> {
     let probed: EngineHistoryResult;
-    try { probed = await run({ ...base, kind: "probe", only: keys }); } catch { return {}; }
+    try { probed = await run({ ...base, kind: "probe", only: keys }); } catch { return undefined; }
     const found = probed.foreignHomes ?? {};
     for (const key of keys) {
       const seen = found[key];
@@ -1528,9 +1607,9 @@ export class ConversationDeletions {
       if (last && (last.signature === signature || now - last.at < (this.options.foreignRelogMs ?? FOREIGN_RELOG_MS))) continue;
       if (!last && this.foreignLogged.size >= 256) this.foreignLogged.delete(this.foreignLogged.keys().next().value!);
       this.foreignLogged.set(key, { signature, at: now });
-      console.info(`engine history: ${key.split("\0")[0]} home not read: open by process holders ${JSON.stringify(holders.map(({ pid, ppid, name, exe, by }) => ({ pid, ppid, name, exe, by })))} (another program; tried again in the background, logged again at most hourly while it changes)`);
+      console.info(`engine history: ${key.split("\0")[0]} home not read: open by process holders ${JSON.stringify(holders.map(({ pid, ppid, name, exe, by }) => ({ pid, ppid, name, exe, by })))} (another program; logged again at most hourly while it changes)`);
     }
-    return found;
+    return probed;
   }
 
   /** Codex and Grok run a bot's turns in a scope of Murage's own (`<data folder>/native/<engine>-scope/<id>`), which no instance's
@@ -1539,19 +1618,20 @@ export class ConversationDeletions {
    * a changed CODEX_HOME / GROK_HOME still finds them; a scope that is gone later is planned, finds nothing and is done. A scope that is
    * no longer PRIVATE (it has login generations, or its marker no longer holds) is never planned: it leaves the homes, nothing in it is
    * touched, and the owner is told what stays there. The record is saved before anything is planned. */
-  private mergeScopes(entry: PendingConversationDeletion, staying: Array<DeletionLeftover & { engine: string }>, reader: boolean): void {
+  private scopedHomes(entry: PendingConversationDeletion, staying: Array<DeletionLeftover & { engine: string }>, reader: boolean) {
     const native = this.dir.native;
     const bots = new Set([...entry.desks.map((desk) => desk.botId), ...(entry.botIds ?? [])].filter((id) => ID.test(id)));
     const found = scopeCandidates(native, bots);
     const tell = (engine: string) => { const label = labelOfEngine(engine); staying.push({ engine, what: `${label}'s own copy of this conversation`, where: `Murage's private ${label} folder for this bot` }); };
     const homes: DeletionEngineHome[] = [];
+    const retained: DeletionEngineHome[] = [];
     // A copy that stays never leaves a record untold (WHEN "REMOVED" MAY BE SAID rule 3): only an attempt the owner reads passes a scope
     // that is not private over. Otherwise the scope stays on the record, the job answers `held` for it (nothing in it is touched), the
     // record stays owed and the owner sees the owed line with Try again now.
     const kept = new Set<string>();
     for (const home of entry.engineHomes) {
       if (inScopeFolder(home.engine, home.home, native) && !privateScopeHome(home.engine, home.home, native)) {
-        if (reader) { tell(home.engine); continue; }
+        if (reader) { retained.push(home); tell(home.engine); continue; }
         kept.add(home.engine);
       }
       homes.push(home);
@@ -1559,14 +1639,19 @@ export class ConversationDeletions {
     for (const scope of found) {
       if (scope.kind === "generations") {
         if (!reader) kept.add(scope.engine);
-        if (homes.some((home) => home.engine === scope.engine && home.home === scope.home)) continue;
-        if (reader) tell(scope.engine); else homes.push({ engine: scope.engine as DeletionEngine, home: scope.home });
+        if ([...homes, ...retained].some(home => home.engine === scope.engine && home.home === scope.home)) continue;
+        const home = { engine: scope.engine as DeletionEngine, home: scope.home };
+        if (reader) { retained.push(home); tell(scope.engine); } else homes.push(home);
         continue;
       }
       // the programs configured for this engine (a renamed copy still counts as the engine when its arguments name the scope)
       const identities = [...new Set(entry.engineHomes.filter((home) => home.engine === scope.engine).flatMap((home) => home.identities ?? []))];
       if (!homes.some((home) => home.engine === scope.engine && home.home === scope.home)) homes.push({ engine: scope.engine as DeletionEngine, home: scope.home, ...(identities.length ? { identities } : {}) });
     }
+    return { homes, kept, retained };
+  }
+
+  private mergeScopes(entry: PendingConversationDeletion, { homes, kept }: Pick<ReturnType<ConversationDeletions["scopedHomes"]>, "homes" | "kept">): void {
     if (kept.size) this.showAgain(entry, kept);
     const changed = homes.length !== entry.engineHomes.length || homes.some((home, at) => homeKey(home.engine, home.home) !== homeKey(entry.engineHomes[at]!.engine, entry.engineHomes[at]!.home));
     if (!changed) return;
@@ -1768,6 +1853,7 @@ export class ConversationDeletions {
         await this.waitForBootPreparation();
         for (const threadId of entry.threadIds) this.prepareRows?.(threadId);
         await this.forget(entry, true);
+        if (entry.attachments.length || entry.deferredAttachments?.length) this.preparedAttachments.add(entry.id);
         this.unprepared.delete(entry.id);
       })().finally(() => { this.preparing.delete(entry.id); });
       this.preparing.set(entry.id, running);
@@ -1786,9 +1872,7 @@ export class ConversationDeletions {
     }
   }
 
-  /** One attempt at each boot record, in series, after the crash journals: records with a journaled home first, then in journal order,
-   * read fresh from the journal each time. A record still owed after it stays queued for the next start: nothing retries it before. A record whose thread is live again is left alone (triage decides that, at the next
-   * start). Never throws. Returns the attempts that ended without an error. */
+  /** One attempt per pending record, with journaled homes first and a fresh journal read for each. A live conversation is left alone. */
   async drain(ids: readonly string[]): Promise<number> {
     let finished = 0, deferred = 0;
     const startedAt = Date.now();
@@ -1895,12 +1979,46 @@ export class ConversationDeletions {
     if (this.resumed) return;
     this.resumed = true;
     try {
+      const indexReady = () => {
+        this.unlistenAttachmentIndex?.();
+        this.unlistenAttachmentIndex = undefined;
+        this.attachmentIndexReady = true;
+        for (const id of this.indexedAttachmentDebts.keys()) this.queueIndexedAttachments(id);
+      };
+      this.unlistenAttachmentIndex = onAttachmentIndexComplete(indexReady);
+      const db = this.options.database();
+      if (this.hasTable("transcript_index_state") && readIndexState(db, "attachment_name").done) indexReady();
+    } catch (error) {
+      console.warn("conversation deletion: the attachment index state could not be checked", error);
+    }
+    try {
       await this.waitForBootPreparation();
       await this.prepareBoot(ids);
-    } catch (error) {
-      console.error("conversation deletion: the start-up pass stopped", error);
-    }
+    } catch (error) { console.error("conversation deletion: the start-up pass stopped", error); }
     await this.drain(ids);
+  }
+
+  private queueIndexedAttachments(id: string): void {
+    if (!this.attachmentIndexReady || !this.indexedAttachmentDebts.has(id)) return;
+    setImmediate(() => {
+      if (this.disposed || this.inFlight.has(id)) return;
+      const attachmentOnly = this.indexedAttachmentDebts.get(id);
+      if (attachmentOnly === undefined) return;
+      this.indexedAttachmentDebts.delete(id);
+      try {
+        const entries = this.pending();
+        const entry = entries.find(item => item.id === id);
+        if (!entry?.deferredAttachments?.length || entry.threadIds.some(thread => this.bootIsLive?.(thread))) return;
+        const { stillDeferred, failedNames } = this.finishAttachments({ ...entry, attachments: [] }, entry.threadIds.filter(thread => ID.test(thread)), [], []);
+        const deferredAttachments = [...stillDeferred, ...failedNames];
+        if (attachmentOnly && !deferredAttachments.length && !entry.attachments.length && !this.recordsOwed.has(id) && !normalizeOwed(entry.owed)?.items.length) {
+          this.abandon(entry);
+          if (entry.owed !== undefined) this.publish();
+          this.heldAfter.delete(id);
+          observeDeletionCompleted(entry);
+        } else this.save(entries.map(other => other.id === id ? { ...other, deferredAttachments } : other));
+      } catch (error) { console.warn("conversation deletion: a deferred attachment could not be checked", error); }
+    });
   }
 
   /** A boot record not yet prepared, or a deletion that still owes a step, names this thread: it stays out of sight until all of it is gone. */
@@ -1917,6 +2035,17 @@ export class ConversationDeletions {
     return false;
   }
 
+  /** A status read observes the same debts as DELETE, without starting another deletion. */
+  cleanupStatus(recordsOwed = this.recordsOwed.size > 0) {
+    let search = true;
+    try { search = searchLeftoversPresent(this.options.database(), this.options.dataDir); }
+    catch { /* an unreadable index is still owed */ }
+    return {
+      memory: recordsOwed || walScrubPending() || this.memoryCleanupPending() || chatWindowsPurgeOwed(),
+      search,
+    };
+  }
+
   private memoryCleanupPending(): boolean {
     try {
       if (indexCleanupOwed()) return true;
@@ -1930,6 +2059,30 @@ export class ConversationDeletions {
 
   private hasTable(name: string): boolean {
     return Boolean(this.options.database().prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(name));
+  }
+
+  private finishAttachments(entry: PendingConversationDeletion, threads: string[], removed: string[], failed: string[]) {
+    const root = this.dir.attachments;
+    const stillDeferred: string[] = [], failedNames: string[] = [];
+    for (const name of new Set([...entry.attachments, ...(entry.deferredAttachments ?? [])].filter(item => ATTACHMENT_NAME.test(item)))) {
+      // Another chat or bot may have adopted the file since Delete began.
+      const verdict = this.referencedElsewhere(name, threads);
+      if (verdict === "unknown") { stillDeferred.push(name); continue; }
+      const path = nodePath.join(root, name);
+      if (verdict !== "no" || (!entry.attachments.includes(name) && !lstatOrNull(path)?.isFile())) continue;
+      const before = failed.length;
+      if (this.options.deleteAttachment) {
+        // The injected deleter checks the lexical parent only.
+        if (lstatOrNull(root)?.isSymbolicLink()) failed.push(path);
+        else {
+          try { this.options.deleteAttachment(path); } catch { failed.push(path); }
+          if (lstatOrNull(path)) failed.push(path);
+          else removed.push(path);
+        }
+      } else record(removeConfined(root, path), path, removed, failed);
+      if (failed.length > before) failedNames.push(name);
+    }
+    return { stillDeferred, failedNames };
   }
 
   /** Whether a message outside `threadIds` names this attachment file. Answered from the attachment-name index (a keyed read, each

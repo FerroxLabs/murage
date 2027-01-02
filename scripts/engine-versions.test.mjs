@@ -1,7 +1,10 @@
 // The engine version manifest cannot drift from the constants that actually pin each engine.
 import { createHash } from "node:crypto";
+import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { assertFuigoAsksFolderTrust } from "./fuigo-folder-trust-gate.mjs";
 
 const root = new URL("../", import.meta.url);
 const manifest = JSON.parse(readFileSync(new URL("scripts/engine-versions.json", root), "utf8"));
@@ -62,6 +65,14 @@ it.skipIf(!windowsFuigo)("the canary's sum without the signature is the publishe
   expect(signedAt + file.readUInt32LE(certificates + 4), "the signature is the end of the file").toBe(file.length);
   file.fill(0, header + 64, header + 68).fill(0, certificates, certificates + 8);
   expect(sum(file.subarray(0, signedAt))).toBe(pinned("FuigoPublishedStrippedSha256"));
+  if (process.platform === "win32") {
+    const powershell = join(process.env.SystemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+    execFileSync(powershell, ["-NoProfile", "-NonInteractive", "-Command", `
+      $sig = Get-AuthenticodeSignature -LiteralPath $env:FUIGO_WIN32_X64_FILE -ErrorAction Stop
+      if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch 'Ferrox') { throw 'Invalid Fuigo signature' }
+    `], { windowsHide: true, env: { ...process.env, FUIGO_WIN32_X64_FILE: windowsFuigo } });
+    console.log(assertFuigoAsksFolderTrust(windowsFuigo));
+  }
 });
 
 const asNums = (v) => v.split(".").map(Number);

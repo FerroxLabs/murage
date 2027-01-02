@@ -53,7 +53,11 @@ posixOnly("a routed Fuigo chat's new native sessions keep one id and get the who
     writeFileSync(join(home, ".murage", "config.json"), JSON.stringify({ engineDiscovery: "explicit", instances: {
       // FAKE_ACP_HOME_SESSION: the engine keeps its sessions in its home, so the emptied routed home holds none and a stored
       // cursor no longer loads; FAKE_ACP_PINNED_SESSIONS: a session/new naming an id opens under it, as Fuigo does.
-      fuigo: { driver: "fuigoAgent", environment: { FAKE_ACP_SESSION_MODELS: "murage_selected", FAKE_ACP_HOME_SESSION: "1", FAKE_ACP_PINNED_SESSIONS: "1", FAKE_ACP_UNIQUE_SESSIONS: "1", FAKE_ACP_RPC_FULL_LOG: rpcLog, FAKE_ACP_DUMP: join(home, "launch.json") }, config: { cli: FAKE_ACP, fullAuto: false } },
+      fuigo: { driver: "fuigoAgent", environment: {
+        FAKE_ACP_SESSION_MODELS: "murage_selected", FAKE_ACP_HOME_SESSION: "1", FAKE_ACP_PINNED_SESSIONS: "1", FAKE_ACP_UNIQUE_SESSIONS: "1",
+        FAKE_ACP_RPC_FULL_LOG: rpcLog, FAKE_ACP_DUMP: join(home, "launch.json"),
+        FAKE_ACP_MCP_CONNECT: "1", FAKE_ACP_MCP_READY: "1", FAKE_ACP_MCP_READY_AFTER_LIST: "1",
+      }, config: { cli: FAKE_ACP, fullAuto: false } },
     } }));
     const instrumentation = join(home, ".routed-stack-instrumentation.mjs");
     writeFileSync(instrumentation, `

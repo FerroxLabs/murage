@@ -108,7 +108,13 @@ describe.each(["claude", "codex"] as const)("%s", engine => {
     ...(engine === "claude" ? [["bad-answer", () => owner("notes", "bad-answer"), "it sent an answer Murage could not read"] as const,
       ["modern-only", () => owner("notes", "modern-only"), "it needs a newer kind of tool connection than Murage has"] as const] : []),
   ] as const)("a broken server (%s) is left out, and the owner reads which one and why", async (_mode, broken, why) => {
-    expect(await reply({ healthy: owner("healthy", "ok"), notes: broken() }))
+    // The healthy Claude mount can list before notes has returned its failure.
+    const observed = engine === "claude" ? vi.spyOn(CliMountRelay.prototype, "ownerServersDown") : undefined;
+    const notesSettled = () => {
+      const relay = observed?.mock.contexts.at(-1);
+      return !observed || relay instanceof CliMountRelay && relay.mountUnavailable("notes");
+    };
+    expect(await reply({ healthy: owner("healthy", "ok"), notes: broken() }, ["healthy"], {}, "fixture", notesSettled))
       .toEqual({ ...whole(["healthy"]), notices: [`Murage couldn't use the notes (${why}) for this reply.`] });
   }, 40_000);
 

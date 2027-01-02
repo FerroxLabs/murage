@@ -200,6 +200,8 @@ describe("T3: no starvation", () => {
     expect(job("front").status).toBe("cancelled");
     seedBlockedThenEligible(18_000, 5, "scope-a", 0);
     seedBlockedThenEligible(0, 5000, "scope-b", 100_000);
+    // Keep the index's page sizing independent of host scheduling for the claim-count bound.
+    vi.spyOn(performance, "now").mockReturnValue(performance.now());
     const scopeOf = (sourceId: string) => String(database().prepare("SELECT scope_id FROM memory_sources WHERE id=?").get(sourceId)!.scope_id);
     let calls = 0; const order: string[] = [];
     while (order.length < 10 && calls < 60) { calls++; const w = jobs.claimMemoryJob("w", NOW); if (w) order.push(scopeOf(w.sourceId)); }

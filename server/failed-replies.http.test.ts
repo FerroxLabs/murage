@@ -33,7 +33,7 @@ const failed = async (thread: string, room = false) => {
 
 beforeAll(async () => {
   // History from before this version, including a failed tool and a deliberate Stop.
-  const chats = ["Planner", "Earlier", "Setup", "Interrupted", "Stop", "Tool", "Hidden", "Approval", "Question", "Answered", "Provider", "Tagged question", "Offline"];
+  const chats = ["Recovered", "Scheduled", "Planner", "Earlier", "Setup", "Interrupted", "Stop", "Tool", "Hidden", "Approval", "Question", "Answered", "Provider", "Tagged question", "Offline"];
   const bots = chats.map(name => ({ name, threadId: name, id: name, createdAt: 1, modelSelection: { instanceId: name === "Offline" ? "removed" : "verification", model: "sonnet" }, hidden: name === "Hidden" }));
   const lines = [...Array.from({ length: 200 }, () => ["Earlier", "error: unfinished"]), ["Setup", murageStartFailureLine()],
     ["Interrupted", TURN_INTERRUPTED_NOTE], ["Stop", TURN_STOPPED_NOTE], ["Tool", "Read"], ["Hidden", "error: unavailable"], ["Planner", "error: unfinished"]];
@@ -96,12 +96,38 @@ beforeAll(async () => {
         }
         put.run(chat, "last", 301, JSON.stringify({ ...first, id:"last", at:301, ...(chat === "Tagged question" ? { tool:{...tool,providerError:{kind:"overloaded"}} } : {}) }));
       }
+      const prompt = db.prepare("INSERT INTO messages VALUES(?,?,?,'user','text',NULL,?)");
+      prompt.run("Scheduled", "owner", 1, JSON.stringify({ id:"owner", at:1, role:"user", kind:"text", origin:"desktop" }));
+      for (let i=1; i<=10; i++) {
+        const at=i*2, id="run-"+i;
+        prompt.run("Scheduled", id, at, JSON.stringify({ id, at, role:"user", kind:"text", automated:true, routineRunPrompt:{ trigger:"schedule" } }));
+        put.run("Scheduled", id+"-error", at+1, JSON.stringify({ id:id+"-error", at:at+1, role:"bot", kind:"activity", turnId:id,
+          from:{ botId:"lead" }, tool:{ name:"error: unavailable", ok:false, providerError:{kind:"unavailable"} } }));
+      }
+      prompt.run("Recovered", "send", 1, JSON.stringify({ id:"send", at:1, role:"user", kind:"text", origin:"desktop" }));
+      for (const [at, botId] of [[2,"waiting"], [3,"answered"]]) {
+        put.run("Recovered", botId, at, JSON.stringify({ id:botId, at, role:"bot", kind:"activity", turnId:"before",
+          from:{ botId }, tool:{ name:"error: sign in", ok:false, authRequired:true } }));
+      }
+      db.prepare("INSERT INTO messages VALUES(?,?,?,'bot','text','Done',?)").run("Recovered", "reply", 4,
+        JSON.stringify({ id:"reply", at:4, role:"bot", kind:"text", from:{ botId:"answered" }, turnId:"after", turnSucceeded:true, text:"Done" }));
       db.close();
     }
   ` });
   await owner();
 });
 afterAll(async () => { await fixture?.close(); });
+
+it("keeps just the latest old scheduled project failure after upgrade", async () => {
+  await expect.poll(async () => Boolean((await api("inbox?view=all")).preparing)).toBe(false);
+  expect((await notices("Scheduled")).map((row: any) => row.link.messageId)).toEqual(["run-10-error"]);
+});
+
+it("keeps the unanswered member alone after rebuilding sign-in failures", async () => {
+  await expect.poll(async () => Boolean((await api("inbox?view=all")).preparing)).toBe(false);
+  expect((await items("Recovered")).map((row: any) => row.link.messageId)).toEqual(["waiting"]);
+  expect((await notices("Recovered")).map((row: any) => row.link.messageId)).toEqual(["waiting"]);
+});
 
 it("shows only the last of 200 old failures and respects phone visibility", async () => {
   await expect.poll(async () => Boolean((await api("inbox?view=all")).preparing)).toBe(false);

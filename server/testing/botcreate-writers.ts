@@ -54,28 +54,42 @@ export function writerSites(root = process.cwd()): WriterSite[] {
   walk('server');
   const index = files.get('server/index.ts')!, lo = index.findIndex(l => l.includes('path.startsWith("/api/internal/")')), hi = index.findIndex((l, i) => i > lo && l.includes('unknown internal endpoint'));
   const fnPattern = /^(?:export\s+)?(?:async\s+)?function\s+(\w+)/;
+  const sourceContexts = new Map<string, Array<{ fn: string; route: string }>>();
   const context = (file: string, at: number) => {
-    let fn = '', route = '';
-    const lines = files.get(file)!;
-    for (let n = at; n >= 0; n--) {
-      const found = fnPattern.exec(lines[n]); if (found) { fn = found[1]; break; }
-      if (!route && /method === "\w+"/.test(lines[n])) route = lines[n].trim().replace(/\s+/g, ' ');
+    let rows = sourceContexts.get(file);
+    if (!rows) {
+      let current = { fn: '', route: '' };
+      rows = files.get(file)!.map(line => {
+        const found = fnPattern.exec(line);
+        if (found) current = { fn: found[1], route: '' };
+        else if (/method === "\w+"/.test(line)) current = { fn: current.fn, route: line.trim().replace(/\s+/g, ' ') };
+        return current;
+      });
+      sourceContexts.set(file, rows);
     }
-    return { fn, route, zone: file === 'server/index.ts' && at >= lo && at <= hi ? 'engine' as const : 'other' as const };
+    return { ...rows[at], zone: file === 'server/index.ts' && at >= lo && at <= hi ? 'engine' as const : 'other' as const };
   };
+  const textCallers = new Map<string, string[]>();
   const out: WriterSite[] = [];
   for (const [group, pattern, scope] of sinks) for (const [file, lines] of files) {
     if (scope && scope !== file) continue;
     for (let at = 0; at < lines.length; at++) {
       if (!pattern.test(lines[at])) continue;
-      const ctx = context(file, at), callers: string[] = [];
+      const ctx = context(file, at);
+      let callers: string[] = [];
       if (ctx.fn && !fnPattern.test(lines[at]) && ctx.zone !== 'engine' && !ctx.route) {
-        const call = new RegExp(`(?<![.\\w])${ctx.fn}\\(`);
-        for (const [f, ls] of files) for (let n = 0; n < ls.length; n++) if (call.test(ls[n]) && !fnPattern.test(ls[n])) {
-          const c = context(f, n); callers.push([f, c.fn, c.route, c.zone, ls[n].trim()].join('|'));
+        const known = textCallers.get(ctx.fn);
+        if (known) callers = known;
+        else {
+          const call = new RegExp(`(?<![.\\w])${ctx.fn}\\(`);
+          for (const [f, ls] of files) for (let n = 0; n < ls.length; n++) if (call.test(ls[n]) && !fnPattern.test(ls[n])) {
+            const c = context(f, n); callers.push([f, c.fn, c.route, c.zone, ls[n].trim()].join('|'));
+          }
+          callers.sort();
+          textCallers.set(ctx.fn, callers);
         }
       }
-      out.push({ group, file, ...ctx, code: lines[at].trim(), callers: callers.sort() });
+      out.push({ group, file, ...ctx, code: lines[at].trim(), callers });
     }
   }
   const trees = new Map([...files].filter(([file]) => /\.(ts|js|mjs)$/.test(file)).map(([file, lines]) => [file, ts.createSourceFile(file, lines.join('\n'), ts.ScriptTarget.Latest, true)]));

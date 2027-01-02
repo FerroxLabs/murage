@@ -16,7 +16,7 @@ import { useOutsideStoreFixture } from "../../testing/outside-store-fixture.ts";
 //    Ask: one click took 11 "Local computer approval" cards, one per screenshot
 //    and window read. Claude at Ask on the gate (1.0.3 capgate) took 8 cards
 //    for list_windows, get_desktop_state x3, get_window_state and 3 clicks.
-import { chmodSync, mkdtempSync } from "node:fs";
+import { chmodSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -85,10 +85,12 @@ describe("Murage's computer service asks for an engine that runs the computer mo
   });
 
   /** A running turn (the fake engine holds one shell ask open), then a host action through the service. */
-  const running = async (driver: typeof ServiceAsks, threadId: string) => {
+  const running = async (driver: typeof ServiceAsks, threadId: string, permissionGate?: string) => {
     process.env.FAKE_ACP_MODE = "permission";
     process.env.FAKE_ACP_PERMISSION_TOOLCALL = JSON.stringify({ toolCallId: "tc-shell", kind: "execute", title: "ls", rawInput: { command: "ls" } });
-    instance = await driver.create({ instanceId: "host-ask", displayName: "Host Ask", environment: { FAKE_ACP_MCP_CONNECT: "1" }, enabled: true, config: { cli: FAKE_CLI, fullAuto: false } });
+    instance = await driver.create({ instanceId: "host-ask", displayName: "Host Ask", environment: {
+      FAKE_ACP_MCP_CONNECT: "1", ...(permissionGate && { FAKE_ACP_PERMISSION_HOLD_GATE: permissionGate }),
+    }, enabled: true, config: { cli: FAKE_CLI, fullAuto: false } });
     recorder = recordAdmittedEvents(instance.adapter);
     await instance.adapter.sendTurn({ threadId, text: "go", cwd: scratch, integrations: HOST } as any);
     return (await recorder.until((e) => e.type === "request.opened" && (e as any).tool === "shell")) as any;
@@ -146,7 +148,8 @@ describe("Murage's computer service asks for an engine that runs the computer mo
   }, 30000);
 
   it("a screenshot then a click at Ask is exactly one card through the service; reads are no card at Auto and Full access", async () => {
-    const shell = await running(ServiceAsks, "t-host-count");
+    const permissionGate = join(scratch, "finish");
+    const shell = await running(ServiceAsks, "t-host-count", permissionGate);
     const asks: any[] = [];
     for (const [name, args] of [["get_desktop_state", {}], ["get_window_state", { window_id: 7 }], ["list_windows", {}], ["click", { x: 1, y: 1 }]] as const) {
       const pending = instance!.adapter.askHostAction!("t-host-count", { name, arguments: args });
@@ -159,7 +162,8 @@ describe("Murage's computer service asks for an engine that runs the computer mo
     expect(cards(ASK, asks)).toBe(1);
     expect(verdict(ASK, asks[3]).approve).toBeNull();
     for (const bot of [ASK, AUTO, FULL]) for (const read of asks.slice(0, 3)) expect(verdict(bot, read).approve, JSON.stringify(bot)).toEqual(expect.any(String));
-    await instance!.adapter.respondToRequest("t-host-count", shell.requestId, { behavior: "deny" });
+    expect(await instance!.adapter.respondToRequest("t-host-count", shell.requestId, { behavior: "deny" })).toBe("rejected");
+    writeFileSync(permissionGate, "");
     await recorder!.until((e) => e.type === "turn.completed");
   }, 30000);
 });

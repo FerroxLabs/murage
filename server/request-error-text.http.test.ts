@@ -2,18 +2,24 @@
 //
 // On a real server: the text of a failed request is shown, copied and read on a phone, so a key it quotes is masked and
 // the rest of the sentence stays.
-import { afterAll, beforeAll, expect, it } from "vitest";
-import { removeTempDir, waitForExit } from "./testing/cleanup.ts";
-import { boot, call, chiefOf, posixOnly, type World } from "./testing/bots-route.http-fixture.ts";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { launchVerificationServer, type VerificationServer } from "../scripts/control-murage.ts";
+import { desktopHeaders } from "./testing/strict-fs.ts";
 
 const KEY = "ghp" + "_" + "FixtureKey0123456789ab";
 
-posixOnly("the text of a failed request", () => {
-  let w: World;
-  beforeAll(async () => { w = await boot(false); }, 60_000);
-  afterAll(async () => { await waitForExit(w.child, { signal: "SIGTERM" }); await removeTempDir(w.home); });
+describe("the text of a failed request", () => {
+  let fixture: VerificationServer;
+  let headers: Record<string, string>;
+  beforeAll(async () => {
+    fixture = await launchVerificationServer(process.env, undefined, { readyTimeoutMs: 30_000 });
+    headers = await desktopHeaders(Number(new URL(fixture.info.url).port));
+  }, 60_000);
+  afterAll(async () => { await fixture?.close(); });
+  const request = (method: string, path: string, body?: string) =>
+    fetch(`${fixture.info.url}${path}`, { method, headers, body });
   const send = async (path: string, body: string) => {
-    const res = await fetch(`${w.base}${path}`, { method: "POST", headers: { ...w.headers, "content-type": "application/json" }, body });
+    const res = await request("POST", path, body);
     return { status: res.status, error: String((await res.json() as { error?: unknown }).error) };
   };
 
@@ -32,9 +38,12 @@ posixOnly("the text of a failed request", () => {
   });
 
   it("leaves an ordinary failure's words alone", async () => {
-    const chief = await chiefOf(w);
-    const answer = await call(w, "PATCH", `/api/bots/${chief.id}/tasks/no-such-task`, { title: "x" });
+    const { bots } = await (await request("GET", "/api/bots")).json() as { bots: Array<{ id: string }> };
+    const chief = bots.at(-1)!;
+    const answer = await request("PATCH", `/api/bots/${chief.id}/tasks/no-such-task`, JSON.stringify({ title: "x" }));
     expect(answer.status).toBe(404);
-    expect(answer.body.error).not.toContain("redacted");
+    const { error } = await answer.json() as { error: string };
+    expect(error).toEqual(expect.any(String));
+    expect(error).not.toContain("redacted");
   });
 }, 120_000);

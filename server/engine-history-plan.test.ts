@@ -19,6 +19,7 @@ import { exclOps, fsOps } from "./engine-fs.ts";
 import { engineHistoryTestHooks, type EngineHistoryJob } from "./engine-history-offthread.ts";
 import { planEngineHistory, removeEngineHistoryFiles, runEngineHistoryJob } from "./engine-history-run.ts";
 import { hasContentSteps, homeKey } from "./engine-plan-core.ts";
+import { quietMachine } from "./testing/engine-exclusion-fake.ts";
 import { buildFixture, canaryHits, hasZstd, THREAD, treeDigest, type Fixture } from "./testing/engine-history-fixtures.ts";
 import type { DeletionEngine } from "./conversation-deletion.ts";
 import { removeTempDirSync } from "./testing/cleanup.ts";
@@ -121,6 +122,7 @@ describe("content that cannot be read is a failed read, never an empty one", () 
 
 describe("an engine that keeps writing during the deletion", () => {
   it("Claude: a row appended after the plan that names a new paste is not touched by the step; nothing is destroyed until the new plan has the paste", () => {
+    quietMachine();
     const fx = buildFixture("claude", scratch);
     const h = fx.homes[0]!.home, history = join(h, "history.jsonl"), late = "ee00ee00ee00ee00";
     const planned = planEngineHistory(job(fx));
@@ -133,7 +135,8 @@ describe("an engine that keeps writing during the deletion", () => {
     expect(existsSync(join(h, "paste-cache", `${late}.txt`))).toBe(true); // the paste is still there to be found
     const verify = planEngineHistory(job(fx, { known: planned.discovery }));
     expect(JSON.stringify(verify.discovery)).toContain(late); // the new plan names it
-    expect(executeEnginePlans(structuredClone(verify.plans!)).failed).toEqual([]);
+    const retried = executeEnginePlans(structuredClone(verify.plans!));
+    expect(retried.failed, JSON.stringify(retried.reasons)).toEqual([]);
     expect(gone(join(h, "paste-cache", `${late}.txt`))).toBe(true);
     const text = readFileSync(history, "utf8");
     expect(text).not.toContain(C("claude"));
@@ -288,6 +291,7 @@ describe("what the plan decides", () => {
   });
 
   it("Claude: debug/latest is unlinked only when it points at one of these sessions", () => {
+    quietMachine();
     const fx = buildFixture("claude", scratch);
     expect(removeEngineHistoryFiles(fx.homes, fx.folders, fx.memoryFolders, fx.sessions, {}, true).failed).toEqual([]);
     expect(gone(join(fx.homes[0]!.home, "debug", "latest"))).toBe(true);
@@ -296,7 +300,8 @@ describe("what the plan decides", () => {
     rmSync(join(debug, "latest"));
     raw(join(debug, "elsewhere.txt"), "x");
     symlinkSync(join(debug, "elsewhere.txt"), join(debug, "latest"));
-    expect(removeEngineHistoryFiles(other.homes, other.folders, other.memoryFolders, other.sessions, {}, true).failed).toEqual([]);
+    const removed = removeEngineHistoryFiles(other.homes, other.folders, other.memoryFolders, other.sessions, {}, true);
+    expect(removed.failed, JSON.stringify(removed.reasons)).toEqual([]);
     expect(gone(join(debug, "latest"))).toBe(false);
   });
 });

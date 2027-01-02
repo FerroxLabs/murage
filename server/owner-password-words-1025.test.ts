@@ -79,8 +79,9 @@ describe("q1025-pwmask: passwords in an owner chat are masked for strict readers
     for (const id of ["j6", "said", "prose", "passcode"]) { expect(seen[id]!.live, id).not.toBe(""); expect(seen[id]!.stored, id).not.toBe(""); }
   }, 400_000);
 
-  it("J6-LIVE the owner reads the entire reply as written", () => {
-    expect(seen.j6!.live === J6.join("")).toBe(true);
+  // 1.0.29: in a turn he starts, the owner reads a key masked in place; the password and every other word stay as written
+  it("J6-LIVE the owner reads the entire reply, only the key masked", () => {
+    expect(seen.j6!.live.replace(`«redacted ${KEY.length} chars»`, KEY) === J6.join("") && !seen.j6!.live.includes(KEY)).toBe(true);
   });
 
   it("J6-STORED the stored J6 reply keeps the password masked and the fruit words readable", () => {

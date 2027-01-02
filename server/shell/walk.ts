@@ -103,8 +103,8 @@ export interface FunctionShape {
  * far as the text says: written out here, a file named here, the paths a
  * lister prints from these roots, or a value the reader cannot see. */
 export type Provenance =
-  | { kind: "literal"; text: string; words: Word[] }
-  | { kind: "file"; path: string }
+  | { kind: "literal"; text: string; words: Word[]; sessionPath?: string }
+  | { kind: "file"; path: string; uncertainLink?: true }
   | { kind: "roots"; roots: Word[] }
   | { kind: "value"; why: string }
   /** text a downloader fetched from a literal https address this text names
@@ -559,28 +559,59 @@ export function resolveWritten(ctx: WalkContext, text: string): string {
 
 /** Only execution reads session bytes: reading or overwriting a session file
  * does not require the file to be an approved executable. */
-function executionWrittenKey(ctx: WalkContext, text: string): string {
+function executionWrittenKey(ctx: WalkContext, text: string, uncertain = !text.startsWith(INODE_MARK) && uncertainLink(ctx, text)): string {
+  if (uncertain) ctx.loaders.uncertainLink = true; // the linked bytes are judged first; asked once the whole text is read
   if (ctx.sessionEdits?.has("\u0000session-edits-overflow")) doubt("unavailable-exec");
   if (text.startsWith(INODE_MARK)) return text;
   const absolute = canonPath(text, ctx, "read").path;
   const key = writtenKey(ctx, absolute);
   // Never replace this text's bytes with an older session snapshot.
   if (ctx.written.has(key)) return key; // M-FIX2-current
+  let named: string | undefined;
   for (const edited of ctx.sessionEdits ?? []) {
-    if (writtenKey(ctx, edited) === key && edited !== absolute) doubt("unavailable-exec"); // M-FIX2-session
+    // A Windows engine names the file it wrote `D:\x`, this reader says `D:/x`: one file, read by the engine's own name.
+    // canonPath folds case on Windows and macOS, so the engine's name is folded the same way before it is compared.
+    const slashed = process.platform === "win32" && /^[a-z]:\\/i.test(edited) ? edited.replaceAll("\\", "/") : edited;
+    const spelled = process.platform === "win32" || process.platform === "darwin" ? slashed.toLowerCase() : slashed;
+    if (spelled === absolute) {
+      if (named !== undefined) doubt("unavailable-exec"); // two spellings, two snapshots: which one runs is not known
+      named = edited;
+    }
+    else if (writtenKey(ctx, spelled) === key) doubt("unavailable-exec"); // M-FIX2-session
   }
-  if (ctx.sessionEdits?.has(absolute)) {
+  if (named !== undefined) {
     let file: { text: string } | "unavailable" = "unavailable";
-    try { file = ctx.sessionFile?.(absolute) ?? "unavailable"; } catch { /* unreadable holds */ }
+    try { file = ctx.sessionFile?.(named) ?? "unavailable"; } catch { /* unreadable holds */ }
     // MARKS r13 (Astra L7): doubt() returns inside withoutDoubts; there a session file with no bytes still holds, by name
     if (file === "unavailable") {
       doubt("unavailable-exec"); // M-PR-5a
       throw new Unreadable("opaque", "a file this session wrote that the reader cannot read");
     }
     if (file.text.length > SCAN_GATE_CHARS) doubt("unavailable-exec"); // over the scan gate (M-PR-5a's size half)
-    ctx.written.set(key, { kind: "literal", text: file.text, words: [tokenWord(file.text)] });
+    ctx.written.set(key, { kind: "literal", text: file.text, words: [tokenWord(file.text)], sessionPath: absolute });
   }
   return key;
+}
+
+/** A Mac: this text links the name to another file, and the file that was there before may still be: the link can fail. */
+function uncertainLink(ctx: WalkContext, text: string): boolean {
+  if (process.platform !== "darwin") return false;
+  const absolute = canonPath(text, ctx, "read").path;
+  const written = ctx.written.get(writtenKey(ctx, absolute));
+  const linked = written ? written.kind === "literal" && written.sessionPath !== undefined && written.sessionPath !== absolute
+    : (ctx.links.get(absolute) ?? absolute) !== absolute;
+  if (!linked) return false;
+  try { return lstatSync(resolveFrom(ctx.cwd, text.replace(/^~(?=\/)/, homedir())), { throwIfNoEntry: false }) !== undefined; } catch { return true; }
+}
+
+/** A file a shell or an interpreter is given: its target, and whether the link to it is certain. */
+function scriptFile(ctx: WalkContext, text: string): Extract<Provenance, { kind: "file" }> {
+  return { kind: "file", path: resolvePath(ctx, text), ...(uncertainLink(ctx, text) ? { uncertainLink: true as const } : {}) };
+}
+
+/** A copy or a renamed file is no link: its bytes stand under their new name. */
+function unlinked(held: Provenance, source: string): Provenance {
+  return held.kind === "literal" && held.sessionPath === source ? { kind: "literal", text: held.text, words: held.words } : held;
 }
 
 /** The file a path names: resolved from the folder the command runs in,
@@ -1609,7 +1640,7 @@ function provenanceOfRedirects(redirects: Redirect[], ctx: WalkContext): Provena
     } else if (redirect.op === "<" && redirect.target) {
       const candidates = candidatesOf(redirect.target, ctx);
       const only = candidates.length === 1 ? candidates[0]! : undefined;
-      result = only?.kind === "literal" ? { kind: "file", path: resolvePath(ctx, only.text) } : { kind: "value", why: "input from a file a value names" };
+      result = only?.kind === "literal" ? scriptFile(ctx, only.text) : { kind: "value", why: "input from a file a value names" };
     } else if (redirect.op === "<&" || redirect.op === "<>") {
       result = { kind: "value", why: "input from a descriptor" };
     }
@@ -1662,7 +1693,7 @@ function outputOf(command: Command, before: Command[], ctx: WalkContext): Proven
   if (name === "cat") {
     if (args.every((word) => literalText(word) === "-")) return stdinProvenance(command, before, ctx) ?? { kind: "value", why: "cat of input the text does not show" };
     const only = args.length === 1 ? literalText(args[0]!) : undefined;
-    if (only !== undefined && !only.startsWith("-")) return { kind: "file", path: resolvePath(ctx, only) };
+    if (only !== undefined && !only.startsWith("-")) return scriptFile(ctx, only);
     return { kind: "value", why: "cat of several files or a value" };
   }
   if (name === "tee" && args.every((word) => literalText(word) !== undefined && !literalText(word)!.startsWith("-"))) {
@@ -1927,7 +1958,7 @@ export function runsRemote(elevated: boolean): void {
  * an interactive shell with nothing the text shows. */
 type ShellProgram =
   | { kind: "text"; texts: string[]; zero?: Word; positionals: Word[]; fromStdin?: true }
-  | { kind: "file"; path: string; positionals: Word[]; fromStdin?: true };
+  | { kind: "file"; path: string; uncertainLink?: true; positionals: Word[]; fromStdin?: true };
 
 /** The startup file `--rcfile`/`--init-file` names: a file this text wrote,
  * or nothing for the null device; anything else asks (1.0.4 U17 r2). */
@@ -2054,7 +2085,7 @@ function shellScript(args: Word[], stdin: Provenance | undefined, ctx: WalkConte
     // `bash script.sh`: a file; one this text wrote is read as it was written
     const candidates = candidatesOf(operand, ctx);
     const only = candidates.length === 1 ? candidates[0]! : undefined;
-    if (only?.kind === "literal") return { kind: "file", path: resolvePath(ctx, only.text), positionals: args.slice(i + 1) };
+    if (only?.kind === "literal") return { ...scriptFile(ctx, only.text), positionals: args.slice(i + 1) };
     // 1.0.4 U17: a script a value names is one the reader cannot see
     throw new Unreadable("expansion", ctx.written.size ? "a shell runs a file a value names, after this text wrote files" : "a shell runs a file a value names");
   }
@@ -2067,7 +2098,7 @@ function shellScript(args: Word[], stdin: Provenance | undefined, ctx: WalkConte
       const texts = [stdin.text, ...stdin.words.map(renderWord)];
       return { kind: "text", texts, positionals, fromStdin: true };
     }
-    case "file": return { kind: "file", path: stdin.path, positionals, fromStdin: true };
+    case "file": return { ...stdin, positionals, fromStdin: true };
     case "roots": throw new Unreadable("expansion", "a shell reads the paths a lister prints");
     case "value": throw new Unreadable("expansion", `a shell reads ${stdin.why}`);
     case "remote": runsRemote(elevated); return undefined;
@@ -2163,7 +2194,7 @@ export function interpreterKey(name: string): string | undefined {
 }
 
 /** The program an interpreter runs: inline code, a script file, its stdin. */
-type InterpreterProgram = { kind: "code"; words: Word[]; rest: Word[] } | { kind: "file"; path: string } | { kind: "stdin" } | { kind: "none" };
+type InterpreterProgram = { kind: "code"; words: Word[]; rest: Word[] } | Extract<Provenance, { kind: "file" }> | { kind: "stdin" } | { kind: "none" };
 
 function interpreterProgram(key: string, args: Word[], ctx: WalkContext): InterpreterProgram {
   const inline = INLINE_CODE[key]!;
@@ -2329,7 +2360,7 @@ function runnerTarget(word: Word, ctx: WalkContext): InterpreterProgram {
 function interpreterFile(word: Word, ctx: WalkContext): InterpreterProgram {
   const candidates = candidatesOf(word, ctx);
   const only = candidates.length === 1 ? candidates[0]! : undefined;
-  if (only?.kind === "literal") return { kind: "file", path: resolvePath(ctx, only.text) };
+  if (only?.kind === "literal") return scriptFile(ctx, only.text);
   throw new Unreadable("expansion", ctx.written.size ? "an interpreter runs a file a value names, after this text wrote files" : "an interpreter runs a file a value names");
 }
 
@@ -3571,7 +3602,7 @@ function recordWrites(command: Command, before: Command[], name: string | undefi
           ctx.inodes.delete(path); ctx.links.delete(path); ctx.written.delete(path);
           if (id !== undefined) ctx.inodes.set(path, id);
           else if (link !== undefined) ctx.links.set(path, link);
-          else ctx.written.set(path, held ?? { kind: "file", path: source });
+          else ctx.written.set(path, held ? unlinked(held, source) : { kind: "file", path: source });
         }
         ctx.inodes.delete(source); ctx.links.delete(source); ctx.written.delete(source);
         continue;
@@ -3579,7 +3610,7 @@ function recordWrites(command: Command, before: Command[], name: string | undefi
       // a copy holds what the source held when copied; it is written into
       // the destination's file, so every name of that file holds it
       const content: Provenance = source === undefined ? { kind: "value", why: `${name} from a source the text does not fix` } : ctx.written.get(resolveWritten(ctx, source)) ?? { kind: "file", path: source };
-      for (const path of lands) setWritten(ctx, path, content);
+      for (const path of lands) setWritten(ctx, path, source === undefined ? content : unlinked(content, source));
     }
     return;
   }
@@ -3706,7 +3737,7 @@ function runWritten<H>(written: Provenance, positionals: Word[], ctx: WalkContex
       }
       return walkWithPositionals(written.text, undefined, positionals, ctx, visitor, elevated, stdin);
     case "file": {
-      const again = ctx.written.get(executionWrittenKey(ctx, written.path));
+      const again = ctx.written.get(executionWrittenKey(ctx, written.path, written.uncertainLink));
       if (again) return runWritten(again, positionals, ctx, visitor, elevated, direct, hops + 1, stdin);
       // 1.0.4 U17: a shell given a copy of a script on disk runs what the
       // reader does not see; a program run directly is read as any program on disk is
@@ -3729,7 +3760,7 @@ function scanProvenance<H>(program: Provenance, ctx: WalkContext, visitor: Visit
     // piped or heredoc text is read as inline code; a file this text wrote, strictly
     case "literal": scanOpaque(program.text, elevated, visitor, ctx, { key, strict: hops > 0 }); return;
     case "file": {
-      const written = ctx.written.get(executionWrittenKey(ctx, program.path));
+      const written = ctx.written.get(executionWrittenKey(ctx, program.path, program.uncertainLink));
       if (written) { scanProvenance(written, ctx, visitor, elevated, key, hops + 1); return; }
       // 1.0.4 U17: code from a file on disk this text did not write asks
       if (isNullInput(program.path)) return;
@@ -3911,7 +3942,7 @@ function visitUnwrapped<H>(unwrapped: Unwrapped, command: Extract<Command, { kin
   // installed macOS app is the program its name says (MARKS r7); it is read as that name.
   const systemProgram = direct !== undefined && SYSTEM_PROGRAM.test(direct); // M-R7-sysbin
   if (/[\\/]/.test(renderWord(words[0]!)) && !systemProgram) {
-    const written = direct === undefined ? undefined : ctx.written.get(executionWrittenKey(ctx, direct));
+    const written = direct === undefined ? undefined : ctx.written.get(executionWrittenKey(ctx, direct, false));
     if (written) { runnerStarts(ctx, direct!); return runWritten(written, args, ctx, visitor, elevated, true, 0, stdin); }
     // An unproven executable path asks, but a catastrophe in its operands keeps its own name (M-FIX4-pathname).
     const found = rulesFirst();
@@ -3989,7 +4020,7 @@ function visitUnwrapped<H>(unwrapped: Unwrapped, command: Extract<Command, { kin
     }
     if (!program) return null;
     if (program.kind === "file") {
-      const written = ctx.written.get(executionWrittenKey(ctx, program.path));
+      const written = ctx.written.get(executionWrittenKey(ctx, program.path, program.uncertainLink));
       // 1.0.4 U17 (fail closed, as the PowerShell reader does): a script on
       // disk this text did not write is one the reader does not see. An
       // empty input (`/dev/null`) runs nothing
@@ -4021,7 +4052,7 @@ function visitUnwrapped<H>(unwrapped: Unwrapped, command: Extract<Command, { kin
       if (!program.words.every(isPlain)) throw new Unreadable("opaque", "inline code from a value");
       scanOpaque(program.words.map(renderWord).join("\n"), elevated, visitor, ctx, { key: interpreter, rest: program.rest, ...(stdin ? { stdin } : {}) });
     } else if (program.kind === "file") {
-      const written = ctx.written.get(executionWrittenKey(ctx, program.path));
+      const written = ctx.written.get(executionWrittenKey(ctx, program.path, program.uncertainLink));
       // 1.0.4 U17: a script on disk this text did not write asks
       if (!written) { if (!isNullInput(program.path)) unseenScript(visitor, program.path, ctx, elevated, `${name} runs a script file the reader does not see`); }
       else scanProvenance(written, ctx, visitor, elevated, interpreter, 1);

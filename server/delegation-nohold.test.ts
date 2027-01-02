@@ -55,6 +55,8 @@ const CHECKING = `[${ROOM_REPLY_CHECKING}]`;
 const NO_ANSWER = "(no answer: that memory is still being checked, try again later)";
 // 1.0.20: the internal line above is never shown; every held final reads this plain notice (held-replies.ts heldReplyRule)
 const NOTICE = "That reply isn't ready to share yet. Ask again in a minute.";
+// 1.0.29: where no wait is left and nothing judges the answer again, the line names the worker and says where the reply can be read
+const pastWait = (bot: { name: string }) => outboundWords(status("no_answer_check_timed_out", { name: botName(bot) }));
 let inlineMs: number;
 
 beforeEach(() => {
@@ -226,7 +228,7 @@ it("a direct hand-off whose reply reads checking is never held: the asker gets t
   expect(mirrored.join("\n")).not.toContain("RESEARCHER_A_WORDS");
   // final for the request: the check finishing later changes nothing a bot reads and wakes nobody again
   closeGateHold();
-  expect((await w.check("task-a")).result).toBe(NOTICE);
+  expect((await w.check("task-a")).result).toBe(pastWait(w.a));
   expect(w.botReads(w.row("task-a")!)).toBe(NOTICE);
   expect(w.wakeCalls).toHaveLength(1);
   expect(storesText(w)).not.toContain("RESEARCHER_A_WORDS");
@@ -238,10 +240,10 @@ it("poll while checking: check_delegation reads the final no-answer line, consum
   w.finish(w.a, w.heldReply(w.a, WORDS_A), "task-p");
   // the wake is owed; the asker polls before it is claimed: it reads the no-answer line and is owed nothing more
   const polled = await w.check("task-p");
-  expect(polled).toMatchObject({ status: "done", result: NOTICE });
+  expect(polled).toMatchObject({ status: "done", result: pastWait(w.a) });
   expect(w.wakes.claim(w.leader.threadId)).toBeUndefined();
   closeGateHold();
-  expect((await w.check("task-p")).result).toBe(NOTICE);
+  expect((await w.check("task-p")).result).toBe(pastWait(w.a));
   expect(JSON.stringify(await w.check("task-p"))).not.toContain("RESEARCHER_A_WORDS");
 });
 
@@ -362,7 +364,7 @@ for (const route of ["delegate", "askBusy"] as const) {
     run.complete(w.heldReply(w.a, WORDS_A));
     const rows = w.store.messagesFor(w.leader.threadId).filter(m => m.requestId === run.id);
     expect(rows).toHaveLength(1);
-    expect(rows[0].text).toBe(NOTICE);
+    expect(rows[0].text).toBe(pastWait(w.a));
     expect(w.wakeCalls).toEqual([`${run.id}:${rows[0].id}`]);
     expect(w.marked).toHaveBeenCalledTimes(1);
     expect(roomRequest(database(), run.id)!.refusal ?? null).not.toBeNull();
@@ -412,21 +414,21 @@ it("a shared hand-off made from a direct chat is never held: the destination row
   expect(roomRequest(database(), request.id)!.refusal ?? null).toBeNull();
   const rows = w.store.messagesFor(w.leader.threadId).filter(m => m.requestId === request.id);
   expect(rows).toHaveLength(1);
-  expect(rows[0].text).toBe(NOTICE);
+  expect(rows[0].text).toBe(pastWait(w.a));
   expect(rows[0].withheldFromBots).toBeUndefined();
-  expect(w.botReads(rows[0])).toBe(NOTICE);
+  expect(w.botReads(rows[0])).toBe(pastWait(w.a));
   const receipt = findDelegationReceipt(request.id)!;
-  expect(receipt).toMatchObject({ status: "done", result: NOTICE });
+  expect(receipt).toMatchObject({ status: "done", result: pastWait(w.a) });
   expect(receipt.held).toBeUndefined();
   expect(receipt.copyOf).toBeUndefined();
-  expect((w.comms.reply.mock.calls as unknown[][]).map(call => outboundWords(call[1] as Outbound))).toEqual([NOTICE]);
+  expect((w.comms.reply.mock.calls as unknown[][]).map(call => outboundWords(call[1] as Outbound))).toEqual([pastWait(w.a)]);
   // the delivery asked again (the owed pass, after the check finished) writes nothing twice, keeps the no-answer (final) and never the words;
   // the wake is asked for at the same row (AskerWakes dedupes it) and, now on disk, the request is marked delivered
   closeGateHold();
   onDisk = true;
   deliver();
   expect(w.store.messagesFor(w.leader.threadId).filter(m => m.requestId === request.id)).toHaveLength(1);
-  expect(findDelegationReceipt(request.id)).toMatchObject({ result: NOTICE });
+  expect(findDelegationReceipt(request.id)).toMatchObject({ result: pastWait(w.a) });
   expect(woken).toEqual([`${request.id}:${rows[0].id}`, `${request.id}:${rows[0].id}`]);
   expect(roomRequest(database(), request.id)!.refusal).toBeTruthy();
   expect(storesText(w)).not.toContain("RESEARCHER_A_WORDS");
@@ -486,7 +488,7 @@ it("expired: a hold an earlier build left past HELD_MAX_AGE_MS is retired at sta
   // a second start finds nothing to retire and wakes nobody again; check_delegation reads the line
   expect(retireHeldReplies(ports)).toBe(0);
   expect(w.wakeCalls).toHaveLength(1);
-  expect((await w.check("task-old")).result).toBe(NOTICE);
+  expect((await w.check("task-old")).result).toBe(pastWait(w.a));
   expect(storesText(w)).not.toContain("RESEARCHER_A_WORDS");
 });
 
@@ -505,7 +507,7 @@ it("dropped hold: a held receipt whose row never reached the conversation is ret
   expect(receipt.reply).toBeUndefined();
   expect(receipt.copyOf).toBeUndefined();
   // the original reads shown (it always did): the receipt still answers the line
-  expect((await w.check("task-lost")).result).toBe(NOTICE);
+  expect((await w.check("task-lost")).result).toBe(pastWait(w.a));
   // an earlier build's owed held reply replayed by any path writes the line, never the words
   const replayed = replayOwedReply(w.store, { id: "task-lost-2", sourceThreadId: w.leader.threadId, toBotId: w.a.id, toBotName: w.a.name, status: "done", finishedAt: Date.now(), reply: { text: WORDS_A, held: { copyOf } } } as never)!;
   expect(replayed.text).toBe(NOTICE);
@@ -670,7 +672,7 @@ it("1.0.20 witness: a shared reply held by checking posts NO placeholder bubble 
   expect(checks.has(`shared:${request.id}`)).toBe(false);
 });
 
-it("1.0.20 bounded: a shared reply still held past the wait is the plain notice, never the internal placeholder, and never the held words", async () => {
+it("1.0.20 bounded: a shared reply still held past the wait is the notice that names the worker and says where to read it, never the internal placeholder, and never the held words", async () => {
   const w = world();
   const { checks, advance, tick } = await manualChecks();
   const request = sharedHeld(w, "held-bound");
@@ -680,10 +682,21 @@ it("1.0.20 bounded: a shared reply still held past the wait is the plain notice,
   tick();
   const rows = ownerRows(w, request.id);
   expect(rows).toHaveLength(1);
-  expect(rows[0].text).toBe(NOTICE);
+  expect(rows[0].text).toBe(pastWait(w.a));
   expect(storesText(w)).not.toContain(NO_ANSWER);
   expect(storesText(w)).not.toContain("RESEARCHER_A_WORDS");
-  expect((w.comms.reply.mock.calls as unknown[][]).map(call => outboundWords(call[1] as Outbound))).toEqual([NOTICE]);
+  expect((w.comms.reply.mock.calls as unknown[][]).map(call => outboundWords(call[1] as Outbound))).toEqual([pastWait(w.a)]);
+});
+
+it("a shared reply still held past the wait, asked for by someone who is not the owner, keeps the plain notice: the worker's conversation is not theirs", async () => {
+  const w = world();
+  const { checks, advance, tick } = await manualChecks();
+  const request = { ...roomRequest(database(), sharedHeld(w, "held-not-owner").id)!, notOwnerAudience: true };
+  const store = { ...boundaryStore(w.store), roomRequest: () => request };
+  runDeliverSharedResult({ store, rows: new RowSink(w.store), comms: w.comms as never, heldWait: checks }, request);
+  advance(1_000);
+  tick();
+  expect(ownerRows(w, request.id).map(row => row.text)).toEqual([NOTICE]);
 });
 
 it("1.0.20 every site: no path that used to emit no_answer_checking still yields the internal placeholder", async () => {
@@ -708,7 +721,7 @@ it("1.0.20 every site: no path that used to emit no_answer_checking still yields
   const seen: string[] = [];
   for (const [name, run] of sites) {
     const out = await run();
-    seen.push(`${name}: ${out.includes(NO_ANSWER) ? "PLACEHOLDER" : out.includes(NOTICE) ? "notice" : "other"}`);
+    seen.push(`${name}: ${out.includes(NO_ANSWER) ? "PLACEHOLDER" : out.includes(NOTICE) || out.includes(pastWait(w.a)) ? "notice" : "other"}`);
   }
   expect(seen).toEqual(sites.map(([name]) => `${name}: notice`));
   // and no product source still names the internal line as something to emit

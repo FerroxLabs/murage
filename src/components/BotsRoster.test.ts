@@ -51,6 +51,8 @@ describe("Move all review", () => {
     expect(out).toContain("Shop front (Bot 4), at Ask, a chat a guest started: it still never runs at No limits");
     expect(out).toContain("that request is withdrawn");
     expect(out).toContain("34 active bots and 2 archived bots");
+    expect(out).toContain("At No limits, actions can run without asking. The wipe check pauses only for signs of a wipe");
+    expect(out).toContain('data-move-all="confirm"');
   });
   it("a changed list shows the new one and offers Try again; Moved offers no second commit", () => {
     expect(html({ moveAll: { plan, outcome: { kind: "changed", plan } } })).toContain("Nothing was moved. Review the new list.");

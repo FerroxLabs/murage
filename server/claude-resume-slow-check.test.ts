@@ -11,6 +11,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { removeTempDir, waitForExit } from "./testing/cleanup.ts";
+import { fixturePlatformEnv } from "./testing/platform-fixtures.ts";
 import { freePortBlock } from "./testing/ports.ts";
 import { fakeEngineImportArgs, powerBlockTestEnv } from "./testing/power-block-test.ts";
 import { prepareFixtureRecall } from "./testing/recall-ready-fixture.ts";
@@ -58,6 +59,7 @@ describe("a chat's native session across a restart on a slow machine", () => {
       windowsHide: true,
       cwd: join(SERVER_DIR, ".."),
       env: {
+        ...fixturePlatformEnv(),
         ...powerBlockTestEnv(),
         MURAGE_ENGINE_EXCLUSION_PATH: memoryVerificationMeter(),
         ...(process.env.PATH ? { PATH: process.env.PATH } : {}),
@@ -99,13 +101,39 @@ describe("a chat's native session across a restart on a slow machine", () => {
     const recall = await prepareFixtureRecall(join(home, ".murage"), bot.id, bot.threadId).then(() => "ready", (error: unknown) => String((error as Error)?.message ?? error));
     expect(recall, "the bot's recall view is ready for its turn after a boot or restart on an idle minute (a turn never loses memory because the app was idle)").toBe("ready");
     rmSync(dump, { force: true });
+    const sentAt = new Date().toISOString();
     expect((await request("POST", `/api/bots/${bot.id}/messages`, { text })).status).toBe(202);
-    await expect.poll(() => existsSync(dump), { timeout: 20_000 }).toBe(true);
+    let seen: { argv: string[]; prompt: unknown } | undefined;
+    await expect.poll(() => {
+      try {
+        const receipt = JSON.parse(readFileSync(dump, "utf8")) as NonNullable<typeof seen>;
+        if (JSON.stringify(receipt.prompt)?.includes(text)) seen = receipt;
+      } catch (error) {
+        if (!(error instanceof SyntaxError) && (error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      }
+      return seen;
+    }, { timeout: 20_000, message: `the native prompt contains ${text}` }).toBeDefined().catch(error => {
+      const path = join(home, ".murage", "native", `${bot.threadId}.ndjson`);
+      const lines = existsSync(path) ? readFileSync(path, "utf8").split("\n").slice(0, -1) : [];
+      const frames = lines.map(line => JSON.parse(line)).filter(frame => frame.at >= sentAt);
+      const replies = frames.filter(frame => frame.dir === "in" && frame.msg?.type === "control_response");
+      const latestStatus = replies.map(frame => frame.msg.response?.response?.mcpServers).findLast(Array.isArray) ?? [];
+      console.info("native prompt receipt", {
+        sent: frames.filter(frame => frame.dir === "out" && frame.msg?.type === "user").length,
+        replies: replies.length,
+        lastReplyMs: replies.length ? Date.parse(replies.at(-1).at) - Date.parse(sentAt) : null,
+        servers: latestStatus.flatMap(({ name, status }: { name: string; status: string }) =>
+          ["muragebox", "agents", "murage-memory"].includes(name) && /^(connected|pending|failed|disabled)$/.test(status) ? [`${name}:${status}`] : []),
+        mcp: frames.flatMap(frame => typeof frame.msg?.mcpGate === "string"
+          ? frame.msg.mcpGate.match(/waitedMs=\d+|readiness=\w+|(?:muragebox|agents):(?:pending|failed|connected)|unchecked=[\w-]+/g) ?? []
+          : []),
+      });
+      throw error;
+    });
     await expect.poll(async () => (await request("GET", "/api/bots?messages=0")).body.bots.find((b: BotView) => b.id === bot.id)?.busy, { timeout: 20_000 }).toBe(false);
-    const seen = JSON.parse(readFileSync(dump, "utf8")) as { argv: string[]; prompt: unknown };
-    if (text === "second message" && !seen.argv.includes("--resume"))
+    if (text === "second message" && !seen!.argv.includes("--resume"))
       console.info("fixture-resume refusal", stderr.split("\n").filter(line => line.includes("memory continuation reset")).join("\n"));
-    return { argv: seen.argv, prompt: JSON.stringify(seen.prompt) };
+    return { argv: seen!.argv, prompt: JSON.stringify(seen!.prompt) };
   };
 
   beforeAll(async () => {
@@ -121,13 +149,14 @@ describe("a chat's native session across a restart on a slow machine", () => {
       instances: {
         claude: {
           driver: "claudeAgent",
-          environment: { FAKE_CLAUDE_MODE: "happy", FAKE_CLAUDE_DUMP: dump, FAKE_CLAUDE_DUMP_EACH_TURN: "1" },
+          // The resume row reads the native prompt and cursor. The other row takes the real relay path.
+          environment: { FAKE_CLAUDE_MODE: "happy", FAKE_CLAUDE_DUMP: dump, FAKE_CLAUDE_DUMP_EACH_TURN: "1", FAKE_CLAUDE_MCP_CATALOG_ONLY: "1" },
           config: { cli: fake },
         },
-        // the approvals server stays pending on the first status answers, as on a cold slow start
+        // A missing approval broker prevents any prompt. Messaging tools can fail while a chat continues.
         "claude-slow-tools": {
           driver: "claudeAgent",
-          environment: { FAKE_CLAUDE_MODE: "happy", FAKE_CLAUDE_DUMP: dump, FAKE_CLAUDE_DUMP_EACH_TURN: "1", FAKE_CLAUDE_MCP_READY_MS: JSON.stringify({ muragebox: -1 }) },
+          environment: { FAKE_CLAUDE_MODE: "happy", FAKE_CLAUDE_DUMP: dump, FAKE_CLAUDE_DUMP_EACH_TURN: "1", FAKE_CLAUDE_MCP_READY_MS: JSON.stringify({ agents: -1 }) },
           config: { cli: fake },
         },
       },
@@ -162,7 +191,7 @@ describe("a chat's native session across a restart on a slow machine", () => {
     expect(resumed.prompt).not.toContain(REPLAY_MARK);
   }, 120_000);
 
-  it("keeps the cursor of a first turn whose approvals tools never finished loading", async () => {
+  it("keeps the cursor of a first turn whose messaging tools never finished loading", async () => {
     const modelSelection = { instanceId: "claude-slow-tools", model: "claude-sonnet-5" };
     const created = await request("POST", "/api/bots", { name: "Slow tools", modelSelection, requireAvailableModel: true });
     expect(created.status).toBe(201);
@@ -170,7 +199,9 @@ describe("a chat's native session across a restart on a slow machine", () => {
     expect((await request("PATCH", `/api/bots/${bot.id}`, { modelSelection, computer: "off" })).status).toBe(200);
 
     const first = await turn(bot, "remember the word EGRET-ONE");
-    expect(first.prompt).toContain("did not finish loading");
+    expect(first.prompt).toMatch(/the tools for messaging other bots(?: and memory)? did not finish loading/);
+    expect(first.prompt).toContain("remember the word EGRET-ONE");
+    expect(JSON.parse(readFileSync(dump, "utf8")).mcpAtPrompt.muragebox).toBe("connected");
     const cursor = first.argv[first.argv.indexOf("--session-id") + 1]!;
     await expect.poll(() => taskOf(bot)?.resumeCursors?.["claude-slow-tools"], { timeout: 10_000, message: `the fake turn must save its native cursor; stderr: ${stderr.slice(-5000)}` }).toBe(cursor);
 

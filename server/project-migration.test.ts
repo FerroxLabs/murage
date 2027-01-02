@@ -194,14 +194,14 @@ describe("reconcileProjectRecords", () => {
     closeDatabase();
   });
 
-  it("snapshots messages.db before a boot-time delete of rows whose group is gone", async () => {
+  it("repairs only a recorded deletion at boot without copying messages.db", async () => {
     const { store, migration, database, records } = await freshStore();
     const bot = store.createBot({ name: "Finch" }, { seedMessages: false });
     const keep = store.createGroup("Keep", [bot!.id]);
     const gone = store.createGroup("Gone", [bot!.id]);
     for (const g of [keep, gone]) store.patchGroup(g.id, { channelProject: { goal: g.name, status: "active", startedAt: NOW, updatedAt: NOW } });
     migration.migrateChannelProjects(store);
-    // The roster loses one group but not all: a crash-repair delete, snapshotted first.
+    // The roster loses one group but not all: absence alone cannot authorize pruning.
     const { readFileSync, writeFileSync, readdirSync } = await import("node:fs");
     const file = join(home, "data", "groups.json");
     const raw = JSON.parse(readFileSync(file, "utf8")) as Array<{ id: string }>;
@@ -219,7 +219,7 @@ describe("reconcileProjectRecords", () => {
     expect(records.projectSettingsFor(database(), gone.id)).toBeNull();
     expect(records.projectSettingsFor(database(), keep.id)).not.toBeNull();
     const snaps = readdirSync(join(home, "data")).filter(name => name.startsWith("project-rows-before-prune-"));
-    expect(snaps).toHaveLength(1);
+    expect(snaps).toEqual([]);
   });
 
   it("archives a desk task whose project rows are gone", async () => {

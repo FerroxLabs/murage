@@ -789,9 +789,14 @@ describe("local workspace image admission", () => {
     const first = ready(await resolve(f, ref)); writeFileSync(path, png(2, 1));
     const secondRef = { ...ref, revision: mediaWorkspaceRevision(fs.realpathSync.native(root), 'picture.png', fs.lstatSync(path)) };
     const second = ready(await resolve(f, secondRef));
-    for (let i = 0; i < 2047; i++) {
-      const relativePath = `filler-${i}.wav`, file = join(root, relativePath); writeFileSync(file, wav());
-      ready(await resolve(f, { ...ref, relativePath, revision: mediaWorkspaceRevision(fs.realpathSync.native(root), relativePath, fs.lstatSync(file)) }));
+    const realRoot = fs.realpathSync.native(root), filler = wav();
+    // All filler entries come after both image entries. Their order relative to one another is immaterial.
+    for (let start = 0; start < 2047; start += 8) {
+      await Promise.all(Array.from({ length: Math.min(8, 2047 - start) }, async (_, offset) => {
+        const relativePath = `filler-${start + offset}.wav`, file = join(root, relativePath);
+        writeFileSync(file, filler);
+        ready(await resolve(f, { ...ref, relativePath, revision: mediaWorkspaceRevision(realRoot, relativePath, fs.lstatSync(file)) }));
+      }));
     }
     expect((await fetchBytes(f, first.url)).status).toBe(404);
     const recreatedB = ready(await resolve(f, secondRef)); expect(recreatedB.asset.id).toBe(second.asset.id);

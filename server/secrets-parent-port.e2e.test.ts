@@ -15,11 +15,12 @@
 //   W4 a key saved mid-session (main's credential:set PUT) is what the next read uses, and process.env never gets it
 //      (children inherit process.env); seen by an observation probe over the IPC channel, names only, never values.
 //   W6 the same for a Flux key connected mid-session through main's commit route (flux-connection-apply.ts).
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
 import { workspaceCredentialEnv } from "../electron/workspace-credentials.mjs";
+import { removeTempDir } from "./testing/cleanup.ts";
 import { SHELL_MCP_COMMIT_TOKEN, startDesktopShell, type DesktopShell } from "./testing/desktop-shell.ts";
 
 /** Made-up fixture values, built so no literal stands beside a credential name. */
@@ -33,8 +34,8 @@ const ENV_PROBE = `data:text/javascript,${encodeURIComponent(`
 const homes: string[] = [];
 const shells: DesktopShell[] = [];
 afterEach(async () => {
-  for (const shell of shells.splice(0)) await shell.stop().catch(() => {});
-  for (const home of homes.splice(0)) rmSync(home, { recursive: true, force: true });
+  for (const shell of shells.splice(0)) await shell.stop();
+  for (const home of homes.splice(0)) await removeTempDir(home, { strict: true });
 });
 
 async function boot(options: { env?: Record<string, string>; parentMessages?: unknown[]; credentials?: Record<string, unknown>; credentialsFile?: boolean; before?: (dataDir: string) => void }) {

@@ -8,6 +8,7 @@
 // back by the server's real reader (readCuaConnection). Only Electron, the SDK host object and the daemon are stand-ins;
 // the daemon is a REAL spawned process, so main's exit confirmation checks a real pid.
 // Counted unit: tools/call requests a stand-in RECEIVES while an earlier action has no reply and its daemon lives: 0.
+import { stoppedDriver } from "../server/testing/stopped-driver.ts";
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
 import fs from "node:fs";
@@ -17,7 +18,8 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { launchVerificationServer } from "../scripts/control-murage.ts";
 import { createHostComputerBroker, createHostGateState, handleHostMessage } from "../server/host-computer-gate.ts";
-import { decodeLegacyDescriptor, readCuaConnection } from "../server/local-computer.ts";
+import { decodeLegacyDescriptor, readCuaConnection, readCuaPendingGrant } from "../server/local-computer.ts";
+import { viewOf } from "../server/testing/screen-view.ts";
 import { withTurnSecrets } from "../server/testing/fixture-dump.ts";
 import { persistentBoundProxyClient } from "../server/testing/persistent-agents-client.ts";
 
@@ -136,9 +138,8 @@ afterEach(async () => {
 
 /** The harness half: the broker server/index.ts builds; its posts go through main's router into the real cua.mjs, and
  * cua.mjs's posts go to the harness's one handler. */
-function harness() {
+function harness(state = createHostGateState()) {
   const m = g.__mac;
-  const state = createHostGateState();
   const broker = createHostComputerBroker((message) => {
     m.log.push(message.type === "murage:cua-stuck" ? `stuck:${message.generation}` : message.type);
     routeHarnessMessage(message, { isCurrent: true, wire: null, deliver: (routed) => cua.onCuaHarnessMessage(routed, null) });
@@ -220,6 +221,24 @@ int main(int c, char **v) {
 const mainOrder = () => g.__mac.log.filter((entry) => /^(withdrawn|retired|exit|sdk-stop)/.test(entry));
 
 describe.skipIf(process.platform === "win32")("SR18 Mac: a stuck computer claim comes back on its own once the daemon's exit is confirmed", () => {
+  it.each(["restart", "quit", "update"])("driver release after Stop holds Mac %s before SDK stop", async cause => {
+    const driver = stoppedDriver();
+    const first = await cua.startCua();
+    cua.setCuaHarnessPort(driver.port);
+    vi.useFakeTimers();
+    try {
+      await driver.stop(first.generation);
+      const stopping = cua.stopCua(cause);
+      await vi.advanceTimersByTimeAsync(109);
+      expect(mainOrder()).not.toContain("sdk-stop");
+      await vi.advanceTimersByTimeAsync(1);
+      expect(mainOrder()).toContain("sdk-stop");
+      vi.useRealTimers();
+      await stopping;
+      await driver.broker.drain();
+    } finally { vi.useRealTimers(); }
+  });
+
   it("W1 Mac: the action's proxy is gone mid-action, the daemon lives: stuck:G restarts the daemon (no macOS ask), withdrawn -> exit -> retired, and the next action runs on G+1", async () => {
     const m = g.__mac;
     await cua.startCua();
@@ -529,9 +548,13 @@ if (process.argv[2] === "permissions") {
       else initialized();
     }
     if (rpc.method === "tools/list") {
-      reply({ tools: ["list_windows", "click", "right_click", "double_click"].map(name => ({ name, inputSchema: { type: "object" } })) });
+      reply({ tools: ["list_windows", "bring_to_front", "get_window_state", "click", "right_click", "double_click"].map(name => ({ name, inputSchema: { type: "object" } })) });
     }
     if (rpc.method === "tools/call") {
+      if (rpc.params.name === "bring_to_front" || rpc.params.name === "get_window_state") {
+        reply({ content: [{ type: "text", text: "Fixture Notes" }] });
+        return;
+      }
       if (rpc.params.name === "list_windows") {
         appendFileSync(${JSON.stringify(windowReads)}, "list_windows\\n");
         reply({ structuredContent: { windows: [{ pid: 4242, window_id: 41, app_name: "Fixture Notes" }] } });
@@ -641,6 +664,8 @@ if (process.argv[2] === "permissions") {
           };
           syncBuiltinESMExports();
         }
+        // Acquire the real host's file lock even when the driver below emulates a Mac.
+        await import(${JSON.stringify(new URL("../server/screen-lock.ts", import.meta.url).href)});
         Object.defineProperty(process, "platform", { value: "darwin" });
         process.env.MURAGE_USER_DATA = ${JSON.stringify(userData)};
         process.env.FAKE_CLAUDE_DUMP_EACH_TURN = "1";
@@ -707,8 +732,19 @@ if (process.argv[2] === "permissions") {
       }, { timeout: 15_000 });
       proxy = await persistentBoundProxyClient("hostComputer", mount.command, mount.args, mount.env);
       await proxy.initialize();
-      const call = (name) => proxy.request("tools/call", { name, arguments: { window_id: 41, x: 10, y: 10 } });
+      const look = async () => {
+        const reply = await proxy.request("tools/call", { name: "get_window_state", arguments: { pid: 4242, window_id: 41 } });
+        expect(reply.isError, reply.isError ? reply.content?.[0]?.text : undefined).not.toBe(true);
+        const view = viewOf(reply);
+        expect(view).toEqual(expect.any(String));
+        return view;
+      };
       const notified = new Promise((resolve) => { firstNotice = resolve; });
+      const selected = await proxy.request("tools/call", { name: "bring_to_front", arguments: { pid: 4242, window_id: 41 } });
+      expect(selected.content).toEqual([{ type: "text", text: "Fixture Notes" }]);
+      let screen_view = await look();
+      const readsBeforeClick = fs.readFileSync(windowReads, "utf8");
+      const call = (name) => proxy.request("tools/call", { name, arguments: { window_id: 41, x: 10, y: 10, screen_view } });
       const pending = call("click");
       if (rebind) {
         await vi.waitFor(() => {
@@ -724,7 +760,7 @@ if (process.argv[2] === "permissions") {
         vi.waitFor(() => expect(turnCalls()).toEqual(["click"]), { timeout: 10_000 }),
         pending.then((result) => { throw new Error(`The proxy ended before release: ${JSON.stringify(result)}`); }),
       ]);
-      expect(fs.readFileSync(windowReads, "utf8")).toBe("list_windows\n");
+      expect(fs.readFileSync(windowReads, "utf8")).toBe(readsBeforeClick + "list_windows\n");
       if (m.packaged) {
         await notified;
         // On base the first-call handler finishes reattaching while the old proxy still holds its action.
@@ -788,6 +824,7 @@ if (process.argv[2] === "permissions") {
         await closeDesktop();
         const recovered = await openDesktop();
         expect(recovered.generation).not.toBe(whileAlive.generation);
+        screen_view = await look();
         const result = await call("double_click");
         expect({
           result, replacementCalls: fs.existsSync(newCalls) ? fs.readFileSync(newCalls, "utf8") : "",
@@ -865,5 +902,23 @@ if (process.argv[2] === "permissions") {
     expect({ call: await call, order: mainOrder(), prompts: m.prompts }).toEqual({
       call: "driver-exited", order: [`withdrawn:${first.generation}:restart`, "sdk-stop", `exit:${daemon}`, `retired:${first.generation}`], prompts: [],
     });
+  }, 30_000);
+
+  it("a Retry that ends without the macOS permissions ends the wait and leaves the permission request to the first call", async () => {
+    const m = g.__mac;
+    await cua.startCua();
+    const state = createHostGateState();
+    const receive = state.onHostMessage;
+    const atStop = [];
+    state.onHostMessage = (message) => { const ours = receive(message); if (message.withdrawn) atStop.push(state.restart); return ours; };
+    harness(state);
+    const { generation } = descriptor();
+    fs.writeFileSync(path.join(m.home, "resources", "cua-driver"), `#!/bin/sh\necho '{"accessibility":false,"screenRecording":false}'\n`, { mode: 0o755 });
+    expect(await m.handlers.get("cua:linux-retry")(null, { grant: false })).toMatchObject({ reasonCode: "permissions-required" });
+    expect(state.withdrawnCause(generation)).toBe("restart");
+    expect(state.restart).toBeUndefined();
+    expect(atStop).toEqual([generation]);
+    expect(readCuaPendingGrant({ platform: "darwin", userData: m.home })).toMatchObject({ pendingGrant: true });
+    expect(m.prompts).toEqual([]);
   }, 30_000);
 });

@@ -211,7 +211,12 @@ describe("B34 Q14 scripted evaluator script", () => {
 
 describe.skipIf(process.platform === "win32")("B34 Q14 evaluator adapter through the isolated server", () => {
   it("Q14: skill and routine evaluations publish, pin, refuse the held-out probe, refuse then resume the budget and roll back", async () => {
-    const result = await runAdapterLikeRunner(b34Q14Adapter);
+    // Both evaluation attempts share a UTC minute, so use an idle host for this journey.
+    const idleHost = new URL("../../testing/idle-load-preload.mjs", import.meta.url).href;
+    const result = await runAdapterLikeRunner({
+      ...b34Q14Adapter,
+      launch: { instrumentationSource: `await import(${JSON.stringify(idleHost)});\n${B34_EVALUATOR_INSTRUMENTATION}` },
+    });
     expectAllPass(result);
     const passed = result.checks.filter(check => check.status === "PASS").map(check => check.name);
     for (const name of [...RUNNER_CHECKS, ...ADAPTER_CHECKS]) expect(passed.filter(item => item === name), name).toHaveLength(1);

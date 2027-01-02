@@ -154,6 +154,7 @@ describe("one way out of a bot's settings page", () => {
     const app = read("../App.tsx");
     expect(app).toContain("if (settingsIsOpen && !settingsWasOpen.current)");
     expect(app).toContain("settingsOpener(document.activeElement as HTMLElement | null)");
+    expect(app).toContain('<LazyOverlay name="settings-page" kind="page" covers="while-loading" opener={settingsSession.current}');
     for (const name of ["settings", "bot-settings"]) expect(app).toContain(`<LazyOverlay name="${name}" kind="window" covers="always" opener={settingsSession.current}`);
   });
 });

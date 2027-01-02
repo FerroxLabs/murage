@@ -7,6 +7,7 @@ import { IMAGE_UPLOAD_MAX_BYTES, TURN_IMAGE_MIMES } from "../../shared/media-ass
 import { binaryFileType, XMIND_MIME } from "../../shared/attachment-types.ts";
 export type PasteAttachment = {
   kind: "paste";
+  name?: string;
   id: string;
   text: string;
   size: number;
@@ -18,6 +19,7 @@ export type FileAttachment = {
   id: string;
   path: string;
   name: string;
+  uploaded?: true;
   size: number;
 };
 
@@ -26,6 +28,7 @@ export type ImageAttachment = {
   id: string;
   path: string;
   name: string;
+  uploaded?: true;
   size: number;
   mime: string;
 };
@@ -35,10 +38,12 @@ export type Attachment = PasteAttachment | FileAttachment | ImageAttachment;
 export function isAttachment(value: unknown): value is Attachment {
   if (!value || typeof value !== "object") return false;
   const attachment = value as Record<string, unknown>;
+  if (attachment.uploaded !== undefined && attachment.uploaded !== true) return false;
   if (typeof attachment.id !== "string" || !validSize(attachment.size)) return false;
   if (attachment.kind === "paste") {
     return (
       typeof attachment.text === "string" &&
+      (attachment.name === undefined || typeof attachment.name === "string") &&
       typeof attachment.lines === "number" &&
       Number.isInteger(attachment.lines) &&
       attachment.lines >= 1
@@ -159,7 +164,7 @@ export async function imageAttachmentFromFile(file: File, threadId?: string, sur
     throw Object.assign(new Error(detail.error ?? "upload failed"), { status: response.status });
   }
   const saved = (await response.json()) as { path: string; mime: string; bytes: number };
-  return { kind: "image", id: newId(), path: saved.path, name: file.name || "pasted image", size: saved.bytes, mime: saved.mime };
+  return { kind: "image", id: newId(), path: saved.path, uploaded: true, name: file.name ? await displayName(file.name) : "pasted image", size: saved.bytes, mime: saved.mime };
 }
 
 export function pasteAttachment(text: string): PasteAttachment {
@@ -217,7 +222,13 @@ export async function binaryAttachmentFromFile(file: DroppedFile, line: FileUplo
     saved = await response.json() as typeof saved;
     if (typeof saved.path !== "string" || typeof saved.name !== "string" || !Number.isSafeInteger(saved.bytes) || saved.bytes < 0) throw new Error();
   } catch { throw new Error(line("attachFailed", limit)); }
-  return fileAttachment(saved.name, saved.path, saved.bytes);
+  return { ...fileAttachment(saved.name, saved.path, saved.bytes), uploaded: true };
+}
+
+// Uploaded archives already have a masked name from the server. Images and inline files have only the browser name.
+async function displayName(name: string): Promise<string> {
+  const { redactSecretsInText } = await import("../../shared/redact.ts");
+  return transcriptFileName(redactSecretsInText(name));
 }
 
 /** Turn a browser drop into composer attachments. Electron-backed files
@@ -239,7 +250,7 @@ export async function attachmentsFromDroppedFiles<T extends DroppedFile>(
       if (path) return { attachment: fileAttachment(file.name, path, file.size) };
       if (isInlineText(file) && file.size <= INLINE_DROP_LIMIT) {
         try {
-          return { attachment: pasteAttachment(await file.text()) };
+          return { attachment: { ...pasteAttachment(await file.text()), name: await displayName(file.name) } };
         } catch {
           // Treat an unreadable browser drag like any other pathless file.
         }
@@ -290,17 +301,16 @@ export function imagesOverTurnLimit(attachments: readonly Attachment[], limit: n
 
 /** The prompt the bot receives: what was typed, then one block per
  * attachment. Tagged blocks rather than fences — pasted code and markdown
- * carry fences of their own, and nesting them loses the boundary. A file
+ * carry fences of their own, and nesting them loses the boundary. A local file
  * needs only its path: every driver here is an agent that can open it. */
 export function composeMessage(text: string, attachments: Attachment[]): string {
   const parts = [text.trim()];
   attachments.forEach((a, i) => {
+    const name = (a.kind === "paste" || a.uploaded) && a.name ? ` name="${escapeAttribute(a.name)}"` : "";
     if (a.kind === "paste") {
-      parts.push(`<pasted-text index="${i + 1}">\n${a.text}\n</pasted-text>`);
-    } else if (a.kind === "image") {
-      parts.push(`<attached-image path="${escapeAttribute(a.path)}" />`);
+      parts.push(`<pasted-text index="${i + 1}"${name}>\n${a.text}\n</pasted-text>`);
     } else {
-      parts.push(`<attached-file path="${escapeAttribute(a.path)}" />`);
+      parts.push(`<attached-${a.kind} path="${escapeAttribute(a.path)}"${name} />`);
     }
   });
   return parts.filter(Boolean).join("\n\n");
@@ -327,6 +337,8 @@ export type TranscriptFileAttachment = {
 export type TranscriptAttachments = {
   display: string;
   images: string[];
+  imageNames?: string[];
+  pastedFiles?: string[];
   files: TranscriptFileAttachment[];
 };
 
@@ -364,7 +376,7 @@ function transcriptFileName(path: string, suppliedName?: string): string {
 /** The exact wrapper lines composeMessage writes around a pasted block. The
  * bot needs them to tell pasted from typed text; a person reading their own
  * message does not. Anything else on the line keeps the tag visible. */
-const PASTED_TEXT_OPEN = /^ {0,3}<pasted-text(?:[\t ]+index="\d+")?[\t ]*>[\t ]*$/i;
+const PASTED_TEXT_OPEN = /^ {0,3}<pasted-text(?:[\t ]+index="\d+")?(?:[\t ]+name="([^"\r\n]+)")?[\t ]*>[\t ]*$/i;
 const PASTED_TEXT_CLOSE = /^[\t ]*<\/pasted-text>[\t ]*$/i;
 const CODE_FENCE = /^ {0,3}(`{3,}|~{3,})/;
 
@@ -372,7 +384,7 @@ const CODE_FENCE = /^ {0,3}(`{3,}|~{3,})/;
  * #1840). A block ends at the first line naming the closing tag, as the bot
  * reads it; that line is dropped only when it is exactly the closing tag. A
  * wrapper inside typed fenced code stays, since it was typed. */
-function hidePastedTextWrappers(text: string): string {
+function hidePastedTextWrappers(text: string, names: string[]): string {
   const kept: string[] = [];
   let fence: string | null = null;
   let inPaste = false;
@@ -392,7 +404,14 @@ function hidePastedTextWrappers(text: string): string {
       if (marker && marker[0] === fence[0] && marker.length >= fence.length && /^[\t ]*$/.test(bare.trimStart().slice(marker.length))) fence = null;
     } else if (marker) {
       fence = marker;
-    } else if (PASTED_TEXT_OPEN.test(bare)) {
+    } else {
+      const open = PASTED_TEXT_OPEN.exec(bare);
+      if (!open) { kept.push(line); continue; }
+      if (open[1]) {
+        const name = transcriptFileName("", open[1]);
+        names.push(name);
+        kept.push(name);
+      }
       inPaste = true;
       continue;
     }
@@ -460,7 +479,7 @@ export function splitTranscriptAttachments(
   text: string,
   options: { hidePasteWrappers?: boolean } = {},
 ): TranscriptAttachments {
-  const images: string[] = [];
+  const images: string[] = [], imageNames: string[] = [], pastedFiles: string[] = [];
   const files: TranscriptFileAttachment[] = [];
   const display = text.replace(
     ATTACHMENT_TAG,
@@ -473,12 +492,14 @@ export function splitTranscriptAttachments(
       if (rawPath === undefined) return match;
       const path = decodeAttachmentAttribute(rawPath);
       if (!path) return match;
-      if (kind === "image") images.push(path);
-      else files.push({ path, name: transcriptFileName(path, attributes.get("name")) });
+      const name = transcriptFileName(path, attributes.get("name"));
+      if (kind === "image") { images.push(path); imageNames.push(name); }
+      else files.push({ path, name });
       return "";
     },
   );
-  return { display: (options.hidePasteWrappers ? hidePastedTextWrappers(display) : display).trim(), images, files };
+  const shown = options.hidePasteWrappers ? hidePastedTextWrappers(display, pastedFiles) : display;
+  return { display: shown.trim(), images, files, ...(images.length && options.hidePasteWrappers ? { imageNames } : {}), ...(pastedFiles.length ? { pastedFiles } : {}) };
 }
 
 /** Kept for callers outside the desktop bundle that used the old helper. */
@@ -681,7 +702,8 @@ export function composerTakesFocusOnOpen(active: OpenFocusNode | null, input: Co
   // picker) keeps focus too: a thread that finishes loading a moment later
   // must not pull the caret away and fold the menu shut under the pointer.
   if (active.closest?.("[role=menu], [role=listbox], [aria-haspopup][aria-expanded=true]")) return false;
-  return !active.closest?.("[role=dialog], [role=alertdialog], [aria-modal=true]");
+  // A chat that opens at a question for the owner put the focus on its card.
+  return !active.closest?.("[role=dialog], [role=alertdialog], [aria-modal=true], [data-question-state=open]");
 }
 
 /**

@@ -7,15 +7,16 @@ import { useEffect, useState } from "react";
 import { isCloudOrigin } from "@/lib/cloud-workspace";
 import { sw } from "@/lib/settings-words";
 import { api, useStore, type ConfigStatus } from "@/state/store";
-import { Card } from "./SettingsPrimitives";
+import { SetRow } from "./settings/SettingRows";
+import { Select } from "./ui/Field";
 
 const CHOICES = ["off", "this", "vm", "cloud"] as const;
 type Choice = (typeof CHOICES)[number];
 const LABEL: Record<Choice, () => string> = {
-  off: () => sw("settings.computer.defaultOff"),
+  off: () => sw("settings.lookc.computer.off"),
   this: () => sw("settings.computer.defaultThis"),
-  vm: () => sw("settings.computer.defaultVm"),
-  cloud: () => sw("settings.computer.defaultCloud"),
+  vm: () => sw("settings.lookc.computer.vm"),
+  cloud: () => sw("ux.face-g4.cloud"),
 };
 
 export function DefaultComputerRow() {
@@ -59,23 +60,13 @@ export function DefaultComputerRow() {
       setSaving(false);
     }
   };
-  return (
-    <Card title={sw("settings.computer.defaultTitle")} subtitle={sw("settings.computer.defaultNote")}>
-      <div role="radiogroup" aria-label={sw("settings.computer.defaultTitle")} data-setting-control="default-computer-heading" className="flex flex-wrap gap-2">
-        {CHOICES.map((choice) => (
-          <button
-            key={choice}
-            type="button"
-            role="radio"
-            aria-checked={choice === current}
-            disabled={saving || (choice === "vm" && (!vmAvailable || cloud || vmMode !== "shared"))}
-            onClick={() => void change(choice)}
-            className={`min-h-11 rounded-lg border px-3 py-1.5 text-[13px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus disabled:opacity-50 ${choice === current ? "border-accent bg-accent/10 text-ink" : "border-hairline/40 text-ink hover:bg-control"}`}
-          >
-            {LABEL[choice]()}
-          </button>
-        ))}
-      </div>
+  return <SetRow title={sw("settings.lookc.computer.default")} text={sw("settings.computer.defaultNote")} actions={
+    <Select label={sw("settings.computer.defaultTitle")} data-setting-control="default-computer-heading" value={current}
+      disabled={saving} onChange={event => void change(event.target.value as Choice)}
+      className="max-w-[min(100%,19rem)]">
+      {CHOICES.map(choice => <option key={choice} value={choice} disabled={choice === "vm" && (!vmAvailable || cloud || vmMode !== "shared")}>{LABEL[choice]()}</option>)}
+    </Select>
+  }>
       <button
         type="button"
         disabled={!bot}
@@ -85,6 +76,5 @@ export function DefaultComputerRow() {
         {sw("settings.computer.defaultPerBot", { bot: bot?.name ?? sw("settings.computer.defaultBotFallback") })}
       </button>
       {error ? <p role="alert" className="mt-2 text-[12px] text-danger">{error}</p> : null}
-    </Card>
-  );
+    </SetRow>;
 }

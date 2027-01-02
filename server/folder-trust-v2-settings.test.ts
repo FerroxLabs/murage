@@ -1,5 +1,6 @@
 import { fixtureDisplayedResponse, fixtureDisplayRequest } from "./testing/display-http-fixture.ts";
-import { fakeEngineServerArgs } from "./testing/fake-engine-server.ts";
+import { awaitFixtureServer, fakeEngineServerArgs } from "./testing/fake-engine-server.ts";
+import { fixturePlatformEnv } from "./testing/platform-fixtures.ts";
 // What Settings says about folder trust, proved on the outcome and not the
 // sentence: a Forget does what its row says (test 18, 13(e)), the engine's own
 // file is read as written (test 19), and a file this build writes survives a
@@ -99,6 +100,7 @@ async function bootServer(port: number): Promise<{ child: ChildProcess; desktop:
     windowsHide: true,
     cwd: join(SERVER_DIR, ".."),
     env: {
+      ...fixturePlatformEnv(),
       ...(process.env.PATH ? { PATH: process.env.PATH } : {}),
       HOME: home,
       USERPROFILE: home,
@@ -107,24 +109,21 @@ async function bootServer(port: number): Promise<{ child: ChildProcess; desktop:
       MURAGE_ALLOW_DEV_DESKTOP_SECRET: "1",
       MURAGE_MODEL_PROVIDER_CONNECTIONS: "",
       MURAGE_MODEL_PROVIDER_COMMIT_TOKEN: "",
+      NODE_ENV: "test",
     },
     stdio: ["ignore", "pipe", "pipe"],
   });
   let output = "";
   proc.stderr!.on("data", (c) => (output += c));
   proc.stdout!.on("data", (c) => (output += c));
-  const deadline = Date.now() + 20_000;
-  for (;;) {
-    try {
-      if ((await fetch(`${url}/api/health`)).ok) break;
-    } catch {
-      /* not up yet */
-    }
-    if (Date.now() > deadline) throw new Error(`server never came up. output:\n${output}`);
-    await new Promise((r) => setTimeout(r, 150));
+  try {
+    await awaitFixtureServer(proc, url, () => output);
+    const proof = (await fetch(`${url}/api/desktop-secret`).then((r) => r.json())) as { secret: string };
+    return { child: proc, desktop: { "x-murage-surface": "desktop", "x-murage-surface-secret": proof.secret } };
+  } catch (error) {
+    await waitForExit(proc, { signal: "SIGTERM" });
+    throw error;
   }
-  const proof = (await fetch(`${url}/api/desktop-secret`).then((r) => r.json())) as { secret: string };
-  return { child: proc, desktop: { "x-murage-surface": "desktop", "x-murage-surface-secret": proof.secret } };
 }
 
 async function makeBot(name: string, instanceId: string) {
@@ -234,7 +233,7 @@ describe("what Settings promises, through the harness", () => {
     // own home's persisted grant), and the home that never trusted it used to be carded and skipped; it now runs withheld.
     const owner = await makeBot("Owner", "own");
     expect(stored()[K("forgotten")]).toMatchObject({ decision: "trust", consent: 2 });
-    expect(readFileSync(trustFile("own"), "utf8")).toContain(K("forgotten"));
+    expect(readFileSync(trustFile("own"), "utf8")).toContain(JSON.stringify(K("forgotten")));
     // the row's copy reads these: consent 2, own home, the real file
     const note = (await noteFor(owner)).body;
     expect(note).toMatchObject({ upstreamStore: "own", upstreamTrustFile: trustFile("own"), trustGeneration: 2 });

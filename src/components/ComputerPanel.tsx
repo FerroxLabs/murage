@@ -591,7 +591,7 @@ export function ComputerPanel({ bot, onOpenVmWorkspace, onExpandBrowser }: Compu
               status.container === "missing" &&
               status.image &&
               status.create_supported;
-            setError(canCreateHere ? null : `${status.problem ?? "The Local VM is not ready"}. Open App Settings → Computer & browser.`);
+            setError(canCreateHere ? null : `${status.problem ?? "The Local VM is not ready"}. Open Settings → Computer.`);
             setPhase("vm-unavailable");
           }
         })
@@ -628,7 +628,7 @@ export function ComputerPanel({ bot, onOpenVmWorkspace, onExpandBrowser }: Compu
           if (!status.configured) {
             if (autoLocal) setPhase("local");
             else {
-              setError("Add the VPS SSH config alias in App Settings → Connections.");
+              setError("Add the VPS SSH config alias in Settings → Computer.");
               setPhase("vps-unconfigured");
             }
             return;
@@ -926,8 +926,9 @@ export function ComputerPanel({ bot, onOpenVmWorkspace, onExpandBrowser }: Compu
   // bot on my screen" is not the same question as `bot.computer === "local"`.
   const usingThisScreen = Boolean(bot.busy) && autoMountsThisComputer({ platform: hostPlatform, computer: bot.computer });
   const takeScreen = useCallback(async () => (await transitionControl("take")).held === true, [transitionControl]);
+  // Names no run, on purpose: this is "off my screen", and it counts as done only when the bot is idle (confirmIdle).
   const stopTurn = useCallback(async () => {
-    await api(`/api/bots/${bot.id}/interrupt`, { method: "POST", body: JSON.stringify({ threadId: bot.threadId }) });
+    await api(`/api/bots/${bot.id}/interrupt`, { method: "POST", body: JSON.stringify({ threadId: bot.threadId, queueIds: [] }) });
   }, [bot.id, bot.threadId]);
   // A 200 from the stop is not proof the bot stopped; the bot list is.
   const confirmIdle = useCallback(async () => {
@@ -1354,7 +1355,7 @@ export function ComputerPanel({ bot, onOpenVmWorkspace, onExpandBrowser }: Compu
         {phase === "vps-unconfigured" && (
           <div className="mt-3 rounded-xl bg-card p-4">
             <div className="mb-3 text-[13px] text-ink-secondary">
-              Configure the VPS SSH alias in App Settings → Connections. Auto only reuses an existing ready container.
+              Configure the VPS SSH alias in Settings → Computer. Auto only reuses an existing ready container.
             </div>
             <button
               onClick={openConnectionSettings}
@@ -1502,7 +1503,7 @@ export function ComputerPanel({ bot, onOpenVmWorkspace, onExpandBrowser }: Compu
               {!bot.computer && `${autoDescription} `}
               Pick where this bot's computer lives. <b className="text-ink">{t("ux.face-g4.vm")}</b> is a Cua-controlled Linux desktop
               in a container on this machine, kept apart from your own desktop. Set it up in App
-              Settings → Computer & browser.
+              Settings → Computer.
             </details>
           <ComputerDestinationGrid autoDescription={autoReachesHost && autoCanUseLocal ? undefined : autoDescription} bot={bot.name} value={bot.computer ?? "auto"} unavailable={{
             ...(!cloudSupported ? { cloud: "This engine cannot use cloud computer tools" } : {}),
@@ -1604,6 +1605,7 @@ export function ComputerPanel({ bot, onOpenVmWorkspace, onExpandBrowser }: Compu
               </span>
             )}
           </div>
+          <div className="mt-0.5 text-[13px] text-ink-secondary">{t("routines.scheduleHere", { bot: bot.name })}</div>
           {capabilitiesReady && localAvailable && localSelectable && selectedInstance?.snapshot.state === "available" && selectedInstance.driverKind !== "boxAgent" && (
             <div className="mt-0.5 text-[13px] text-ink-secondary">{routineCopy.setup}</div>
           )}
@@ -1636,7 +1638,7 @@ export function ComputerPanel({ bot, onOpenVmWorkspace, onExpandBrowser }: Compu
                   <span className="min-w-0 flex-1">
                     <span className="block truncate text-[12.5px] font-medium text-ink">{routine.name}</span>
                     <span className="block truncate text-[10.5px] text-ink-secondary">
-                      {routineScheduleLabel(routine)}{routine.runOn === "cloud" ? " · runs on VM" : ""}
+                      {routineScheduleLabel(routine)}{routine.runOn === "cloud" && ` · ${t("routines.cloudUnavailable")}`}
                     </span>
                   </span>
                   <span className="shrink-0 text-[10px] text-ink-secondary">{nextRunLabel(routine.nextRunAt)}</span>

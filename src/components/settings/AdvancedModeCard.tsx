@@ -1,31 +1,23 @@
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//
-// General's first card: Advanced mode (SETTINGS-LOCKED-1019.md 2.5). One switch; Off is Simple. The sidebar's footer line
-// ("Advanced mode is on · Change") opens this card.
+import { createContext } from "react";
+import { t } from "@/lib/i18n";
+import type { AppState } from "@/state/store";
+import { setSettingsMode, type SettingsMode } from "@/lib/settings-mode";
 import { sw } from "@/lib/settings-words";
-import { setSettingsMode, useSettingsMode } from "@/lib/settings-mode";
 import { Switch } from "../SettingsPrimitives";
 
-export const ADVANCED_MODE_ANCHOR = "advanced-mode-heading";
+export const RevealedSetting = createContext<{ id?: string; state?: AppState }>({});
 
-export function AdvancedModeCard() {
-  const mode = useSettingsMode();
-  const on = mode === "advanced";
+export function AdvancedModeCard({ mode }: { mode: SettingsMode }) {
   return (
-    <div data-settings-mode-card className="rounded-xl border border-accent/40 bg-card p-4">
-      <div className="flex items-start justify-between gap-4">
-        <div className="min-w-0">
-          <div id="advanced-mode-title" className="text-[15px] font-medium text-ink">{sw("settings.mode.title")}</div>
-          <p className="mt-0.5 text-[13px] leading-relaxed text-ink-secondary">{sw("settings.mode.note")}</p>
-        </div>
-        <Switch
-          checked={on}
-          aria-labelledby="advanced-mode-title"
-          data-setting-control="advanced-mode-heading"
-          onClick={() => setSettingsMode(on ? "simple" : "advanced")}
-        />
-      </div>
-    </div>
+    <label className="flex min-h-11 shrink-0 cursor-pointer items-center gap-2 text-[13px] font-medium text-ink">
+      <span className="settings-advanced-long">{sw("settings.view.advanced")}</span>
+      <span className="settings-advanced-short" aria-hidden="true">{t("settings.l1.advancedPath")}</span>
+      <Switch id="advanced-mode-heading" data-setting-control="advanced-mode-heading" checked={mode === "advanced"}
+        aria-label={sw("settings.view.advanced")}
+        className="settings-switch ring-1 ring-hairline focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus"
+        onClick={() => setSettingsMode(mode === "advanced" ? "simple" : "advanced")} />
+    </label>
   );
 }

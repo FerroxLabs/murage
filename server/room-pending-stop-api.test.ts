@@ -88,6 +88,9 @@ it("retains a stalled room beyond six seconds, queues its next prompt without di
   writeFileSync(join(fixture.info.dataDir, "allow-room-close"), "fixture close allowed");
   await expect.poll(async () => (await state()).groups.find((group: any) => group.id === held.id).busyBotId, { timeout: 15000 }).toBeNull();
   expect((await state()).bots.find((candidate: any) => candidate.id === slow.id).busy).toBe(false);
+  const messages = (await api("GET", `/api/threads/${held.threadId}/messages?limit=50`)).body.messages;
+  expect(messages.map((m: any) => m.tool?.name).filter((name?: string) => name?.includes("no activity")))
+    .toEqual(["error: no activity for 20 minutes: the turn was stopped"]);
   const stops = rows().filter(row => row.stop), closes = rows().filter(row => row.closed);
   expect(rows().filter(row => row.send)).toHaveLength(1);
   expect(stops).toHaveLength(1);expect(stops[0].turnId).toEqual(expect.any(String));

@@ -57,11 +57,11 @@ describe("L2W-4 (#6644): a busy or borrowed engine is never closed by a sweep an
 
 describe("L2W-5 (#6359): budget pressure closes only idle members, oldest first; an intent hold does not exempt", () => {
   // MAIN-RULING warm-active-only (1.0.22 WAVE-241): an active bot keeps at most one idle engine, so the three
-  // members serve three active bots; budget pressure, not the per-bot spare limit, is what this row measures.
+  // members serve three active bots; budget pressure, is what this row measures.
   const BOTS = ["b1", "b2", "b3"];
   it("three kinds over budget while active: idle and intent-held close with reason pool budget, the busy one never", async () => {
     const r = rig({ budgetMB: 1_000_000 });
-    for (const b of BOTS) r.pool.noteUserActivity(b);
+    BOTS.forEach((b, i) => r.pool.noteUserActivity(b, `t${i + 1}`));
     r.pool.warmIntent("t3");
     const [k1, m1] = r.member(1, "claude", false, "b1");
     const [k2, m2] = r.member(2, "codex", true, "b2"); // a busy engine is never in idle otherwise: placed there by the test
@@ -70,7 +70,7 @@ describe("L2W-5 (#6359): budget pressure closes only idle members, oldest first;
     expect(r.closed).toEqual([]);
     expect(r.pool.idleCount()).toBe(3);
     r.env.MURAGE_WARM_POOL_BUDGET_MB = "1";
-    r.clock.t += WINDOW / 2; for (const b of BOTS) r.pool.noteUserActivity(b);
+    r.clock.t += WINDOW / 2; BOTS.forEach((b, i) => r.pool.noteUserActivity(b, `t${i + 1}`));
     await r.pool.tick();
     // 1.0.22 (MAIN-RULING warm1022-driver-D2): an unclaimed prewarm hold (k3) closes before an older idle member (k1); both still close, the busy one never.
     expect(r.closed).toEqual(["3:pool budget", "1:pool budget"]);

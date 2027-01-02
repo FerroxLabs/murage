@@ -12,6 +12,9 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { expect, it } from "vitest";
+import { createNotifySurfaces } from "../electron/notify-surfaces.mjs";
+import { recoveryDesktopSummary } from "../electron/installation-recovery-protocol.mjs";
+import { backupSkippedLines } from "../shared/backup-skipped.mjs";
 import { backupResultNotice } from "../electron/backup-failure-notice.mjs";
 import { createBackupScheduleHost } from "../electron/backup-schedule-host.mjs";
 import { backupAgePinForTarget } from "../shared/backup-age-pin.ts";
@@ -55,11 +58,12 @@ it.skipIf(!backupAgePinForTarget(process.platform, process.arch))("a data folder
 
     let binding: string | undefined, captureFailure: unknown = null;
     const lines: string[] = [];
-    const shared = new BackupCoordinator({ stateDirectory: path.join(fixture.parent, "control"), now: () => STAMP });
+    let now = STAMP;
+    const shared = new BackupCoordinator({ stateDirectory: path.join(fixture.parent, "control"), now: () => now });
     const host = createBackupScheduleHost({
       coordinator: shared,
       installation: () => fixture.data,
-      now: () => STAMP,
+      now: () => now,
       supported: () => true,
       readProtected: async () => binding,
       writeProtected: async (_key: string, value: string) => { binding = value; },
@@ -73,9 +77,9 @@ it.skipIf(!backupAgePinForTarget(process.platform, process.arch))("a data folder
       reportOutcome: (line: string) => { lines.push(line); },
       reportCaptureFailure: (failure: unknown) => { captureFailure = failure; },
       capture: async (request: { output: string; recipient: string; readIdentity: () => Promise<string>; maxBytes: number; maxDurationMs: number }) =>
-        installationRecoveryCommand(["backup-encrypted", "--data-dir", fixture.data, "--output", request.output, "--age-tool", keys.ageExecutable,
+        recoveryDesktopSummary(await installationRecoveryCommand(["backup-encrypted", "--data-dir", fixture.data, "--output", request.output, "--age-tool", keys.ageExecutable,
           "--recipient", request.recipient, "--credential-policy", "preserve-in-encrypted-fidelity",
-          "--max-bytes", String(request.maxBytes), "--max-duration-ms", String(request.maxDurationMs)], { readIdentity: request.readIdentity }),
+          "--max-bytes", String(request.maxBytes), "--max-duration-ms", String(request.maxDurationMs)], { readIdentity: request.readIdentity })),
     });
     const selected = await host.setUpBackups();
     await host.configure(0, {
@@ -116,7 +120,7 @@ it.skipIf(!backupAgePinForTarget(process.platform, process.arch))("a data folder
     expect(reopened.job?.phase).toBe("returned");
     const notice = backupResultNotice(reopened, null, "backups");
     expect(notice?.title).toBe("Backup saved and checked");
-    expect(notice?.body).toBe(`Your workspace is backed up to backups. ${STRAYS.length} items were left out. Settings → Backups lists them.`);
+    expect(notice?.body).toBe(`Your workspace is backed up to backups. ${STRAYS.length} items were left out. Settings → Backups and storage lists them.`);
     for (const name of STRAYS) expect(notice!.body).not.toContain(name);
     expect(notice!.body).not.toContain(STRAY_KEY);
     expect(backupResultNotice(reopened, notice!.key, "backups"), "announced once").toBeNull();
@@ -146,5 +150,38 @@ it.skipIf(!backupAgePinForTarget(process.platform, process.arch))("a data folder
     for (const file of walk(restored)) expect(readFileSync(file).includes(HEALTH_MARKER), file).toBe(false);
     expect(lines.some(line => line.includes(HEALTH_MARKER) || /"health"/.test(line))).toBe(false);
     for (const [name, body] of Object.entries(healthChildren)) expect(readFileSync(path.join(fixture.data, "health", name), "utf8"), name).toBe(body);
+
+    // An earlier backup with messages.db but no desktop choices must stay quiet, including after relaunch.
+    const open = (profileDir: string) => createNotifySurfaces({ profileDir, platform: "darwin" });
+    for (const prefs of [open(restored), open(restored)]) {
+      expect.soft(prefs.get()).toMatchObject({ origin: "new", quietSummary: true });
+      expect.soft(Object.values(prefs.get().surfaces)).not.toContain(true);
+    }
+
+    // Repairing a damaged preference file leaves a durable veto until the owner next confirms banners.
+    writeFileSync(path.join(fixture.data, "notify-surfaces.json"), "{");
+    expect(open(fixture.data).trusted).toBe(false);
+    const live = new DatabaseSync(path.join(fixture.data, "messages.db"));
+    try {
+      live.exec("INSERT INTO messages(thread_id,id,at,role,kind,text,json) VALUES('thread','missing-row',2,'user','text','missing','{')");
+    } finally { live.close(); }
+    for (const run of ["manual", "daily"]) {
+      if (run === "manual") await host.runNow((await host.status()).revision);
+      else { now += 24 * 3600_000; await host.tick(); }
+      expect(shared.status().job?.occurrence).toContain(`:${run}:`);
+      await host.resumeOffline();
+      host.completeReturn();
+      const status = await host.status();
+      const roster = JSON.parse(readFileSync(path.join(fixture.data, "bots.json"), "utf8"));
+      const shown = backupSkippedLines(status.lastSkipped, roster).join(" ");
+      expect.soft(shown, run).toContain("Fixture");
+      expect.soft(shown, run).not.toMatch(/missing-row|conversation thread/);
+      expect.soft(shown, run).not.toContain("notify-");
+      expect(shown).toContain(STRAYS[0]);
+      const copy = path.join(fixture.parent, run);
+      await restoreEncryptedInstallationNew(copy, path.join(destination, status.lastVerified.jobId + ".age"), status.lastVerified.sha256, keys);
+      expect.soft(open(copy).trusted, run).toBe(false);
+    }
+    expect(lines.join(" ")).not.toContain("Fixture");
   } finally { removeTempDirSync(fixture.parent); }
 });

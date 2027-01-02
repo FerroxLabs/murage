@@ -44,12 +44,12 @@ const ok = async (method: string, path: string, body?: unknown) => {
 const stored = () => JSON.parse(readFileSync(join(fixture.info.dataDir, "bots.json"), "utf8")) as Array<{ id: string; name: string; autoApprove?: boolean; fullAccess?: boolean; noLimits?: boolean }>;
 const kept = () => Object.fromEntries(stored().filter(bot => bot.id.startsWith("f33-")).map(bot => [bot.id, level(bot)]));
 
-// Each row runs three times: the Ask Chief 1.0.23 left behind, a Chief the owner set to Automatic, and the kept Ask Chief after the owner set
+// Each row runs four times: the Ask Chief 1.0.23 left behind, a Chief the owner set to Automatic or Full access, and the kept Ask Chief after the owner set
 // a new-bot level (Automatic) in Settings. The second fixture tells "follows the Chief" apart from "always Ask"; the third tells "takes the
 // owner's new-bot level" apart from "follows the Chief" (index.ts ownerPermissionDefault: a new-bot level wins for every creation).
 // The owner's own bot is Full under the kept Ask Chief and takes an explicit Chief level or a new-bot level (MAIN-RULING 2026-12-15).
 for (const [chiefLevel, ownerLevel, chiefExtra, newBots] of [["ask", "full", {}, undefined], ["auto", "auto", { autoApprove: true, fullAccess: false, permissionExplicit: true, permissionRev: 1 }, undefined],
-  ["ask", "auto", {}, "auto"]] as const) {
+  ["ask", "auto", {}, "auto"], ["full", "full", { autoApprove: true, fullAccess: true, fullAccessAcknowledgedAt: 1, permissionExplicit: true, permissionRev: 1 }, undefined]] as const) {
 const KEPT = { "f33-chief": chiefLevel, "f33-full": "full" };
 const routeLevel = newBots ?? chiefLevel;
 const source = newBots ? `the owner's new-bot level ${newBots} over the kept ${chiefLevel} Chief` : `the kept ${chiefLevel} Chief`;
@@ -85,6 +85,18 @@ describe(`W-F33-UPGRADE-ROUTES2: upgraded install, a team copy and a paired brow
     const copy = await call("POST", `/api/bots/${director.id}/sharing/copy`, { teamId: team.id });
     expect(copy.status, JSON.stringify(copy.body)).toBe(201);
     expect(level(stored().find(bot => bot.id === copy.body?.bot?.id)), `a copy for a team on an upgraded install follows ${source}`).toBe(routeLevel);
+    expect(kept()).toEqual(KEPT);
+  }, 120_000);
+
+  // X12: a team file can be someone else's, so its bots never take the Chief's level; only the owner's own new-bot level counts for them
+  it(`an imported team starts at ${newBots ?? "ask"} (${source})`, async () => {
+    for (const mode of ["add", "project"]) {
+      const name = `Upgrade Imported ${mode}`;
+      const imported = await call("POST", `/api/teams/import?mode=${mode}`, { format: "murage.team", version: 2, team: { name: `Upgrade team ${mode}`, members: [
+        { key: "lead", name, title: "Lead", description: "Imported fixture.", appearance: { color: "purple" } }] } });
+      expect(imported.status, JSON.stringify(imported.body)).toBe(201);
+      expect(level(stored().find(bot => bot.name === name)), mode).toBe(newBots ?? "ask");
+    }
     expect(kept()).toEqual(KEPT);
   }, 120_000);
 

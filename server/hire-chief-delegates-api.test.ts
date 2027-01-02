@@ -9,6 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { FAKE_ENGINE_NAME, launchVerificationServer, verificationInstances, type VerificationServer } from "../scripts/control-murage.ts";
+import { removeTempDir } from "./testing/cleanup.ts";
 import { withTurnSecrets } from "./testing/fixture-dump.ts";
 import { turnSecret } from "./turn-credential.ts";
 
@@ -33,7 +34,10 @@ beforeAll(async () => {
   headers = { "x-murage-surface": "desktop", "x-murage-surface-secret": (await api("GET", "/api/desktop-secret")).body.secret };
   expect((await api("POST", "/api/memory/action", { action: "configure", mode: "off" })).status).toBe(200);
 }, 60_000);
-afterAll(async () => { writeFileSync(release, "go"); await fixture?.close(); });
+afterAll(async () => {
+  try { writeFileSync(release, "go"); await fixture?.close(); }
+  finally { await removeTempDir(gates); }
+});
 
 it("SC03 fresh install: Hire, then the Chief delegates to the hired bot", async () => {
   const chiefId = (await api("GET", "/api/setup")).body.chiefBotId as string;

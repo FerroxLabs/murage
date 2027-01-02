@@ -22,7 +22,7 @@ import { beginOutsideTurn, restartOutsideForTests, turnOutsideRead, wireOutsideS
 import { fileOutsideStore } from "../outside-store.ts";
 
 const FAKE_CLI = join(dirname(fileURLToPath(import.meta.url)), "..", "testing", "fake-codex-app-server.ts");
-const ENV = ["FAKE_CODEX_BOTCREATE", "FAKE_CODEX_BG_LOG", "FAKE_CODEX_BG_ASKS", "FAKE_CODEX_BG_HOLD", "FAKE_CODEX_BG_WAKE", "FAKE_CODEX_BG_STOP_GATE", "FAKE_CODEX_BG_TERMINALS", "MURAGE_BACKGROUND_CAP_MIN_MS", "MURAGE_BACKGROUND_CAP_MS", "MURAGE_CODEX_WAKE_GRACE_MS"];
+const ENV = ["FAKE_CODEX_BG_MESSAGES", "FAKE_CODEX_BOTCREATE", "FAKE_CODEX_BG_LOG", "FAKE_CODEX_BG_ASKS", "FAKE_CODEX_BG_HOLD", "FAKE_CODEX_BG_WAKE", "FAKE_CODEX_BG_STOP_GATE", "FAKE_CODEX_BG_TERMINALS", "MURAGE_BACKGROUND_CAP_MIN_MS", "MURAGE_BACKGROUND_CAP_MS", "MURAGE_CODEX_WAKE_GRACE_MS"];
 
 describe("CodexDriver sub agents (fake app-server)", () => {
   let instance: ProviderInstance;
@@ -93,6 +93,18 @@ describe("CodexDriver sub agents (fake app-server)", () => {
     expect(subs.filter((e) => e.subtask.status === "done").map((e) => e.subtask.id)).toEqual(["child-1", "child-2", "child-3"]);
     expect(subs.find((e) => e.subtask.id === "child-1" && e.subtask.toolCount > 0)).toBeTruthy();
     expect(recorder.events.map((e) => e.type).lastIndexOf("turn.subtask")).toBeLessThan(recorder.events.findIndex((e) => e.type === "turn.completed"));
+  });
+
+  it("keeps the native helper progress and result text through the terminal notice", async () => {
+    process.env.FAKE_CODEX_BG_MESSAGES = "1";
+    process.env.FAKE_CODEX_BG_ASKS = "0";
+    const { turnId } = await send("t-cx-words");
+    await recorder.until(e => e.type === "turn.completed" && e.turnId === turnId);
+    const helpers = recorder.events.flatMap(e => e.type === "turn.subtask" && e.turnId === turnId ? [e.subtask] : []);
+    expect(helpers.find(row => row.id === "child-1" && row.status === "running" && row.activity)).toMatchObject({ activity: "Checking the handoff" });
+    const firstDone = helpers.find(row => row.id === "child-1" && row.status === "done");
+    const report = helpers.find(row => row.id === "child-1" && row.result);
+    expect(report).toEqual({ ...firstDone, result: "Found the final record" });
   });
 
   it("NOLIMITS v1 V8-1: a helper thread's notification marks the parent turn `helper`", async () => {

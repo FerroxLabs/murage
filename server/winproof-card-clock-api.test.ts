@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // WINTERRY (1.0.22), the card half of the five-minute no-first-response clock, on a real server:
-// - MAIN-RULING WINTERRY-1022 (a): an ongoing project's routine runs as its card's own run, and that run is on the same clock as any
-//   routine run (Astra/Opus 3bf7ba3e7d, Fable/Opus 5f9d58b2f0 H1);
+// - MAIN-RULING WINTERRY-1022 (a): an ongoing project's routine is on the same clock as any routine run. Since bc7b00fec619 its work
+//   goes directly to a project thread (W-P04D-ROUTINE).
 // - MAIN q1022-winproof r4: the owner answering a card a routine run waits on carries the run on in a new turn, and that turn is the
 //   owner's: never on the clock, even though the routine's run is still live on the thread (Fable/Opus 5f9d58b2f0 H2), in a room too
 //   (Fable/Opus 76843fac2d H1: armRoomFirstResponseLimit's ownerContinuation, the owner's answer resumed as a room member turn).
@@ -17,6 +17,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { DatabaseSync } from "node:sqlite";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { launchVerificationServer, type VerificationServer } from "../scripts/control-murage.ts";
+import { fixtureMessageEvidence } from "./testing/display-fixture.ts";
 
 const serverDir = dirname(fileURLToPath(import.meta.url));
 const FAKE_ACP = join(serverDir, "testing", "fake-acp-cli.ts");
@@ -61,7 +62,7 @@ beforeAll(async () => {
     TurnWatchdog.prototype.start=function(){this.opts={...this.opts,checkMs:100};return watch.call(this)};
     const file=path.join(process.env.MURAGE_DATA_DIR,'config.json');const cfg=JSON.parse(fs.readFileSync(file,'utf8'));
     // the routine's turn asks for an image and gives up on the tool after 1.5 s (three simulated minutes), so it ends with the card open
-    cfg.instances.cardEngine={driver:'grokAgent',displayName:'Card engine',environment:{FAKE_ACP_MCP_READY:'1',FAKE_ACP_MCP_READY_METHOD:'_x.ai/mcp_initialized',FAKE_ACP_MODE:'project-image',FAKE_ACP_MCP_TIMEOUT_MS:'1500',FAKE_ACP_CONTINUATION_SILENT:'1'},config:{cli:${JSON.stringify(FAKE_ACP)},fullAuto:true}};
+    cfg.instances.cardEngine={driver:'grokAgent',displayName:'Card engine',environment:{FAKE_ACP_MCP_READY:'1',FAKE_ACP_MCP_READY_METHOD:'_x.ai/mcp_initialized',FAKE_ACP_MCP_LIST:'all:ready',FAKE_ACP_MODE:'project-image',FAKE_ACP_MCP_TIMEOUT_MS:'1500',FAKE_ACP_CONTINUATION_SILENT:'1'},config:{cli:${JSON.stringify(FAKE_ACP)},fullAuto:true}};
     // a room goal's lead asks for a key (request_credential) and pauses the goal on the owner; its resumed turn says nothing
     cfg.instances.keyEngine={driver:'grokAgent',displayName:'Key engine',environment:{FAKE_ACP_MCP_READY:'1',FAKE_ACP_MCP_READY_METHOD:'_x.ai/mcp_initialized',FAKE_ACP_MODE:'room-credential-goal'},config:{cli:${JSON.stringify(FAKE_ACP)},fullAuto:true}};
     // takes the turn and never sends anything
@@ -92,17 +93,22 @@ const runOf = async (runId: string) => ((await api("GET", "/api/routines")).body
 
 it("the owner's answer to a card a routine run waits on carries the run on off the five-minute clock: no stop line after ten simulated minutes", async () => {
   const bot = await botOn("Picture routine", "cardEngine");
+  expect((await api("PATCH", `/api/bots/${bot.id}`, { autoApprove: false })).status).toBe(200);
   const runId = await runRoutine({ name: "Morning picture", botId: bot.id });
   await expect.poll(async () => (await runOf(runId))?.threadId, { timeout: 20_000 }).toBeTruthy();
   const threadId = (await runOf(runId)).threadId as string;
   // the routine's own turn asked for the image and ended with the card still open: the run waits on the owner
-  const shown = async () => ((await api("GET", `/api/threads/${threadId}/messages?limit=200`)).body.messages as any[]).some((message) => message.card?.tool === "generate_image");
-  await expect.poll(shown, { timeout: 30_000 }).toBe(true);
+  const shown = async () => {
+    const displayed = (await api("GET", `/api/threads/${threadId}/messages?limit=200`)).body.messages as any[];
+    const card = fixtureMessageEvidence(join(fixture.info.dataDir, "messages.db"), displayed).find(message => message.card?.tool === "generate_image");
+    return displayed.find(message => message.id === card?.id)?.card?.requestId as string | undefined;
+  };
+  await expect.poll(shown, { timeout: 30_000 }).toBeTruthy();
   await expect.poll(async () => { const run = await runOf(runId); return { turnEnded: run?.turnEnded, cards: run?.cardsOpen?.length, status: run?.status }; }, { timeout: 20_000 })
     .toEqual({ turnEnded: true, cards: 1, status: "needs-you" });
   await expect.poll(() => botBusy(bot.id), { timeout: 20_000 }).toBe(false);
   // the owner answers; the same run carries on in a new turn, which the engine takes and then says nothing
-  const answered = await api("POST", `/api/threads/${threadId}/respond`, { requestId: (await runOf(runId)).cardsOpen[0], behavior: "deny" });
+  const answered = await api("POST", `/api/threads/${threadId}/respond`, { requestId: await shown(), behavior: "deny" });
   expect(answered.status, JSON.stringify(answered.body)).toBeLessThan(300);
   await expect.poll(() => botBusy(bot.id), { timeout: 20_000 }).toBe(true);
   expect((await runOf(runId))?.status).toBe("running");
@@ -112,25 +118,27 @@ it("the owner's answer to a card a routine run waits on carries the run on off t
   expect(await botBusy(bot.id)).toBe(true);
 }, 90_000);
 
-it("an ongoing project's routine run (its card's own run) whose engine never gives a first response is stopped at five minutes with the no first response line", async () => {
+it("an ongoing project's routine in its thread is stopped at five minutes when its engine gives no first response", async () => {
   const lead = await botOn("Desk lead", "silentEngine"), worker = await botOn("Desk worker", "silentEngine");
-  const created = await api("POST", "/api/groups", { name: "Weekly desk", memberIds: [lead.id, worker.id], setup: { bulletin: "", defaultResponder: { kind: "member", botId: lead.id } } });
-  expect(created.status).toBe(201);
+  const created = await api("POST", "/api/projects", { clientId: "weekly-desk", purpose: "Weekly desk", mode: "ongoing", members: [lead.id, worker.id], leadBotId: lead.id });
+  expect(created.status).toBe(200);
   const room = created.body.group as { id: string; threadId: string };
-  expect((await api("PATCH", `/api/groups/${room.id}`, { channelProject: { goal: "Weekly reports" } })).status).toBe(200);
-  exec("DELETE FROM project_goals WHERE group_id=?", room.id);
-  exec("UPDATE project_settings SET mode='ongoing' WHERE group_id=?", room.id);
   const sentAt = Date.now();
-  await runRoutine({ name: "Weekly report", prompt: "Write the weekly report", target: "room-goal", groupId: room.id, botId: worker.id });
-  // the routine queued its card's run (the routine's child) and that run is on the worker's desk
-  await expect.poll(() => rows<{ state: string; outcome_note: string }>("SELECT state, outcome_note FROM room_requests WHERE group_id=? AND verb='routine'", room.id)[0], { timeout: 30_000 })
-    .toMatchObject({ state: "done", outcome_note: "card run queued" });
-  await expect.poll(() => rows<{ state: string }>("SELECT r.state FROM room_requests r JOIN room_requests p ON p.id=r.parent_id WHERE r.group_id=? AND r.verb='assign' AND p.verb='routine'", room.id)[0]?.state, { timeout: 30_000 })
-    .not.toBe("queued");
-  const cardThreads = () => rows<{ target_thread_id: string }>("SELECT target_thread_id FROM room_requests WHERE group_id=? AND verb='assign'", room.id).map((row) => row.target_thread_id);
-  await expect.poll(() => namedStops([room.threadId, ...cardThreads()]).length, { timeout: sim(12) + 10_000, interval: 100 }).toBe(1);
+  const runId = await runRoutine({ name: "Weekly report", prompt: "Write the weekly report", target: "room-goal", groupId: room.id, botId: worker.id });
+  await expect.poll(async () => (await runOf(runId))?.threadId, { timeout: 30_000 }).toBe(room.threadId);
+  const request = () => rows<{ target_thread_id: string; to_bot_id: string; work_item_id: string | null; state: string }>(
+    "SELECT target_thread_id, to_bot_id, work_item_id, state FROM room_requests WHERE group_id=? AND verb='routine'", room.id)[0];
+  expect(request()).toMatchObject({ target_thread_id: room.threadId, to_bot_id: worker.id, work_item_id: null });
+  let firstNoticeAt: number | undefined;
+  await expect.poll(() => {
+    const stops = namedStops([room.threadId]);
+    if (stops.length) firstNoticeAt ??= Date.now();
+    return { stops, state: request()?.state };
+  }, { timeout: sim(12) + 10_000, interval: 100 }).toEqual({
+    stops: [`${NO_FIRST_RESPONSE}: the turn was stopped`], state: "failed",
+  });
   // five simulated minutes: not sooner, and long before the 60-minute silence limit
-  expect(Date.now() - sentAt).toBeGreaterThanOrEqual(sim(4));
+  expect(firstNoticeAt! - sentAt).toBeGreaterThanOrEqual(sim(4));
 }, 90_000);
 
 // MAIN-RULING WINTERRY-1022 (a), the goal half (Astra 5f9d58b2f0): a project with a working goal hands its routine to the lead in the

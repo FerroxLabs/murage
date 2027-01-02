@@ -1,6 +1,7 @@
 // Production producer fixtures owner: win-sac-sign; real Windows tool/image witness owner: MAIN.
 import fs from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, expect, it, vi } from "vitest";
 import { removeTempDirSync } from "../server/testing/cleanup.ts";
 import { peSha256 } from "./windows-pe-signing.mjs";
@@ -124,9 +125,16 @@ it("admits a real successful process with an explicit environment that excludes 
   const f = await buildProducerFixture(), toolDigest = peSha256(fs.readFileSync(process.execPath));
   const output = { ...f.output, tools: [{ component: "node", sha256: toolDigest }] }, plan = { ...f.plan, outputs: [output] };
   const producers = await registerWindowsBuildProducers(plan, { ...f.options, toolFiles: [{ path: process.execPath, sha256: toolDigest }] });
-  const program = "if (Object.keys(process.env).some(k => /AZURE_|NODE_OPTIONS|GITHUB_/i.test(k))) process.exit(8); require('node:fs').writeFileSync(process.argv[1], Buffer.from(process.argv[2], 'base64'));";
+  const hide = Reflect.has(process, Symbol.for("murage.windowsHide.installed"))
+    ? `--require=${JSON.stringify(fileURLToPath(new URL("../shared/win-hide-child-process.cjs", import.meta.url)))}` : "";
+  const program = `
+    const keys = Object.keys(process.env).filter(key => /AZURE_|NODE_OPTIONS|GITHUB_/i.test(key));
+    const expected = process.argv[3];
+    if (expected ? keys.length !== 1 || keys[0] !== "NODE_OPTIONS" || process.env.NODE_OPTIONS !== expected : keys.length) process.exit(8);
+    require("node:fs").writeFileSync(process.argv[1], Buffer.from(process.argv[2], "base64"));
+  `;
   const invocation = { ...f.invocation, command: process.execPath, tools: [{ component: "node", file: process.execPath }],
-    args: ["-e", program, f.destination, unsignedPeFixture().toString("base64")] };
+    args: ["-e", program, f.destination, unsignedPeFixture().toString("base64"), hide] };
   await runWindowsBuildProducer(producers, output.path, invocation);
   const pin = await windowsStageReceiptConsumer(plan, producers).consume(output.path, output.stage);
   expect(pin.sourceSha256).toBe(peSha256(unsignedPeFixture()));

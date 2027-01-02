@@ -10,6 +10,7 @@
 // they had never seen.
 
 import { announceSetupView } from "@/lib/app-events";
+import { t } from "@/lib/i18n";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 
 import type { FirstRunTiming } from "@/lib/first-run-timing";
@@ -65,6 +66,20 @@ export function FirstRunFailure({ message }: { message: string }) {
     </p>
   );
 }
+
+/** The account for new bots has to be chosen again: nobody was hired, and this is where that is done. */
+export function FirstRunPayerFix({ onRetry }: { onRetry?: () => void }) {
+  const { dispatch } = useStore();
+  return (
+    <div className="mt-3 flex flex-wrap items-center gap-2">
+      <button type="button" className={`${onRetry ? FIRST_RUN_PRIMARY : FIRST_RUN_CHIP} ${FIRST_RUN_FOCUS}`} onClick={() => dispatch({ type: "toggleAppSettings", open: true, section: "whoPays", anchor: "new-bot-payer-heading" })}>{t("connectedApps.flux.openSettings")}</button>
+      {onRetry && <button type="button" className={`${FIRST_RUN_CHIP} ${FIRST_RUN_FOCUS}`} onClick={onRetry}>{t("updates.retry")}</button>}
+    </div>
+  );
+}
+
+/** The refusal that only a new choice of account ends (server/index.ts newBotPayerUnavailable). Told by its code: other refusals share its number. */
+export const payerRefused = (cause: unknown): boolean => (cause as { body?: { code?: string } } | null)?.body?.code === "new_bot_payer_unavailable";
 
 /** Confirmation, in the Chief's own quiet voice. */
 export function FirstRunNote({ children }: { children: ReactNode }) {
@@ -257,7 +272,7 @@ export function readSetupView(force = false): Promise<SetupView | null> {
   const now = Date.now();
   if (!force && cached && now - cached.at < FRESH_MS) return Promise.resolve(cached.view);
   if (!force && inFlight) return inFlight;
-  const request = api("/api/setup")
+  const request = api("/api/setup", { headers: { "x-murage-start": "jobs" } })
     .then((view: SetupView) => {
       if (inFlight !== request) return cached?.view ?? null;
       if (view && Array.isArray(view.steps)) {
@@ -459,6 +474,7 @@ export async function reopenSetupStep(step: SetupStep): Promise<void> {
  *  `/api/setup/routine` answers: a template, an optional time, and the
  *  setup view back with the routine's id on it. */
 export interface SetupRoutineResult {
+  brief?: { enabled: boolean; time?: string };
   routineId?: string;
   runId?: string;
 }
@@ -468,6 +484,8 @@ export async function createSetupRoutine(body: {
   time?: string;
   weekdaysOnly?: boolean;
   subject?: string;
+  /** Who the card said pays: the server makes the routine only while that is true. */
+  payer?: string;
 }): Promise<SetupRoutineResult> {
   const result = await api("/api/setup/routine", { method: "POST", body: JSON.stringify(body) });
   forgetSetupView();

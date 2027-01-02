@@ -4,7 +4,7 @@
 // seal reads confirmedStopGenerations) and server/delegations.ts (confirmHandoffStopped); MAIN + MC63 own the JOINT RULING STOP-VS-REFUSAL.
 // Real path: the verification server, the real delegate-bot route, the real Stop route and the real ledger lease of the delegated turn (its own onLedgerRefused).
 // Only the engine is a fixture: its terminal turn.completed is delivered after the close receipt, like a provider's; the target runs on the fake ledger driver, whose interruptTurn is held until released.
-import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterAll, beforeAll, expect, it } from "vitest";
@@ -18,8 +18,31 @@ const api = async (method: string, path: string, body?: unknown) => {
 };
 const file = (name: string) => join(fixture.info.dataDir, name);
 const events = () => existsSync(file("receipts")) ? readFileSync(file("receipts"), "utf8").trim().split("\n").filter(Boolean).map(s => JSON.parse(s)) : [];
+const nextOwnerDrain = (thread: string) => {
+  // A rebuild's turn-specific interrupt can drain after the owner has pressed Stop.
+  const count = () => events().filter(e => e.ev === "drained" && e.thread === thread && e.withId === false).length;
+  const before = count();
+  return () => expect.poll(count, { timeout: 500 }).toBe(before + 1);
+};
+const sendsTo = (thread: string) => existsSync(file("ledger")) ? readFileSync(file("ledger"), "utf8").split("\n").filter(line => line.includes(thread) && line.includes('"turnId"')).length : 0;
+async function settleNextTurn({ id, threadId }: { id: string; threadId: string }) {
+  const before = sendsTo(threadId);
+  expect((await api("POST", `/api/bots/${id}/messages`, { text: "Next request", threadId })).status).toBe(202);
+  await expect.poll(() => sendsTo(threadId), { timeout: 15_000 }).toBe(before + 1);
+  const drained = nextOwnerDrain(threadId);
+  expect((await api("POST", `/api/bots/${id}/interrupt`, { threadId })).status).toBe(200);
+  await drained();
+  await expect.poll(async () => (await api("GET", "/api/bots?messages=0")).body.bots.find((bot: any) => bot.id === id)?.busy, { timeout: 15_000 }).toBe(false);
+}
 const chipName = async (threadId: string, taskId: string): Promise<string | undefined> =>
   ((await api("GET", `/api/threads/${threadId}/messages?limit=100`)).body.messages as any[]).find((m) => m.id === `ho-chip-${taskId}`)?.tool?.name;
+/** What the engine was sent in the turn with this request. Read from the one-line-per-turn log: the latest-turn file also takes the
+ *  wake the previous case left running, which can land on top of this turn's. */
+const turnWith = async (request: string, timeout: number): Promise<any> => {
+  const line = () => existsSync(fixture.fixtureDumpLogPath) ? readFileSync(fixture.fixtureDumpLogPath, "utf8").split("\n").slice(0, -1).find(entry => entry.includes(request)) : undefined;
+  await expect.poll(() => line() !== undefined, { timeout }).toBe(true);
+  return JSON.parse(line()!);
+};
 /** The refusal row(s) of a thread: the late-refusal card (error, submission_refused) or its D7 resend row. */
 const isRefusalRow = (m: any): boolean => m.kind === "activity" && (m.memoryNote === "resend" || (m.tool?.ok === false && /submission_refused/.test(m.tool?.errorDetails ?? "")));
 const refusalRows = async (threadId: string): Promise<number> =>
@@ -28,7 +51,7 @@ const delegationReceipt = (taskId: string): { status: string; stoppedByOwner?: t
   existsSync(file("delegation-receipts.json")) ? (JSON.parse(readFileSync(file("delegation-receipts.json"), "utf8")) as any[]).find((r) => r.id === taskId) : undefined;
 
 beforeAll(async () => {
-  fixture = await launchVerificationServer(process.env, undefined, { env: { FAKE_CLAUDE_DUMP_EACH_TURN: "1" }, instrumentationSource: `
+  fixture = await launchVerificationServer(process.env, undefined, { dumpLog: true, env: { FAKE_CLAUDE_DUMP_EACH_TURN: "1" }, instrumentationSource: `
     const fs=await import('node:fs'), path=await import('node:path');
     const data=process.env.MURAGE_DATA_DIR, note=value=>fs.appendFileSync(path.join(data,'receipts'),JSON.stringify(value)+String.fromCharCode(10));
     const leases=new Map(), set=Map.prototype.set;
@@ -37,7 +60,8 @@ beforeAll(async () => {
       if(v&&typeof v.threadId==='string'&&typeof v.generation==='string'&&typeof v.accepting==='boolean'&&v.waits instanceof Set&&!scopes.includes(v))scopes.push(v);return set.call(this,k,v);};
     // The real approval attention scopes (approval-attention.ts admit), observed read-only.
     // written whole and renamed into place: the test never reads a half-written snapshot
-    setInterval(()=>{fs.writeFileSync(path.join(data,'attention.tmp'),JSON.stringify(scopes.map(s=>({threadId:s.threadId,generation:s.generation,accepting:s.accepting,retired:s.retired}))));fs.renameSync(path.join(data,'attention.tmp'),path.join(data,'attention'));},10).unref();
+    // (Windows refuses the rename while the test has the file open; the next snapshot, 10 ms later, takes its place)
+    setInterval(()=>{fs.writeFileSync(path.join(data,'attention.tmp'),JSON.stringify(scopes.map(s=>({threadId:s.threadId,generation:s.generation,accepting:s.accepting,retired:s.retired}))));try{fs.renameSync(path.join(data,'attention.tmp'),path.join(data,'attention'));}catch(error){if(process.platform!=='win32'||!['EPERM','EACCES','EBUSY'].includes(error.code))throw error;}},10).unref();
     setInterval(()=>{
       const arm=path.join(data,'refuse');if(!fs.existsSync(arm))return;
       // "<thread>" refuses the newest open lease of the thread; "<thread> <turn>" refuses that provider turn's lease (W14d: the earlier turn's)
@@ -50,30 +74,42 @@ beforeAll(async () => {
     const driver=makeLedgerDriver(), create=driver.create;
     driver.create=async input=>{
       const instance=await create(input), adapter=instance.adapter;
+      // an engine inside the server that answers each message and ends its turn: a long chat without one process for every line of it
+      if(input.environment.FAKE_ANSWERS==='1'){
+        const on=adapter.onEvent.bind(adapter),sinks=new Set();let serial=0;adapter.onEvent=listener=>{sinks.add(listener);return on(listener);};
+        adapter.sendTurn=async turn=>{
+          const turnId='answer-'+(++serial),emit=part=>{for(const sink of sinks)sink({eventId:newEventId(),createdAt:new Date().toISOString(),provider:'fakeLedger',providerInstanceId:input.instanceId,threadId:turn.threadId,turnId,...part},turn.sourceContext);};
+          turn.beforeSubmit?.();emit({type:'turn.started'});
+          setTimeout(()=>{emit({type:'content.delta',streamKind:'assistant_text',delta:'answered'});emit({type:'turn.completed',ok:true});},5);return {turnId};
+        };
+        return instance;
+      }
       // W14b: the ACP/Codex shape. The adapter declares fencedWrites and hands its turn id back before its first write, so a ledger refusal of the
       // accepted turn is a proven-unwritten seal (sealFencedUnwritten) whose refusal reaches the real acceptedBy callback and leaves a late ticket.
       if(input.environment.FAKE_FENCED==='1'){adapter.capabilities={...adapter.capabilities,fencedWrites:true};const send=adapter.sendTurn.bind(adapter);adapter.sendTurn=turn=>send({...turn,beforeSubmit:undefined});}
       const subscribe=adapter.onEvent.bind(adapter), interrupt=adapter.interruptTurn.bind(adapter);
       // Terminal delivery is held separately from the close receipt: a confirmed Stop can precede the ledger freeze.
       const held=[],sinks=new Set();adapter.onEvent=listener=>{sinks.add(listener);return subscribe(event=>{if(event.type!=='turn.completed')listener(event);else held.push(event);});};
-      const deliver=()=>{for(const event of held.splice(0))for(const sink of sinks)sink(event);};
+      const deliver=batch=>{for(const event of batch)for(const sink of sinks)sink(event);};
       adapter.interruptTurn=async (thread,turn)=>{
         note({ev:'interrupt',thread,withId:turn!==undefined});
         const mode=fs.readFileSync(path.join(data,'mode'),'utf8');
         // W14d: the lease's own close of an EARLIER provider turn (a newer run already owns the thread): confirmed, and that turn's terminal
         // event lands late, after the replacement took the thread (the Windows taskkill shape the terminal fold's replacementOwnsThread names)
-        if(mode==='retire'&&turn!==undefined){note({ev:'retired',thread,turn});setTimeout(()=>{const event={eventId:newEventId(),createdAt:new Date().toISOString(),provider:'fakeLedger',providerInstanceId:input.instanceId,type:'turn.completed',threadId:thread,turnId:turn,ok:false,stopReason:'interrupted'};for(const sink of sinks)sink(event);},50);return {closeConfirmed:true};}
+        if(mode==='retire'&&turn!==undefined){note({ev:'retired',thread,turn});setTimeout(()=>{const event={eventId:newEventId(),createdAt:new Date().toISOString(),provider:'fakeLedger',providerInstanceId:input.instanceId,type:'turn.completed',threadId:thread,turnId:turn,ok:false,stopReason:'interrupted'};for(const sink of sinks)sink(event);note({ev:'delivered',thread,turn});},50);return {closeConfirmed:true};}
         if(turn===undefined){note({ev:'held',thread});await new Promise(resolve=>{const t=setInterval(()=>{if(fs.existsSync(path.join(data,thread+'.release'))){clearInterval(t);resolve();}},5);});}
         if(mode==='rejected')throw new Error('fixture close rejected');
         if(mode==='unconfirmed')return {closeConfirmed:false,reason:'stop-failed'};
         if(mode==='legacy')return;
-        const result=await interrupt(thread,turn);note({ev:'confirmed',thread});setTimeout(deliver,50);return result;
+        const result=await interrupt(thread,turn), batch=held.splice(0);note({ev:'confirmed',thread});
+        setTimeout(()=>{deliver(batch);note({ev:'drained',thread,withId:turn!==undefined});},50);return result;
       };
       return instance;
     };
     BUILT_IN_DRIVERS.push(driver);
     const cfgFile=path.join(data,'config.json'), cfg=JSON.parse(fs.readFileSync(cfgFile,'utf8'));
     cfg.instances.receipt={driver:'fakeLedger',environment:{FAKE_LEDGER_DUMP:path.join(data,'ledger')}};
+    cfg.instances.answers={driver:'fakeLedger',environment:{FAKE_ANSWERS:'1'}};
     cfg.instances.fenced={driver:'fakeLedger',environment:{FAKE_LEDGER_DUMP:path.join(data,'ledger'),FAKE_FENCED:'1'}};
     fs.writeFileSync(cfgFile,JSON.stringify(cfg));
   ` });
@@ -93,10 +129,8 @@ it("W14: a refusal that freezes while the owner's Stop of the running hand-off i
   const target = (await api("POST", "/api/bots", { name: "W14 held target", modelSelection: { instanceId: "receipt", model: "ledger-1" } })).body.bot;
   for (const bot of [source, target]) expect((await api("PATCH", `/api/bots/${bot.id}`, { computer: "off", browser: false, composio: false })).status).toBe(200);
   const held = "__fixture_hold_authority__ W14 held source request";
-  rmSync(fixture.fixtureDumpPath, { force: true });
   expect((await api("POST", `/api/bots/${source.id}/messages`, { text: held, threadId: source.threadId })).status).toBe(202);
-  await expect.poll(() => existsSync(fixture.fixtureDumpPath) && readFileSync(fixture.fixtureDumpPath, "utf8").includes(held), { timeout: 15_000 }).toBe(true);
-  const dump = withTurnSecrets(JSON.parse(readFileSync(fixture.fixtureDumpPath, "utf8")));
+  const dump = withTurnSecrets(await turnWith(held, 15_000));
   const token = dump.mcpConfig?.mcpServers?.agents?.env?.MURAGE_COMMS_TOKEN as string;
   const queued = await fetch(`${fixture.info.url}/api/internal/delegate-bot`, {
     method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
@@ -106,6 +140,7 @@ it("W14: a refusal that freezes while the owner's Stop of the running hand-off i
   const { taskId } = await queued.json() as { taskId: string };
   writeFileSync(join(fixture.fixtureFinishGateDir, String(dump.pid)), "finish");
   await expect.poll(() => existsSync(file("ledger")) && readFileSync(file("ledger"), "utf8").includes(target.threadId), { timeout: 15_000 }).toBe(true);
+  const drained = nextOwnerDrain(target.threadId);
   const stopping = api("POST", `/api/bots/${target.id}/interrupt`, { threadId: target.threadId });
   await expect.poll(() => events().some(e => e.ev === "held" && e.thread === target.threadId)).toBe(true);
   writeFileSync(file("refuse"), target.threadId);
@@ -114,14 +149,19 @@ it("W14: a refusal that freezes while the owner's Stop of the running hand-off i
   expect((await stopping).status).toBe(200);
   // Decided at the freeze: the Stop is still held, so the hand-off ends with the refusal, not Stopped.
   await expect.poll(async () => (await chipName(source.threadId, taskId))?.startsWith("Ended"), { timeout: 10_000 }).toBe(true);
-  expect(await chipName(source.threadId, taskId)).not.toBe("Stopped");
+  const frozen = await chipName(source.threadId, taskId);
+  expect(frozen).toBeDefined();
+  expect(frozen).not.toBe("Stopped");
   expect(delegationReceipt(taskId)?.stoppedByOwner).toBeUndefined();
   writeFileSync(file(target.threadId + ".release"), "release");
   expect((await stopping).status).toBe(200);
   expect(events().some(e => e.ev === "confirmed" && e.thread === target.threadId)).toBe(true);
   // Confirming the Stop later never rewrites the frozen ending.
-  await new Promise(resolve => setTimeout(resolve, 500));
-  expect(await chipName(source.threadId, taskId)).not.toBe("Stopped");
+  await drained();
+  await settleNextTurn(target);
+  const later = await chipName(source.threadId, taskId);
+  expect(later).toBe(frozen);
+  expect(later).not.toBe("Stopped");
   expect(delegationReceipt(taskId)?.stoppedByOwner).toBeUndefined();
 }, 60_000);
 
@@ -135,10 +175,8 @@ it("W14b: a late-ticket refusal that freezes while the owner's Stop is still HEL
   const target = (await api("POST", "/api/bots", { name: "W14b held target", modelSelection: { instanceId: "fenced", model: "ledger-1" } })).body.bot;
   for (const bot of [source, target]) expect((await api("PATCH", `/api/bots/${bot.id}`, { computer: "off", browser: false, composio: false })).status).toBe(200);
   const held = "__fixture_hold_authority__ W14b held source request";
-  rmSync(fixture.fixtureDumpPath, { force: true });
   expect((await api("POST", `/api/bots/${source.id}/messages`, { text: held, threadId: source.threadId })).status).toBe(202);
-  await expect.poll(() => existsSync(fixture.fixtureDumpPath) && readFileSync(fixture.fixtureDumpPath, "utf8").includes(held), { timeout: 15_000 }).toBe(true);
-  const dump = withTurnSecrets(JSON.parse(readFileSync(fixture.fixtureDumpPath, "utf8")));
+  const dump = withTurnSecrets(await turnWith(held, 15_000));
   const token = dump.mcpConfig?.mcpServers?.agents?.env?.MURAGE_COMMS_TOKEN as string;
   const queued = await fetch(`${fixture.info.url}/api/internal/delegate-bot`, {
     method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
@@ -150,6 +188,7 @@ it("W14b: a late-ticket refusal that freezes while the owner's Stop is still HEL
   await expect.poll(() => existsSync(file("ledger")) && readFileSync(file("ledger"), "utf8").includes(target.threadId), { timeout: 15_000 }).toBe(true);
   const working = await chipName(source.threadId, taskId);
   expect(working).toBeDefined();
+  const drained = nextOwnerDrain(target.threadId);
   const stopping = api("POST", `/api/bots/${target.id}/interrupt`, { threadId: target.threadId });
   await expect.poll(() => events().some(e => e.ev === "held" && e.thread === target.threadId)).toBe(true);
   // the freeze, with the Stop still held: the late ticket is owed, so the chip is not ended yet (the lease settle leaves it to the ticket)
@@ -160,15 +199,20 @@ it("W14b: a late-ticket refusal that freezes while the owner's Stop is still HEL
   expect((await stopping).status).toBe(200);
   expect(events().some(e => e.ev === "confirmed" && e.thread === target.threadId)).toBe(true);
   await expect.poll(async () => await chipName(source.threadId, taskId) !== working, { timeout: 10_000 }).toBe(true);
-  expect(await chipName(source.threadId, taskId)).not.toBe("Stopped");
+  const frozen = await chipName(source.threadId, taskId);
+  expect(frozen).toBeDefined();
+  expect(frozen).not.toBe("Stopped");
   expect(delegationReceipt(taskId)?.stoppedByOwner).toBeUndefined();
   // ASTRA 4b24a2ca67 High (index.ts late ticket "none"): the Stop was HELD at the freeze, so the refusal is the fact. The target chat tells the refusal
   // row, and the hand-off ends with the refusal, never "stopped before it finished" (INVARIANT: never neither a refusal row nor a confirmed Stop).
-  expect(await chipName(source.threadId, taskId)).not.toBe("Ended: stopped before it finished");
+  expect(frozen).not.toBe("Ended: stopped before it finished");
   expect(await refusalRows(target.threadId)).toBe(1);
   // and later never rewrites it
-  await new Promise(resolve => setTimeout(resolve, 500));
-  expect(await chipName(source.threadId, taskId)).not.toBe("Stopped");
+  await drained();
+  await settleNextTurn(target);
+  const later = await chipName(source.threadId, taskId);
+  expect(later).toBe(frozen);
+  expect(later).not.toBe("Stopped");
   expect(delegationReceipt(taskId)?.stoppedByOwner).toBeUndefined();
   expect(await refusalRows(target.threadId)).toBe(1);
 }, 60_000);
@@ -182,10 +226,8 @@ it("W14c: the last rebuild refused while the owner's Stop is still HELD tells th
   const target = (await api("POST", "/api/bots", { name: "W14c held target", modelSelection: { instanceId: "fenced", model: "ledger-1" } })).body.bot;
   for (const bot of [source, target]) expect((await api("PATCH", `/api/bots/${bot.id}`, { computer: "off", browser: false, composio: false })).status).toBe(200);
   const held = "__fixture_hold_authority__ W14c held source request";
-  rmSync(fixture.fixtureDumpPath, { force: true });
   expect((await api("POST", `/api/bots/${source.id}/messages`, { text: held, threadId: source.threadId })).status).toBe(202);
-  await expect.poll(() => existsSync(fixture.fixtureDumpPath) && readFileSync(fixture.fixtureDumpPath, "utf8").includes(held), { timeout: 15_000 }).toBe(true);
-  const dump = withTurnSecrets(JSON.parse(readFileSync(fixture.fixtureDumpPath, "utf8")));
+  const dump = withTurnSecrets(await turnWith(held, 15_000));
   const token = dump.mcpConfig?.mcpServers?.agents?.env?.MURAGE_COMMS_TOKEN as string;
   const queued = await fetch(`${fixture.info.url}/api/internal/delegate-bot`, {
     method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
@@ -194,7 +236,7 @@ it("W14c: the last rebuild refused while the owner's Stop is still HELD tells th
   expect(queued.status).toBe(200);
   const { taskId } = await queued.json() as { taskId: string };
   writeFileSync(join(fixture.fixtureFinishGateDir, String(dump.pid)), "finish");
-  const sends = () => existsSync(file("ledger")) ? readFileSync(file("ledger"), "utf8").split("\n").filter(line => line.includes(target.threadId) && line.includes('"turnId"')).length : 0;
+  const sends = () => sendsTo(target.threadId);
   const refused = () => events().filter(e => e.ev === "refused" && e.thread === target.threadId).length;
   await expect.poll(sends, { timeout: 15_000 }).toBeGreaterThan(0);
   // the first FENCE_REBUILDS (2) refusals, no Stop: each one rebuilds the same hand-off turn and sends it again
@@ -208,6 +250,7 @@ it("W14c: the last rebuild refused while the owner's Stop is still HELD tells th
   expect(working).toBeDefined();
   expect(await refusalRows(target.threadId)).toBe(0);
   // the last rebuild: the owner's Stop is held, then the refusal freezes, then the Stop confirms
+  const drained = nextOwnerDrain(target.threadId);
   const stopping = api("POST", `/api/bots/${target.id}/interrupt`, { threadId: target.threadId });
   await expect.poll(() => events().some(e => e.ev === "held" && e.thread === target.threadId)).toBe(true);
   writeFileSync(file("refuse"), target.threadId);
@@ -215,13 +258,19 @@ it("W14c: the last rebuild refused while the owner's Stop is still HELD tells th
   writeFileSync(file(target.threadId + ".release"), "release");
   expect((await stopping).status).toBe(200);
   await expect.poll(async () => await chipName(source.threadId, taskId) !== working, { timeout: 10_000 }).toBe(true);
-  expect(await chipName(source.threadId, taskId)).not.toBe("Stopped");
+  const frozen = await chipName(source.threadId, taskId);
+  expect(frozen).toBeDefined();
+  expect(frozen).not.toBe("Stopped");
   expect(delegationReceipt(taskId)?.stoppedByOwner).toBeUndefined();
-  expect(await chipName(source.threadId, taskId)).not.toBe("Ended: stopped before it finished");
+  expect(frozen).not.toBe("Ended: stopped before it finished");
   expect(await refusalRows(target.threadId)).toBe(1);
   // and later never rewrites it
-  await new Promise(resolve => setTimeout(resolve, 500));
-  expect(await chipName(source.threadId, taskId)).not.toBe("Ended: stopped before it finished");
+  await drained();
+  await settleNextTurn(target);
+  const later = await chipName(source.threadId, taskId);
+  expect(later).toBe(frozen);
+  expect(delegationReceipt(taskId)?.stoppedByOwner).toBeUndefined();
+  expect(later).not.toBe("Ended: stopped before it finished");
   expect(await refusalRows(target.threadId)).toBe(1);
 }, 90_000);
 
@@ -246,10 +295,8 @@ it.each([
   const target = (await api("POST", "/api/bots", { name: `W14d ${site} target`, modelSelection: { instanceId: "fenced", model: "ledger-1" } })).body.bot;
   for (const bot of [source, target]) expect((await api("PATCH", `/api/bots/${bot.id}`, { computer: "off", browser: false, composio: false })).status).toBe(200);
   const held = `__fixture_hold_authority__ W14d ${site} source request`;
-  rmSync(fixture.fixtureDumpPath, { force: true });
   expect((await api("POST", `/api/bots/${source.id}/messages`, { text: held, threadId: source.threadId })).status).toBe(202);
-  await expect.poll(() => existsSync(fixture.fixtureDumpPath) && readFileSync(fixture.fixtureDumpPath, "utf8").includes(held), { timeout: 15_000 }).toBe(true);
-  const dump = withTurnSecrets(JSON.parse(readFileSync(fixture.fixtureDumpPath, "utf8")));
+  const dump = withTurnSecrets(await turnWith(held, 15_000));
   const token = dump.mcpConfig?.mcpServers?.agents?.env?.MURAGE_COMMS_TOKEN as string;
   const queued = await fetch(`${fixture.info.url}/api/internal/delegate-bot`, {
     method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
@@ -279,11 +326,12 @@ it.each([
     // the successor's turn ends (its own Stop, confirmed by the engine's close receipt, its terminal event delivered) and its run is released
     const confirmed = () => events().filter(e => e.ev === "confirmed" && e.thread === target.threadId).length;
     const before = confirmed();
+    const drained = nextOwnerDrain(target.threadId);
     writeFileSync(file("mode"), "confirm");
     expect((await api("POST", `/api/bots/${target.id}/interrupt`, { threadId: target.threadId })).status).toBe(200);
     await expect.poll(confirmed, { timeout: 15_000 }).toBe(before + 1);
     await expect.poll(async () => (await api("GET", `/api/bots/${target.id}`)).body.bot?.threads?.find((t: any) => t.id === target.threadId)?.activity ?? (await api("GET", `/api/bots/${target.id}`)).body.bot?.activity, { timeout: 15_000 }).not.toBe("working");
-    await new Promise(resolve => setTimeout(resolve, 500));
+    await drained();
     expect(await refusalRows(target.threadId)).toBe(0);
   }
   // only now is the EARLIER turn refused at its late write; the lease closes it, and its terminal event lands after the thread moved on
@@ -291,7 +339,7 @@ it.each([
   writeFileSync(file("refuse"), `${target.threadId} ${earlier}`);
   await expect.poll(refused, { timeout: 15_000 }).toBe(rebuilds + 1);
   await expect.poll(() => events().some(e => e.ev === "retired" && e.thread === target.threadId && e.turn === earlier), { timeout: 15_000 }).toBe(true);
-  await new Promise(resolve => setTimeout(resolve, 1500));
+  await expect.poll(() => events().some(e => e.ev === "delivered" && e.thread === target.threadId && e.turn === earlier), { timeout: 1500 }).toBe(true);
   // the thread as it reads: the branch from its head back along the parent links (a spliced row is stored last but reads where its parent puts it)
   const stored = (await api("GET", `/api/threads/${target.threadId}/messages?limit=100`)).body.messages as any[];
   const head = stored.filter(m => !stored.some(other => other.parentId === m.id));
@@ -326,14 +374,11 @@ it.each([
   const target = (await api("POST", "/api/bots", { name: `W14e ${site} target`, modelSelection: { instanceId: "verification", model } })).body.bot;
   for (const bot of [source, target]) expect((await api("PATCH", `/api/bots/${bot.id}`, { computer: "off", browser: false, composio: false })).status).toBe(200);
   const held = `__fixture_hold_authority__ W14e ${site} source request`;
-  rmSync(fixture.fixtureDumpPath, { force: true });
   expect((await api("POST", `/api/bots/${source.id}/messages`, { text: held, threadId: source.threadId })).status).toBe(202);
-  await expect.poll(() => existsSync(fixture.fixtureDumpPath) && readFileSync(fixture.fixtureDumpPath, "utf8").includes(held), { timeout: 15_000 }).toBe(true);
-  const dump = withTurnSecrets(JSON.parse(readFileSync(fixture.fixtureDumpPath, "utf8")));
+  const dump = withTurnSecrets(await turnWith(held, 15_000));
   const token = dump.mcpConfig?.mcpServers?.agents?.env?.MURAGE_COMMS_TOKEN as string;
   // the teammate's turn is held at its own gate, so its reply lands only after the source has ended its turn and moved engines
   const asked = `__fixture_hold_authority__ W14e ${site} delegated request`;
-  rmSync(fixture.fixtureDumpPath, { force: true });
   const queued = await fetch(`${fixture.info.url}/api/internal/delegate-bot`, {
     method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
     body: JSON.stringify({ fromBotId: source.id, fromThreadId: source.threadId, toBotId: target.id, message: asked, depth: 0 }),
@@ -345,8 +390,7 @@ it.each([
   expect((await api("PATCH", `/api/bots/${source.id}`, { modelSelection: { instanceId: "fenced", model: "ledger-1" } })).status).toBe(200);
   const turns = () => existsSync(file("ledger")) ? readFileSync(file("ledger"), "utf8").split("\n").filter(line => line.includes(source.threadId) && line.includes('"turnId"')).map(line => JSON.parse(line).turnId as string) : [];
   const refused = () => events().filter(e => e.ev === "refused" && e.thread === source.threadId).length;
-  await expect.poll(() => existsSync(fixture.fixtureDumpPath) && readFileSync(fixture.fixtureDumpPath, "utf8").includes(asked), { timeout: 30_000 }).toBe(true);
-  const teammate = JSON.parse(readFileSync(fixture.fixtureDumpPath, "utf8")) as { pid: number };
+  const teammate = await turnWith(asked, 30_000) as { pid: number };
   expect(turns().length).toBe(0);
   // the teammate replies: the source is woken by a card continuation (its prompt is not stored), accepted on the fencedWrites engine
   writeFileSync(join(fixture.fixtureFinishGateDir, String(teammate.pid)), "finish");
@@ -367,11 +411,12 @@ it.each([
     // the successor's turn ends (its own Stop, confirmed by the engine's close receipt, its terminal event delivered) and its run is released
     const confirmed = () => events().filter(e => e.ev === "confirmed" && e.thread === source.threadId).length;
     const was = confirmed();
+    const drained = nextOwnerDrain(source.threadId);
     writeFileSync(file("mode"), "confirm");
     expect((await api("POST", `/api/bots/${source.id}/interrupt`, { threadId: source.threadId })).status).toBe(200);
     await expect.poll(confirmed, { timeout: 15_000 }).toBe(was + 1);
     await expect.poll(() => working(source.id), { timeout: 15_000 }).toBe(false);
-    await new Promise(resolve => setTimeout(resolve, 500));
+    await drained();
     expect(await refusalRows(source.threadId)).toBe(0);
   }
   // only now is the wake's turn refused at its late write; the lease closes it, and its terminal event lands after the thread moved on
@@ -379,7 +424,7 @@ it.each([
   writeFileSync(file("refuse"), `${source.threadId} ${earlier}`);
   await expect.poll(refused, { timeout: 15_000 }).toBe(1);
   await expect.poll(() => events().some(e => e.ev === "retired" && e.thread === source.threadId && e.turn === earlier), { timeout: 15_000 }).toBe(true);
-  await new Promise(resolve => setTimeout(resolve, 1500));
+  await expect.poll(() => events().some(e => e.ev === "delivered" && e.thread === source.threadId && e.turn === earlier), { timeout: 1500 }).toBe(true);
   const stored = (await api("GET", `/api/threads/${source.threadId}/messages?limit=100`)).body.messages as any[];
   const head = stored.filter(m => !stored.some(other => other.parentId === m.id));
   const transcript: any[] = [];
@@ -417,13 +462,10 @@ it.each([
   expect((await api("POST", `/api/bots/${source.id}/messages`, { text: `W14f ${site} first request`, threadId: source.threadId })).status).toBe(202);
   await expect.poll(() => working(source.id), { timeout: 15_000 }).toBe(false);
   const held = `__fixture_hold_authority__ W14f ${site} source request`;
-  rmSync(fixture.fixtureDumpPath, { force: true });
   expect((await api("POST", `/api/bots/${source.id}/messages`, { text: held, threadId: source.threadId })).status).toBe(202);
-  await expect.poll(() => existsSync(fixture.fixtureDumpPath) && readFileSync(fixture.fixtureDumpPath, "utf8").includes(held), { timeout: 15_000 }).toBe(true);
-  const dump = withTurnSecrets(JSON.parse(readFileSync(fixture.fixtureDumpPath, "utf8")));
+  const dump = withTurnSecrets(await turnWith(held, 15_000));
   const token = dump.mcpConfig?.mcpServers?.agents?.env?.MURAGE_COMMS_TOKEN as string;
   const asked = `__fixture_hold_authority__ W14f ${site} delegated request`;
-  rmSync(fixture.fixtureDumpPath, { force: true });
   const queued = await fetch(`${fixture.info.url}/api/internal/delegate-bot`, {
     method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
     body: JSON.stringify({ fromBotId: source.id, fromThreadId: source.threadId, toBotId: target.id, message: asked, depth: 0 }),
@@ -434,8 +476,7 @@ it.each([
   expect((await api("PATCH", `/api/bots/${source.id}`, { modelSelection: { instanceId: "fenced", model: "ledger-1" } })).status).toBe(200);
   const turns = () => existsSync(file("ledger")) ? readFileSync(file("ledger"), "utf8").split("\n").filter(line => line.includes(source.threadId) && line.includes('"turnId"')).map(line => JSON.parse(line).turnId as string) : [];
   const refused = () => events().filter(e => e.ev === "refused" && e.thread === source.threadId).length;
-  await expect.poll(() => existsSync(fixture.fixtureDumpPath) && readFileSync(fixture.fixtureDumpPath, "utf8").includes(asked), { timeout: 30_000 }).toBe(true);
-  const teammate = JSON.parse(readFileSync(fixture.fixtureDumpPath, "utf8")) as { pid: number };
+  const teammate = await turnWith(asked, 30_000) as { pid: number };
   expect(turns().length).toBe(0);
   // the teammate replies: the source is woken by a card continuation (its prompt is not stored), accepted on the fencedWrites engine
   writeFileSync(join(fixture.fixtureFinishGateDir, String(teammate.pid)), "finish");
@@ -456,12 +497,11 @@ it.each([
   expect(await refusalRows(source.threadId)).toBe(0);
   if (others) {
     // other owners' turns, each accepted through the real send route, while the wake's ticket is still owed
-    const helpers = await Promise.all([0, 1, 2, 3].map(async n => (await api("POST", "/api/bots", { name: `W14f other ${n}`, modelSelection: { instanceId: "verification", model } })).body.bot));
+    const helpers = await Promise.all([0, 1, 2, 3].map(async n => (await api("POST", "/api/bots", { name: `W14f other ${n}`, modelSelection: { instanceId: "answers", model: "ledger-1" } })).body.bot));
     for (const bot of helpers) expect((await api("PATCH", `/api/bots/${bot.id}`, { computer: "off", browser: false, composio: false })).status).toBe(200);
     await Promise.all(helpers.map(async (bot, n) => {
       for (let i = 0; i < others / helpers.length; i++) {
         expect((await api("POST", `/api/bots/${bot.id}/messages`, { text: `W14f other ${n} ${i}`, threadId: bot.threadId })).status).toBe(202);
-        // each helper turn takes about 4 s on a loaded box and 4 helpers run at once; saved run: 167 of 300 turns over 3 s, worst 15.7 s (FIXAUDIT-1024-s1)
         await expect.poll(() => working(bot.id), { timeout: 60_000, interval: 20 }).toBe(false);
       }
     }));
@@ -471,7 +511,7 @@ it.each([
   writeFileSync(file("refuse"), `${source.threadId} ${earlier}`);
   await expect.poll(refused, { timeout: 15_000 }).toBe(1);
   await expect.poll(() => events().some(e => e.ev === "retired" && e.thread === source.threadId && e.turn === earlier), { timeout: 15_000 }).toBe(true);
-  await new Promise(resolve => setTimeout(resolve, 1500));
+  await expect.poll(() => events().some(e => e.ev === "delivered" && e.thread === source.threadId && e.turn === earlier), { timeout: 1500 }).toBe(true);
   const stored = (await api("GET", `/api/threads/${source.threadId}/messages?limit=100`)).body.messages as any[];
   const leaf = (await api("GET", `/api/threads/${source.threadId}/messages?view=switch`)).body.activeLeafId as string;
   const chain = (from: string | undefined) => { const out: any[] = []; for (let m = stored.find(x => x.id === from); m; m = stored.find(x => x.id === m.parentId)) out.unshift(m); return out; };

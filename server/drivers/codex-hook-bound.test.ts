@@ -484,8 +484,8 @@ net.Socket.prototype.on = function(event, listener) {
     await waitFor(() => expect(interrupt).toHaveBeenCalledWith(sent.turnId));
     await lease.teardownConfirmed;
     expect(quarantine).not.toHaveBeenCalled();
-    // df1617dc60 P1 via 1ebbd84f1e: a claimed refusal ends the turn refused; the Stop-hook variant keeps its answered Stop card ending as the Stop
-    expect(await done(sent.turnId)).toMatchObject(effect === "allow" ? { ok: false, stopReason: "memory-refused" } : { stopReason: "cancelled" });
+    // Joint Stop/refusal ruling (MAIN + MC63): "If the refusal freezes while the Stop is still HELD (unconfirmed), the refusal row is shown."
+    expect(await done(sent.turnId)).toMatchObject({ ok: false, stopReason: "memory-refused" });
     expect(laterWrite).not.toHaveBeenCalled();
     expect(() => releaseNativeAnswer(f.binding, "codex:hook-socket", "another-frame", laterWrite)).toThrow("MEMORY_CONTEXT_REVOKED");
     expect(laterWrite).not.toHaveBeenCalled();

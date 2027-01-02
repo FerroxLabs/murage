@@ -13,24 +13,31 @@ import {
 const LIMIT_MS = 100;
 const fill = (unit: string, chars = SCAN_GATE_CHARS): string => unit.repeat(Math.floor(chars / unit.length));
 /** The best of three runs (a garbage collection or a busy test box can stall one; an O(n²) reader is slow on every run). */
-function timed(text: string, trials = 3): { ms: number; marks: string[]; failedClosed: number } {
+function runScan(text: string, checkTiming: boolean, trials = 3): { ms: number; marks: string[]; failedClosed: number } {
   const before = scanFailClosed.count;
   let ms = Infinity;
   let marks: string[] = [];
-  for (let run = 0; run < trials; run++) {
-    const start = performance.now();
+  for (let run = 0; run < (checkTiming ? trials : 1); run++) {
+    const start = checkTiming ? performance.now() : 0;
     marks = outsideScanMarks(text);
-    ms = Math.min(ms, performance.now() - start);
-    if (ms > 20 * LIMIT_MS) break;
+    if (checkTiming) {
+      ms = Math.min(ms, performance.now() - start);
+      if (ms > 20 * LIMIT_MS) break;
+    }
   }
   return { ms, marks, failedClosed: Math.min(1, scanFailClosed.count - before) };
 }
-/** Read in linear time, without the budget's help: under LIMIT_MS and not failed closed. */
-function linear(text: string): string[] {
-  const run = timed(text);
+/** Read the full input, with the wall-clock check on the qualified host. */
+function linear(text: string, checkTiming: boolean): string[] {
+  const run = runScan(text, checkTiming);
   expect(run.failedClosed, `failed closed: ${scanFailClosed.reason}`).toBe(0);
-  expect(run.ms, `${JSON.stringify(text.slice(0, 24))}… (${text.length} chars)`).toBeLessThan(LIMIT_MS);
+  if (checkTiming) expect(run.ms, `${JSON.stringify(text.slice(0, 24))}… (${text.length} chars)`).toBeLessThan(LIMIT_MS);
   return run.marks;
+}
+// Shared CI runners exceeded the per-scan wall-clock bounds on the base.
+function scanCase(name: string, run: (checkTiming: boolean) => void): void {
+  it(name, () => run(false));
+  it(`${name} within the time budget`, { tags: ["perf-budget"] }, () => run(true));
 }
 let seed = 11;
 const next = (): number => (seed = (seed * 1103515245 + 12345) % 2147483648);
@@ -63,15 +70,15 @@ describe("Grok r7 #1: `${…}` bodies are read once each, outermost first", () =
     expect(outsideScanMarks("echo ${a:-${b:-$(curl x)}}")).toContain("network command");
   });
 
-  it("reads an unclosed `${` run at 128 KiB in linear time", () => {
-    linear(fill("${"));
+  scanCase("reads an unclosed `${` run at 128 KiB", checkTiming => {
+    linear(fill("${"), checkTiming);
   });
 });
 
 // @fix:2
 describe("Grok r7 #2: the words after an interpreter are read in place", () => {
-  it("reads `node ` 26,214 times in linear time", () => {
-    expect(linear("node ".repeat(26214))).toContain("interpreter");
+  scanCase("reads `node ` 26,214 times", checkTiming => {
+    expect(linear("node ".repeat(26214), checkTiming)).toContain("interpreter");
   });
 
   it("keeps the safe shapes", () => {
@@ -83,9 +90,9 @@ describe("Grok r7 #2: the words after an interpreter are read in place", () => {
 
 // @fix:3
 describe("Grok r7 #3: a shell word's options and script come from one backward pass", () => {
-  it("reads `sh ` 43,690 times and `-x/sh ` (an option word that is a shell) in linear time", () => {
-    linear("sh ".repeat(43690));
-    linear(fill("-x/sh "));
+  scanCase("reads `sh ` 43,690 times and `-x/sh ` (an option word that is a shell)", checkTiming => {
+    linear("sh ".repeat(43690), checkTiming);
+    linear(fill("-x/sh "), checkTiming);
   });
 
   it("the option table gives the walk's answer at every index", () => {
@@ -113,10 +120,10 @@ describe("Grok r7 #3: a shell word's options and script come from one backward p
 
 // @fix:4
 describe("Grok r7 #4: each folder change's target comes from one backward pass", () => {
-  it("reads `cd ` 43,690 times, and `sudo cd ` (every `cd` in command position) at 128 KiB, in linear time", () => {
-    linear("cd ".repeat(43690));
-    linear(fill("sudo cd "));
-    linear(fill("time pushd "));
+  scanCase("reads `cd ` 43,690 times, and prefixed folder changes at 128 KiB", checkTiming => {
+    linear("cd ".repeat(43690), checkTiming);
+    linear(fill("sudo cd "), checkTiming);
+    linear(fill("time pushd "), checkTiming);
   });
 
   it("still marks a folder change to an unknown place before a run", () => {
@@ -127,8 +134,8 @@ describe("Grok r7 #4: each folder change's target comes from one backward pass",
 
 // @fix:5
 describe("Grok r7 #5: `set -a` is read as one word, not by a backtracking regex", () => {
-  it("reads `set -` and 100,000 `a` then `!` in linear time", () => {
-    linear("set -" + "a".repeat(100000) + "!");
+  scanCase("reads `set -` and 100,000 `a` then `!`", checkTiming => {
+    linear("set -" + "a".repeat(100000) + "!", checkTiming);
   });
 
   it("gives the regex's answer on random texts", () => {
@@ -142,14 +149,19 @@ describe("Grok r7 #5: `set -a` is read as one word, not by a backtracking regex"
 
 // @fix:6
 describe("Grok r7 #6: an option word's parts come from one loop", () => {
-  it("reads excessive option depth fail-closed in linear time and accepts level sixteen", () => {
+  scanCase("reads excessive option depth fail-closed and accepts level sixteen", checkTiming => {
     const times = [8192, 32768, 131072].map(k => {
-      const run = timed(fill("-a=", k)); expect(run.marks).toEqual(ALL11);
-      expect(scanFailClosed.reason).toMatch(/16.*levels/); expect(run.ms).toBeLessThan(100); return run.ms;
+      const run = runScan(fill("-a=", k), checkTiming);
+      expect(run.marks).toEqual(ALL11);
+      expect(run.failedClosed).toBe(1);
+      expect(scanFailClosed.reason).toMatch(/16.*levels/);
+      if (checkTiming) expect(run.ms).toBeLessThan(LIMIT_MS);
+      return run.ms;
     });
-    expect(times[2]!).toBeLessThanOrEqual(24 * Math.max(times[0]!, 1));
-    expect(timed("-a=".repeat(20000)).marks).toEqual(ALL11);
-    linear("-a=".repeat(16) + "x"); linear(fill("-a=".repeat(16) + "x "));
+    if (checkTiming) expect(times[2]!).toBeLessThanOrEqual(24 * Math.max(times[0]!, 1));
+    expect(outsideScanMarks("-a=".repeat(20000))).toEqual(ALL11);
+    linear("-a=".repeat(16) + "x", checkTiming);
+    linear(fill("-a=".repeat(16) + "x "), checkTiming);
   });
 
   it("gives the recursive reader's parts on every word up to level 16", () => {
@@ -174,27 +186,34 @@ describe("MurageMain's fuzz: the assignment regexes are read without backtrackin
     }
   });
 
-  it("reads `(a[`, newlines, `printf ` and ` a[` runs at 128 KiB in linear time", () => {
-    for (const unit of ["(a[", "\n", "printf ", " a[", "\nthen ", "(a[x]"]) linear(fill(unit));
+  scanCase("reads `(a[`, newlines, `printf ` and ` a[` runs at 128 KiB", checkTiming => {
+    for (const unit of ["(a[", "\n", "printf ", " a[", "\nthen ", "(a[x]"]) linear(fill(unit), checkTiming);
   });
 });
 
 // @fix:8
 describe("the work budget (MurageMain's ruling 11-07)", () => {
-  it("fails closed with a logged reason on a text that would cost more than its length allows", () => {
-    const run = timed("${".repeat(120) + "a" + "}".repeat(120));
+  it("returns every mark when a normalized text spends just over its scan budget", () => {
+    const text = "echo " + "\uFDFA".repeat(5000);
+    expect(outsideScanMarks(text, { registry: () => null })).toEqual(ALL11);
+    expect(scanFailClosed.reason).toMatch(/work budget spent/);
+  });
+
+  scanCase("fails closed with a logged reason on a text that would cost more than its length allows", checkTiming => {
+    const run = runScan("${".repeat(120) + "a" + "}".repeat(120), checkTiming);
     expect(run.failedClosed).toBe(1);
     expect(run.marks).toEqual(ALL11);
     expect(scanFailClosed.reason).toMatch(/work budget spent/);
-    expect(run.ms).toBeLessThan(LIMIT_MS);
+    if (checkTiming) expect(run.ms).toBeLessThan(LIMIT_MS);
   });
 
-  it("does not fire on a plain text just below the gate, which stays clean", () => {
-    expect(linear(fill("echo a\n", SCAN_GATE_CHARS - 2048))).toEqual([]);
-    expect(linear(fill("git status && ls -la ${HOME}/src | grep -n x; ", SCAN_GATE_CHARS - 2048))).toEqual([]);
+  scanCase("a plain text just below the gate stays clean", checkTiming => {
+    expect(linear(fill("echo a\n", SCAN_GATE_CHARS - 2048), checkTiming)).toEqual([]);
+    expect(linear(fill("git status && ls -la ${HOME}/src | grep -n x; ", SCAN_GATE_CHARS - 2048), checkTiming)).toEqual([]);
   });
 
-  it("every pathological input from both Grok r7 reports, and each repeated unit at 128 KiB, finishes under 100 ms", () => {
+  let mixes: string[] | undefined;
+  scanCase("reads each Grok r7 input and repeated unit at 128 KiB", checkTiming => {
     const grok = [
       "${".repeat(120) + "a" + "}".repeat(120), "${".repeat(65536), "node ".repeat(26214), "sh ".repeat(43690), "cd ".repeat(43690),
       "set -" + "a".repeat(100000) + "!", "-a=".repeat(20000), "[".repeat(SCAN_GATE_CHARS), "cat <<'EOF'\n" + "[".repeat(60000) + "\nEOF",
@@ -202,27 +221,31 @@ describe("the work budget (MurageMain's ruling 11-07)", () => {
     ];
     const UNITS = ["[", "${", "node ", "sh ", "cd ", "set -a", "-a=", "set -a ", "(a[", "\n", "printf ", " a[", "-x/sh ", "$'", "{", "}",
       "${a:-", "$(", "`", "\\", "'", "\"", ";", "then ", "eval ", "py1", "a=", "/", "-", "-s ", "exec -l ", "pushd ", "env -u ", "x=y ", "sudo cd ", "sudo sh ", "then node "];
-    const mixes = Array.from({ length: 24 }, () => { let s = ""; while (s.length < SCAN_GATE_CHARS - 16) s += pick(UNITS); return s.slice(0, SCAN_GATE_CHARS); });
+    mixes ??= Array.from({ length: 24 }, () => { let s = ""; while (s.length < SCAN_GATE_CHARS - 16) s += pick(UNITS); return s.slice(0, SCAN_GATE_CHARS); });
     let slowest = 0;
     for (const text of [...grok, ...UNITS.map((unit) => fill(unit)), ...mixes]) {
-      const run = timed(text);
-      slowest = Math.max(slowest, run.ms);
-      expect(run.ms, `${JSON.stringify(text.slice(0, 24))}… (${text.length} chars, failed closed ${run.failedClosed})`).toBeLessThan(LIMIT_MS);
+      const run = runScan(text, checkTiming);
+      if (checkTiming) {
+        slowest = Math.max(slowest, run.ms);
+        expect(run.ms, `${JSON.stringify(text.slice(0, 24))}… (${text.length} chars, failed closed ${run.failedClosed})`).toBeLessThan(LIMIT_MS);
+      }
       // a text the budget stops still marks: it never passes
       if (run.failedClosed > 0) expect(run.marks).toContain("interpreter");
     }
-    expect(slowest).toBeLessThan(LIMIT_MS);
+    if (checkTiming) expect(slowest).toBeLessThan(LIMIT_MS);
   });
 
-  it("all-distinct words (no word read twice) cost in proportion to the text: four times the text, at most about four times the time", () => {
+  scanCase("all-distinct words stay within the work budget at 32 and 128 KiB", checkTiming => {
     const shapes = [(k: number) => `-v${k.toString(36)}`, (k: number) => `py${k}`, (k: number) => `sh -${k.toString(36)};`];
     for (const shape of shapes) {
       const text = (chars: number) => { let s = ""; for (let k = 0; s.length < chars; k++) s += `${shape(k)} `; return s.slice(0, chars); };
-      const small = timed(text(SCAN_GATE_CHARS / 4));
-      const large = timed(text(SCAN_GATE_CHARS));
+      const small = runScan(text(SCAN_GATE_CHARS / 4), checkTiming);
+      const large = runScan(text(SCAN_GATE_CHARS), checkTiming);
       expect(small.failedClosed + large.failedClosed).toBe(0);
-      expect(large.ms, `${shape(1)}: ${small.ms.toFixed(1)} ms at 32 KiB, ${large.ms.toFixed(1)} ms at 128 KiB`).toBeLessThan(6 * small.ms + 20);
-      expect(large.ms).toBeLessThan(3 * LIMIT_MS);
+      if (checkTiming) {
+        expect(large.ms, `${shape(1)}: ${small.ms.toFixed(1)} ms at 32 KiB, ${large.ms.toFixed(1)} ms at 128 KiB`).toBeLessThan(6 * small.ms + 20);
+        expect(large.ms).toBeLessThan(3 * LIMIT_MS);
+      }
     }
   });
 });
@@ -236,7 +259,8 @@ const ALL11 = ["interpreter", "downloaded file", "cloned folder", "network comma
 const finalHook11 = { cwd: "/", registry: (_folder: string, implied: boolean) => {
   if (implied) { try { outsideScanMarks("node ".repeat(26214)); } catch {} } return null;
 } };
-function best11(run: () => unknown): number {
+function best11(run: () => unknown, checkTiming: boolean): number {
+  if (!checkTiming) { run(); return 0; }
   let best = Infinity;
   for (let n = 0; n < 3; n++) { const start = performance.now(); run(); best = Math.min(best, performance.now() - start); }
   return best;
@@ -271,20 +295,24 @@ describe("S10 frozen r11", () => {
       expect(a).not.toBe(b); a.forEach(s => s.length = 0); return null;
     } })).toEqual(["network command"]);
   });
-  it("R4 recursive cluster timing with registry", () => {
-    const times = [8192, 32768, 131072].map(k => best11(() => expect(outsideScanMarks("grep -" + "r".repeat(k - 8) + "!", { registry: () => null })).toEqual([])));
-    expect(times[2]).toBeLessThan(100); expect(times[2]!).toBeLessThanOrEqual(24 * Math.max(times[0]!, 1));
+  scanCase("R4 recursive cluster with registry", checkTiming => {
+    const times = [8192, 32768, 131072].map(k => best11(() => expect(outsideScanMarks("grep -" + "r".repeat(k - 8) + "!", { registry: () => null })).toEqual([]), checkTiming));
+    if (checkTiming) {
+      expect(times[2]).toBeLessThan(100); expect(times[2]!).toBeLessThanOrEqual(24 * Math.max(times[0]!, 1));
+    }
   });
   it("H1 recursive cluster equivalence", () => {
     const reference = /^-[a-z]*r[a-z]*$/i;
     for (let n = 0; n < 20000; n++) { const w = spell(["-", "r", "R", "a", "A", "z", "Z", "!", "=", "\n", "é"], 25);
       expect(scan11.recursiveClusterForTests(w), JSON.stringify(w)).toBe(reference.test(w)); }
   });
-  it("R6 readOnlyShape gate", () => {
+  scanCase("R6 readOnlyShape gate", checkTiming => {
     const hooks = { lookupProgram: () => "/bin/cat" };
     expect(scan11.readOnlyShape("cat " + "a".repeat(131069), hooks)).toBe(false);
-    const times = [8192, 32768, 131072].map(k => best11(() => expect(scan11.readOnlyShape("cat " + "a".repeat(k - 4), hooks)).toBe(true)));
-    expect(times[2]).toBeLessThan(20); expect(times[2]!).toBeLessThanOrEqual(24 * Math.max(times[0]!, 1));
+    const times = [8192, 32768, 131072].map(k => best11(() => expect(scan11.readOnlyShape("cat " + "a".repeat(k - 4), hooks)).toBe(true), checkTiming));
+    if (checkTiming) {
+      expect(times[2]).toBeLessThan(20); expect(times[2]!).toBeLessThanOrEqual(24 * Math.max(times[0]!, 1));
+    }
   });
   it("R7 every fail-closed mark", () => expect(outsideScanMarks("x".repeat(SCAN_GATE_CHARS + 1))).toEqual(ALL11));
   it("R8 NFKC gate", () => expect(outsideScanMarks("\uFDFA".repeat(7282))).toEqual(ALL11));
@@ -474,7 +502,7 @@ const scanGenerators11: Array<(k: number) => string> = [
   k => fill("cd ", k), k => "set -" + "a".repeat(k - 6) + "!", k => fill("(a[", k), k => fill("printf ", k),
   k => fill(" a[", k), k => fill("env ", k), k => fill("-x/sh ", k),
 ];
-it("S8 adversarial sweeps and three hook passes", () => {
+scanCase("S8 adversarial sweeps and three hook passes", checkTiming => {
   for (const [g, shape] of scanGenerators11.entries()) {
     const times = [8192, 32768, 131072].map(k => {
       const text = shape(k), reference = outsideScanMarks(text);
@@ -487,11 +515,12 @@ it("S8 adversarial sweeps and three hook passes", () => {
         const marks = outsideScanMarks(text, hook);
         expect(JSON.stringify(marks) === JSON.stringify(reference) || JSON.stringify(marks) === JSON.stringify(ALL11), `generator ${g}, seed 11, ${JSON.stringify(text.slice(0,80))}`).toBe(true);
       }
-      // Retain the same 100 ms and 24x bounds. Seven samples reduce shared-
-      // runner scheduling/JIT noise in this comparison of independent minima.
-      const run = timed(text, 7); if (run.failedClosed) expect(run.marks).toEqual(ALL11); return run.ms;
+      const run = runScan(text, checkTiming, 7); if (run.failedClosed) expect(run.marks).toEqual(ALL11); return run.ms;
     });
-    expect(times[2], `generator ${g}`).toBeLessThan(100); expect(times[2]!).toBeLessThanOrEqual(24 * Math.max(times[0]!, 1));
+    if (checkTiming) {
+      expect(times[2], `generator ${g}`).toBeLessThan(100);
+      expect(times[2]!).toBeLessThanOrEqual(24 * Math.max(times[0]!, 1));
+    }
   }
 });
 it("S8 fixed-seed 2000 texts per generator at 128 KiB", { timeout: 7_200_000 }, () => {

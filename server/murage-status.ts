@@ -191,6 +191,7 @@ const TABLE = {
   shared_not_approved: () => "The shared request was not approved.",
   // why a shared queue closed a request before it ran (the owner reads the same words in the conversation)
   queue_paused_steps: (p: { steps: number }) => `Paused: ${p.steps} team steps since your last message. Say continue.`,
+  queue_paused_minutes: (p: { minutes: number }) => `Paused: ${p.minutes} minutes of team work since your last message. Say continue.`,
   queue_closed: (p: { name: BotName; why: QueueCloseCode }) => QUEUE_CLOSE_WORDS[p.why](p.name),
   // what the owner's conversation and the pair room say about a finished hand-off (bots read these rows too)
   replied_to_task: (p: { name: BotName; reply: Outbound }) => `@${p.name} replied to the delegated task:\n\n${wordsOf(p.reply).trim()}`,
@@ -294,7 +295,7 @@ const KEPT: Readonly<Record<string, Readonly<Record<string, ParamKind>>>> = {
   delegation_stopped_early: { name: "bot" }, delegation_completed_no_text: { name: "bot" }, delegated_turn_failed_plain: {}, delegated_turn_failed: { why: "code" },
   delegated_turn_could_not_start: { why: "start" }, delegated_turn_completed: {}, delegated_turn_stalled: {}, delegated_turn_stopped: {},
   delegated_turn_settings_changed: {}, delegated_turn_engine_changed: {}, turn_failed_note: { code: "code" }, row_failed_to_run: { why: "code" }, turn_failed: { code: "code" },
-  queue_paused_steps: { steps: "count" }, queue_closed: { name: "bot", why: "close" },
+  queue_paused_steps: { steps: "count" }, queue_paused_minutes: { minutes: "count" }, queue_closed: { name: "bot", why: "close" },
   withheld: {}, checking: {}, no_answer_checking: {}, reply_not_ready: {}, no_answer_check_timed_out: { name: "bot" }, card_result_line: { desk: "bot", lead: "bot", card: "card" }, criteria_claim_corrected: { met: "count", total: "count" }, call_ended: { minutes: "count" },
   setup_confirmed: {},
   email_outcome: { ref: "eref", outcome: "eoutcome" },

@@ -309,9 +309,9 @@ it("T18 pins the five bundled static artifacts", async () => {
   // Reviewed bound hooks use fixed native controls and a validated launcher mode.
   // Exact five-artifact equality and every repair/refusal negative stay intact.
   expect([CODEX_HOOK_SCRIPT, hookWindowsLauncher(), ANTIGRAVITY_RELAY_SCRIPT, ANTIGRAVITY_ASK_HOOK_SOURCE, HERMES_ASK_HOOK_SOURCE].map(digest)).toEqual([
-    // c60e1e90ad (MAIN :12007): bound Codex hooks use fixed frames for all four web tool settings.
-    "ba62d410ecf31e2c43f7dec654c53acf59bf323bfa150004fceac942b5404cb6",
-    "f7e47c66fdde0e333fe6617f4b9d8a2444268da65df186003ff4369f10aa80ce",
+    // The Codex script retries only an unwritten session connection. Its launcher pins the script.
+    "694c316283b41b67bebb9e8f4ca72207157b7dfa1ec66329e3c801d75e618b9b",
+    "b355db4299d8dff53347cbf26bdd90dceade700d71e60a75b31feb6d78f726cf",
     "38a7f96b75d168822c7a4e8707b88bac140300241ac29e8ac76ad2a17d7344c9",
     "7b544440c92b151e4d1cb972178f6f02ea93ef87149da22619e03634d13eb72e",
     // MAIN RULING INT-CONFLICT-DEFAULT 5f35c9deb8 / a6b798ec71: reviewed Hermes asks retain whole arguments, including a wipe suffix beyond the old cap.

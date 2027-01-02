@@ -169,11 +169,11 @@ describe("a renamed running engine is invisible to the process check and is stil
 
 describe("T12: each cause has its own words, and 'is open' is said only when it is open", () => {
   it("the lines", () => {
-    expect(ownerNoticeText("Claude Code", "engine-open")).toBe("Claude Code is open, so Murage could not finish removing this conversation yet. A folder in use is cleared at the next start, or press Try again now once it is closed.");
-    expect(ownerNoticeText("Claude Code", "engine-open", "Claude")).toBe("Claude Code or the Claude app is open, so Murage could not finish removing this conversation yet. A folder in use is cleared at the next start, or press Try again now once it is closed.");
-    expect(ownerNoticeText("Claude Code", "engine-unchecked")).toBe("Murage could not check whether Claude Code is open. A folder in use is cleared at the next start, or press Try again now once it is closed.");
-    expect(ownerNoticeText("Codex", "held")).toBe("Another program is using Codex's files. A folder in use is cleared at the next start, or press Try again now once it is closed.");
-    expect(ownerNoticeText("Kimi", "aside")).toBe("Kimi started a new file while Murage was removing this conversation. Murage finishes at the next start.");
+    expect(ownerNoticeText("Claude Code", "engine-open")).toBe("Claude Code is still open. Close it and press Finish now, or Murage will try again at the next start.");
+    expect(ownerNoticeText("Claude Code", "engine-open", "Claude")).toBe("Claude is still open. Close it and press Finish now, or Murage will try again at the next start.");
+    expect(ownerNoticeText("Claude Code", "engine-unchecked")).toBe("Murage could not check whether Claude Code is open. Press Finish now to check again, or Murage will try at the next start.");
+    expect(ownerNoticeText("Codex", "held")).toBe("Another program is using Codex's files. Close it and press Finish now, or Murage will try again at the next start.");
+    expect(ownerNoticeText("Kimi", "aside")).toBe("Kimi started a new file while Murage was removing this conversation. Murage will try again at the next start.");
     for (const code of ["engine-open", "engine-unchecked", "held", "aside"] as const) expect(ownerNoticeText("X", code, "Y")).not.toMatch(/—|\bunsafe\b|\bsafe\b/);
   });
 
@@ -197,9 +197,9 @@ describe("T12: each cause has its own words, and 'is open' is said only when it 
       deletions.dispose();
       return text;
     };
-    expect(await make(() => { fake.processesFail = true; })).toEqual(["Murage could not check whether Claude Code is open. A folder in use is cleared at the next start, or press Try again now once it is closed."]);
+    expect(await make(() => { fake.processesFail = true; })).toEqual(["Murage could not check whether Claude Code is open. Press Finish now to check again, or Murage will try at the next start."]);
     fake.processesFail = false;
-    expect(await make(() => { fake.processes = [proc("/Applications/Claude.app/Contents/MacOS/Claude")]; })).toEqual(["Claude Code or the Claude app is open, so Murage could not finish removing this conversation yet. A folder in use is cleared at the next start, or press Try again now once it is closed."]);
+    expect(await make(() => { fake.processes = [proc("/Applications/Claude.app/Contents/MacOS/Claude")]; })).toEqual(["Claude is still open. Close it and press Finish now, or Murage will try again at the next start."]);
     fake.processes = [];
   });
 });
@@ -264,7 +264,7 @@ describe("T10: the packaging gate loads the real addon for the target and refuse
     expect(() => loadEngineExclusionResource("/p/x.node", "win32", "x64", 4, answer([4, "function", "function", "function", true, ["dropShutdownPrivileges"]]), "/App/Murage.exe", win)).toThrow(/FUNCTIONS/);
     expect(() => loadEngineExclusionResource("/p/x.node", "win32", "x64", 4, answer([4, "function", "function", "function", true]), "/App/Murage.exe", win)).toThrow(/FUNCTIONS/);
     expect(calls.at(-1)!.args[1]).toContain(JSON.stringify(WINDOWS_ADDON_FUNCTIONS));
-    expect([...WINDOWS_ADDON_FUNCTIONS].sort()).toEqual([...new Set(["ioMeterAdd", "ioMeterBytes", "ioMeterTotal", "ioMeterSnapshot", "ioMeterUnknown", "ioGrantBegin", "ioGrantEnd", "ioGrantSnapshot", "ioGrantCharge", "ioFgBegin", "ioFgEnd", "ioAllBg", "openFile", "handleRead", "handleWrite", "handleSync", "handleLock", "handleMarkDelete", "handleId", "handleSize", "handleClose", "removeTree", ...WINDOWS_NATIVE_FUNCTIONS, "jobPids", "terminateIfStart", "processPresence", "environment", "cwdOf", "systemClock", "securePipe"])].sort()); // MAIN RULING 1115-R5RUL-3 (GrokBuild); systemClock: S04 Windows parent proof (q1024-warmmcp-fable), package list only, the loader stays tolerant; securePipe: H236 guard pipe DACL, same
+    expect([...WINDOWS_ADDON_FUNCTIONS].sort()).toEqual([...new Set(["ioMeterAdd", "ioMeterBytes", "ioMeterTotal", "ioMeterSnapshot", "ioMeterUnknown", "ioGrantBegin", "ioGrantEnd", "ioGrantSnapshot", "ioGrantCharge", "ioFgBegin", "ioFgEnd", "ioAllBg", "openFile", "handleRead", "handleWrite", "handleSync", "handleLock", "handleMarkDelete", "handleId", "handleSize", "handleClose", "removeTree", ...WINDOWS_NATIVE_FUNCTIONS, "jobPids", "terminateIfStart", "processPresence", "environment", "cwdOf", "systemClock", "securePipe", "watchButton", "pollButton", "driverGone", "buttonDown", "releaseButton"])].sort()); // MAIN RULING 1115-R5RUL-3 (GrokBuild); systemClock: S04 Windows parent proof (q1024-warmmcp-fable), package list only, the loader stays tolerant; securePipe: H236 guard pipe DACL, same
     // for real: this machine's Node loads the built addon
     if (built && process.platform !== "win32") {
       const text = loadEngineExclusionResource(built, process.platform, process.arch, ADDON_VERSION, (command, args, env) => spawnSync(command, args, { windowsHide: true, env: { ...process.env, ...env }, encoding: "utf8" }).stdout, process.execPath);

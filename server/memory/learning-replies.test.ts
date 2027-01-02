@@ -3,7 +3,7 @@
 //
 // Memory learning when no good reply comes back: a network failure costs a slice nothing and waits its turn, a skipped slice comes back by itself
 // on a schedule behind every gate an owner's source has, and the pinned model falls back so that a pin that is dead in the field is today's path.
-import { mkdirSync } from "node:fs";
+import { existsSync, mkdirSync } from "node:fs";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { DATA_DIR } from "../config.ts";
 import { closeDatabase, database } from "../database.ts";
@@ -37,9 +37,9 @@ afterEach(() => { extractionOutcomes.clear(); setLearningClockForTests(null); vi
 
 const TEXT = "I prefer green tea in the morning.";
 const LENGTH = Buffer.byteLength(TEXT);
-function captured(id = "src") {
-  storeAnchorMessage(database(), "thread", `m-${id}`, TEXT);
-  captureSource(database(), { id, threadId: "thread", messageId: `m-${id}`, origin: { kind: "attended" }, kind: "text", speaker: "owner", outcome: "recorded", text: TEXT });
+function captured(id = "src", text = TEXT) {
+  storeAnchorMessage(database(), "thread", `m-${id}`, text);
+  captureSource(database(), { id, threadId: "thread", messageId: `m-${id}`, origin: { kind: "attended" }, kind: "text", speaker: "owner", outcome: "recorded", text });
   const work = claimMemoryJob("w")!; publishMemoryWork(work, "w", captureWork(work));
   return work.id;
 }
@@ -332,6 +332,10 @@ it.each([
   expect(await consolidateMemorySource(job, extractor, signal())).toMatchObject({ status: "deferred", reason });
   expect(intent()).toMatchObject({ extractionAttempts: 1 });
   expect(await consolidateMemorySource(job, extractor, signal())).toMatchObject({ status: "complete" });
+  if (_name === "a 502") {
+    expect(wire.models).toEqual(["flux-pinned-gpt-5-nano"]);
+    expect(await consolidateMemorySource(captured("next"), extractor, signal())).toMatchObject({ status: "complete" });
+  }
   expect(wire.models).toEqual(["flux-pinned-gpt-5-nano", "flux-fast"]);
 });
 
@@ -352,4 +356,576 @@ it("the chosen tiers and own connections stay as they are, and reflection on Flu
   await resolveMemoryExtractor("@murage/flux-auto", [], () => "k")!("text", 100, signal(), fenced());
   await resolveMemoryExtractor("@murage/flux-fast", [], () => "k")!("text", 100, signal(), { policyRevision: "p", messages: [{ role: "user", content: "x" }], purpose: "reflection", fence: openLearningGate("reflection") });
   expect(wire.models).toEqual(["flux-standard", "flux-auto", FLUX_PINNED_LEARNING_MODEL]);
+});
+
+import { createServer, type ServerResponse } from "node:http";
+import { once } from "node:events";
+import { requestMemoryExtraction, requestMemoryGrounding, withContinuityInferenceLease } from "./extract.ts";
+import { memoryOwnerStatus } from "./settings.ts";
+import { approveMemory, ownerMemoryTicket, rememberMemory } from "./authority.ts";
+import { forgetMemory } from "./forget.ts";
+
+const minute = 60_000;
+const claim = { text: TEXT, quote: TEXT, claimType: "owner-statement", speaker: "owner", outcome: "recorded" };
+const good = (res: ServerResponse, content = "[]", finish = "stop") => res.end(JSON.stringify({
+  choices: [{ finish_reason: finish, message: { content } }], usage: { prompt_tokens: 10, completion_tokens: 5 },
+}));
+async function service(answer: (res: ServerResponse, n: number) => void) {
+  let sends = 0;
+  const server = createServer((req, res) => {
+    req.resume();
+    if (req.url?.endsWith("/models")) return res.end(JSON.stringify({ data: [{ id: "tea" }] }));
+    answer(res, ++sends);
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const address = server.address();
+  if (!address || typeof address === "string") throw Error("missing listener");
+  const config = { url: `http://127.0.0.1:${address.port}`, apiKey: "fixture", model: "flux-fast" };
+  const extractor: TextOnlyExtractor = (text, max, abort, dispatch) => requestMemoryExtraction(config, text, max, abort, dispatch?.messages, dispatch?.fence);
+  extractor.ground = (input, max, abort, gate) => requestMemoryGrounding(config, input, max, abort, gate);
+  extractor.learningConnection = "fixture";
+  extractor.learningModel = () => config.model;
+  vi.spyOn(console, "warn").mockImplementation(() => {});
+  vi.useFakeTimers({ toFake: ["Date"] });
+  const advance = (ms: number) => vi.setSystemTime(Date.now() + ms);
+  const run = (job: string, abort = signal()) => consolidateMemorySource(job, extractor, abort);
+  const support = (reveal = false) => groundMemoryClaim(reveal ? { ...claim, purpose: "reveal" } : claim, extractor, signal(), undefined, openLearningGate("grounding"));
+  const reflect = () => withContinuityInferenceLease(lease => lease.request(extractor, TEXT, 100, signal(), [{ role: "user", content: TEXT }], "continuity", { botId: "bot", family: "lived" }, openLearningGate("continuity")));
+  return { run, support, reflect, extractor, config, advance, sends: () => sends, close: () => { server.close(); server.closeAllConnections(); } };
+}
+
+it.each(["502", "broken body"])("shared wait protects 100 queued slices after %s", async fault => {
+  const s = await service((res, n) => {
+    if (fault === "502" && n <= 3) { res.writeHead(502).end(); return; }
+    res.writeHead(200, { "content-length": 200 });
+    res.write('{"choices":');
+    setImmediate(() => res.destroy());
+  });
+  try {
+    const jobs = Array.from({ length: 100 }, (_, i) => captured("piece-" + i));
+    for (const [i, job] of jobs.entries()) {
+      if (i === 50) s.advance(minute);
+      await s.run(job);
+    }
+    const rows = database().prepare("SELECT intent FROM memory_scope_bindings WHERE subject_id='consolidation-pending'").all().map(row => JSON.parse(String(row.intent)));
+    expect(rows).toHaveLength(100);
+    const initial = s.sends();
+    for (const delay of [minute, minute, HOUR, 6 * HOUR]) {
+      s.advance(delay);
+      if (delay >= HOUR) { promoteDueSkippedSlices(100); promoteDueSkippedSlices(100); }
+      for (const [i, job] of jobs.entries()) {
+        if (i === 50) s.advance(minute);
+        await s.run(job);
+      }
+    }
+    expect([initial, s.sends()]).toEqual([3, 6]);
+    expect(rows.filter(row => row.extractionAttempts === 0 && row.sliceCalls === 0 && row.cursor === 0)).toHaveLength(97);
+  } finally { s.close(); }
+});
+
+it("shared wait advances once per failed probe across restarts and clears on success", async () => {
+  const s = await service((res, n) => n <= 7 ? res.writeHead(503).end() : good(res));
+  try {
+    for (let i = 0; i < 3; i++) await s.run(captured("start-" + i));
+    let calls = 3;
+    for (const minutes of [5, 15, 30, 60, 60]) {
+      const job = captured("next-" + minutes + "-" + calls);
+      closeDatabase(); extractionOutcomes.clear();
+      s.advance(minutes * minute - 1);
+      await s.run(job);
+      expect(s.sends()).toBe(calls);
+      s.advance(1);
+      await s.run(job);
+      expect(s.sends()).toBe(++calls);
+    }
+    expect(await s.run(captured("after"))).toMatchObject({ status: "complete" });
+    expect(s.sends()).toBe(9);
+  } finally { s.close(); }
+});
+
+it.each(["support", "reveal", "continuity", "extraction"])("shared wait includes %s and allows owner writes", async kind => {
+  const s = await service((res, n) => n === 1 ? good(res, "", "length") : res.writeHead(502).end());
+  try {
+    await s.support(true); await expect(s.reflect()).rejects.toMatchObject({ status: 502 }); await s.run(captured());
+    if (kind === "continuity") await s.reflect().catch(error => expect(error).toMatchObject({ status: 502 }));
+    else if (kind === "extraction") await s.run(captured("other"));
+    else await s.support(kind === "reveal");
+    expect(s.sends()).toBe(3);
+    const ticket = ownerMemoryTicket();
+    const kept = rememberMemory(ticket, { text: TEXT, actionId: "note" });
+    expect(kept.fresh).toBe(true);
+    expect(forgetMemory(ticket, { kind: "record", id: kept.id })).toMatchObject({ status: "excluded" });
+    const status = memoryOwnerStatus(ticket, roster, { learningConnection: () => ({ instanceId: "fixture", label: "Fixture", source: "chosen", extractor: s.extractor }) });
+    expect(status.learning).toMatchObject({ waiting: true });
+    s.extractor.learningConnection = "other";
+    await s.support();
+    expect(s.sends()).toBe(4);
+  } finally { s.close(); }
+});
+
+it("shared wait lets only one probe through both slots", async () => {
+  let accept!: (res: ServerResponse) => void;
+  const pending = new Promise<ServerResponse>(resolve => { accept = resolve; });
+  const s = await service((res, n) => n === 4 ? accept(res) : res.writeHead(502).end());
+  try {
+    for (let i = 0; i < 3; i++) await s.run(captured("failed-" + i));
+    s.advance(5 * minute);
+    const first = s.reflect(), held = await pending;
+    expect(database().isTransaction).toBe(false);
+    await s.run(captured("overlap"));
+    const seen = s.sends();
+    good(held); await first;
+    expect(seen).toBe(4);
+    await s.run(captured("next"));
+    expect(s.sends()).toBe(5);
+  } finally { s.close(); }
+});
+
+it.each(["stop", "timeout", "claim", "flux-fast", FLUX_PINNED_LEARNING_MODEL, "forget"])("learning request lifetime respects %s", async kind => {
+  let accept!: (res: ServerResponse) => void;
+  const pending = new Promise<ServerResponse>(resolve => { accept = resolve; });
+  const s = await service((res, n) => n === 1 ? accept(res) : res.writeHead(502).end());
+  try {
+    const job = captured(), owner = new AbortController(), limit = new AbortController();
+    const timers = vi.spyOn(AbortSignal, "timeout").mockImplementation(() => limit.signal);
+    if (kind === FLUX_PINNED_LEARNING_MODEL) s.config.model = kind;
+    if (kind === FLUX_PINNED_LEARNING_MODEL || kind === "flux-fast") {
+      const local = s.config.url, send = fetch;
+      s.config.url = "https://api.fluxrouter.ai/v1";
+      vi.stubGlobal("fetch", (_url: unknown, init: RequestInit) => send(local, init));
+    }
+    const run = s.run(job, owner.signal).catch(error => { if (kind !== "forget") throw error; }), held = await pending;
+    const deadlines = timers.mock.calls.map(([ms]) => ms);
+    const reserved = intent().expiresAt - Date.now();
+    const closed = once(held, "close");
+    if (kind === "stop") owner.abort();
+    else if (kind === "forget") {
+      forgetMemory(ownerMemoryTicket(), { kind: "source", id: "src" });
+      await expect.poll(() => held.destroyed).toBe(true);
+    } else limit.abort(new DOMException("deadline", "TimeoutError"));
+    await run; await closed; timers.mockRestore();
+    if (kind === "claim") expect(reserved).toBeGreaterThan(130_000);
+    else if (kind === "timeout") {
+      closeDatabase(); extractionOutcomes.clear();
+      s.advance(HOUR - 1);
+      await s.run(job);
+      expect(s.sends()).toBe(1);
+      expect(intent().extractionAttempts).toBe(1);
+      s.advance(1);
+      expect(await s.run(job)).toMatchObject({ status: "complete", candidateCount: 0 });
+      expect(s.sends()).toBe(1);
+      await s.run(captured("next"));
+      expect(s.sends()).toBe(2);
+    } else if (kind === "stop") {
+      for (let i = 0; i < 3; i++) await s.run(captured("more-" + i));
+      expect(s.sends()).toBe(4);
+    } else if (kind !== "forget") expect(Math.min(...deadlines)).toBe(130_000);
+  } finally { s.close(); }
+});
+
+it("shared wait keeps a slice pending when grounding stops mid-list", async () => {
+  const candidates = Array.from({ length: 4 }, (_, i) => ({ text: "The owner enjoys green tea " + i, quote: TEXT, claimType: "owner-statement" }));
+  const s = await service((res, n) => {
+    if (n === 1) good(res, JSON.stringify(candidates));
+    else if (n < 5) res.writeHead(502).end();
+    else good(res, '{"supported":true}');
+  });
+  try {
+    setMemoryMode("active");
+    const job = captured();
+    await s.run(job);
+    expect(intent()).toMatchObject({ status: "deferred", cursor: 0, extractionAttempts: 0, sliceCalls: 4 });
+    s.advance(5 * minute);
+    expect(await s.run(job)).toMatchObject({ status: "complete", candidateCount: 4 });
+    expect(s.sends()).toBe(5);
+    expect(database().prepare("SELECT text FROM memory_records JOIN memory_record_details ON record_id=id WHERE confidence_basis LIKE 'Source-entailed%'").all()).toEqual([{ text: candidates[3]!.text }]);
+    expect(database().prepare("SELECT text FROM memory_records WHERE state='candidate' ORDER BY text").all()).toEqual(candidates.slice(0, 3).map(({ text }) => ({ text })));
+  } finally { s.close(); }
+});
+
+it("learning request lifetime keeps a 524 off the wire for an hour", async () => {
+  const s = await service((res, n) => n === 1 ? res.writeHead(524).end() : good(res));
+  try {
+    const job = captured();
+    await s.run(job);
+    closeDatabase(); extractionOutcomes.clear();
+    s.advance(HOUR - 1);
+    await s.run(job);
+    expect(s.sends()).toBe(1);
+    expect(intent().extractionAttempts).toBe(1);
+    s.advance(1);
+    expect(await s.run(job)).toMatchObject({ status: "complete", candidateCount: 0 });
+    expect(s.sends()).toBe(1);
+    expect(await s.run(captured("next"))).toMatchObject({ status: "complete" });
+    expect(s.sends()).toBe(2);
+  } finally { s.close(); }
+});
+
+it.each(["gateway", "broken body"])("an interrupted extraction is not sent again after restart (%s)", async fault => {
+  const s = await service((res, n) => {
+    if (n > 1) return good(res, JSON.stringify([claim]));
+    if (fault === "gateway") return res.writeHead(502).end();
+    res.writeHead(200, { "content-length": 200 });
+    res.write('{"choices":');
+    setImmediate(() => res.destroy());
+  });
+  try {
+    const job = captured();
+    await s.run(job);
+    closeDatabase(); extractionOutcomes.clear(); s.advance(HOUR);
+    const result = await s.run(job);
+    expect([s.sends(), result.status, result.candidateCount]).toEqual([1, "complete", 0]);
+    expect(await s.run(captured("next"))).toMatchObject({ status: "complete", candidateCount: 1 });
+    expect(s.sends()).toBe(2);
+  } finally { s.close(); }
+});
+
+it("shared wait checks a queued send again after the other slot fails", async () => {
+  const s = await service(res => res.writeHead(502).end());
+  let release!: () => void;
+  const queued = new Promise<void>(resolve => { release = resolve; });
+  try {
+    await s.support(); await s.support();
+    const delayed: TextOnlyExtractor = async (...args) => { await queued; return s.extractor(...args); };
+    delayed.learningConnection = s.extractor.learningConnection;
+    const job = captured();
+    const pending = consolidateMemorySource(job, delayed, signal());
+    expect(intent().extractionAttempts).toBe(1);
+    await expect(s.reflect()).rejects.toMatchObject({ status: 502 });
+    release(); await pending;
+    expect(s.sends()).toBe(3);
+    expect(intent()).toMatchObject({ cursor: 0, extractionAttempts: 0, sliceCalls: 0 });
+  } finally { release(); s.close(); }
+});
+
+it("shared wait resets after valid grounding", async () => {
+  const s = await service((res, n) => n === 3 ? good(res, '{"supported":false}') : res.writeHead(502).end());
+  try {
+    await s.run(captured("one")); await s.run(captured("two"));
+    expect(await s.support()).toMatchObject({ reason: "unsupported-claim" });
+    for (let i = 0; i < 4; i++) await s.run(captured("further-" + i));
+    expect(s.sends()).toBe(6);
+  } finally { s.close(); }
+});
+
+it("a broken Flux 200 pauses learning and extends the failed probe", async () => {
+  const s = await service(res => {
+    res.writeHead(200, { "content-length": 200 });
+    res.write('{"choices":');
+    setTimeout(() => res.destroy(), 10);
+  });
+  try {
+    const local = s.config.url, send = fetch;
+    s.config.url = "https://api.fluxrouter.ai/v1";
+    vi.stubGlobal("fetch", (_url: unknown, init: RequestInit) => send(local, init));
+    for (let i = 0; i < 4; i++) await s.run(captured("broken-" + i));
+    const first = s.sends();
+    s.advance(5 * minute);
+    await s.support();
+    s.advance(15 * minute - 1);
+    await s.support();
+    expect([first, s.sends()]).toEqual([3, 4]);
+  } finally { s.close(); }
+});
+
+it("an in-flight success ends a pause opened by the other slot", async () => {
+  let reply!: (res: ServerResponse) => void;
+  const held = new Promise<ServerResponse>(resolve => { reply = resolve; });
+  const s = await service((res, n) => n === 1 ? reply(res) : n <= 4 ? res.writeHead(502).end() : good(res));
+  try {
+    const pending = s.reflect(), first = await held;
+    for (let i = 0; i < 4; i++) await s.run(captured("parallel-" + i));
+    expect(s.sends()).toBe(4);
+    good(first); await pending;
+    await s.run(captured("recovered"));
+    expect(s.sends()).toBe(5);
+  } finally { s.close(); }
+});
+
+it.each([502, 504, 524])("a single support interruption %i preserves checked facts across restart", async status => {
+  const candidates = [claim, ...["first", "second"].map(label => ({ ...claim, text: "The owner enjoys green tea " + label }))];
+  const s = await service((res, n) => {
+    if (n === 1) good(res, JSON.stringify(candidates));
+    else if (n === 3) res.writeHead(status).end();
+    else good(res, '{"supported":true}');
+  });
+  try {
+    setMemoryMode("active");
+    const job = captured();
+    await s.run(job);
+    const before = intent();
+    closeDatabase(); extractionOutcomes.clear();
+    if (status === 524) {
+      s.advance(HOUR - 1);
+      await s.run(job);
+      expect(s.sends()).toBe(3);
+      s.advance(1);
+    } else s.advance(minute);
+    const result = await s.run(job);
+    expect([before.status, before.extractionAttempts, result.status, result.candidateCount, s.sends()]).toEqual(["deferred", 0, "complete", 3, 3]);
+    expect(database().prepare("SELECT text,state FROM memory_records WHERE kind='fact' ORDER BY text").all()).toEqual(
+      candidates.map(({ text }, i) => ({ text, state: i === 2 ? "candidate" : "active" })));
+  } finally { s.close(); }
+});
+
+import { join } from "node:path";
+import { OpenAICompatDriver } from "../drivers/openai-compat.ts";
+import { setMemoryCaptureRoster } from "./capture-scope.ts";
+import { createResolveRoute } from "./pip-reflect-host.ts";
+import { readReflectState, resetPipPendingScans, runPipReflect, type ReflectBot } from "./pip-reflect.ts";
+import { captureStoredMessage } from "./testing/captured-message.ts";
+
+it.each(["bad output", "plan", "sign-in", "outage", "slow local", "slow LAN", "slow hosted"])("reflection connection status for %s", async kind => {
+  const local = kind === "slow local" || kind === "slow LAN";
+  const s = await service((res, n) => {
+    if (n <= 2 || kind === "outage") return res.writeHead(502).end();
+    if (kind === "plan") return res.writeHead(402).end('{"error":{"code":"premium_locked"}}');
+    if (kind === "sign-in") return res.writeHead(401).end();
+    if (kind === "bad output") return good(res, "invalid");
+    setTimeout(() => good(res, JSON.stringify({ proposals: [], stance: [], episode: null })), 50);
+  });
+  const url = local ? kind === "slow LAN" ? "http://192.168.1.8/v1" : s.config.url : "https://api.fluxrouter.ai/v1";
+  const send = fetch;
+  vi.stubGlobal("fetch", (target: URL, init: RequestInit) => send(String(target).replace(url, s.config.url), init));
+  const model = "tea";
+  const instance = await OpenAICompatDriver.create({ instanceId: "tea", displayName: "Tea", enabled: true, environment: {}, config: OpenAICompatDriver.decodeConfig({ url, key: "fixture", model }) });
+  try {
+    setMemoryMode("active"); setMemoryCaptureRoster(() => roster); resetPipPendingScans();
+    const start = Date.now() - 60 * minute;
+    ["Alpha note.", "Bravo note.", "Charlie note."].forEach((text, i) => {
+      captureStoredMessage(database(), "thread", { id: "o" + i, at: start + i * minute, role: "user", kind: "text", text, origin: "desktop" } as never);
+      captureStoredMessage(database(), "thread", { id: "b" + i, at: start + i * minute + 1000, role: "bot", kind: "text", text: "Sure.", turnTerminal: true, from: { botId: "bot" } } as never);
+    });
+    database().exec("UPDATE memory_jobs SET status='complete',cursor=100");
+    const bot: ReflectBot = { id: "bot", name: "Tea", threadIds: ["thread"], continuity: true, options: { reflect: true } };
+    const resolveRoute = createResolveRoute({ modelSelectionOf: () => ({ instanceId: "tea", model }), turnRouting: () => ({ instance, providerRoute: undefined }), connectionRevision: () => null, binaryPath: () => undefined });
+    const connection = resolveLearningConnection({ selected: "tea", instances: [instance], defaultOn: true });
+    const support = () => groundMemoryClaim(claim, connection.extractor, signal(), undefined, openLearningGate("grounding"));
+    await support(); await support();
+    // A real socket returns between the hosted deadline and the local run bound.
+    const timeout = AbortSignal.timeout;
+    if (kind.startsWith("slow")) vi.spyOn(AbortSignal, "timeout").mockImplementation(ms => timeout(ms >= 60_000 && ms < 260_000 ? 25 : ms));
+    await runPipReflect({ now: Date.now, bootEpoch: { pid: 1, startedAt: 1 }, tmpBase: join(DATA_DIR, "pip-tmp"), bots: () => [bot], memoryMode: () => "active", resolveRoute }, undefined, signal());
+    const status = memoryOwnerStatus(ownerMemoryTicket(), roster, { learningConnection: () => connection });
+    const applied = readReflectState(database(), "bot").threads.thread?.lastAppliedAt === Date.now();
+    const waiting = kind === "outage" || kind === "slow hosted";
+    expect({ requests: s.sends(), waiting: "waiting" in status.learning, applied }).toEqual({ requests: kind === "bad output" ? 5 : 3, waiting, applied: local });
+  } finally { setMemoryCaptureRoster(null); await instance.dispose(); s.close(); }
+});
+
+import { deleteThread } from "../message-db.ts";
+import { revocationWorkPending, runRevocationJobsNow } from "./memory-revocation.ts";
+
+it.each(["Forget", "delete"])("%s removes a pending paraphrase and prevents any later send", async action => {
+  const paraphrase = "The owner enjoys a morning cup of green tea.";
+  const s = await service((res, n) => n === 1 ? good(res, JSON.stringify([{ ...claim, text: paraphrase }])) : res.writeHead(502).end());
+  try {
+    const job = captured();
+    await s.run(job);
+    const copies = () => database().prepare(`SELECT text FROM memory_records WHERE text=?
+      UNION ALL SELECT intent FROM memory_scope_bindings WHERE instr(intent,?)>0`).all(paraphrase, paraphrase);
+    expect(copies()).toHaveLength(1);
+    const pending = intent().status;
+    if (action === "Forget") forgetMemory(ownerMemoryTicket(), { kind: "source", id: "src" });
+    else deleteThread("thread");
+    const db = database();
+    for (let n = 0; n < 100 && revocationWorkPending(db); n++) runRevocationJobsNow(db);
+    closeDatabase(); s.advance(HOUR);
+    for (const due of pendingMemoryConsolidationJobs()) await s.run(due);
+    expect([pending, copies(), s.sends()]).toEqual(["deferred", [], 2]);
+  } finally { s.close(); }
+});
+
+it("a correction with a lost reply stays unverified after restart", async () => {
+  const subject = "owner", predicate = "preferred tea";
+  const prior = { ...claim, subject, predicate };
+  const change = { ...prior, text: "The owner now likes green tea at breakfast.", update: true };
+  const s = await service((res, n) => {
+    if (n <= 2) good(res, JSON.stringify([n === 1 ? prior : change]));
+    else if (n === 3) res.writeHead(502).end();
+    else good(res, '{"supported":true,"updates":true}');
+  });
+  try {
+    setMemoryMode("active");
+    await s.run(captured("old"));
+    const job = captured("new");
+    await s.run(job);
+    closeDatabase(); s.advance(minute);
+    const result = await s.run(job);
+    const facts = database().prepare("SELECT text,state FROM memory_records WHERE kind='fact' ORDER BY created_at,id").all();
+    expect([s.sends(), result.status, facts]).toEqual([3, "complete", expect.arrayContaining([
+      { text: TEXT, state: "active" }, { text: change.text, state: "candidate" },
+    ])]);
+  } finally { s.close(); }
+});
+
+const address = (city: string, update = false) => {
+  const text = `I live in ${city}.`;
+  return { ...claim, text, quote: text, subject: "owner", predicate: "home city", update };
+};
+
+it.each(["budget-exhausted", "spend-ceiling"])("retries a correction refused before sending by %s", async reason => {
+  const first = address("Paris"), change = address("London", true);
+  const s = await service((res, n) => good(res, n === 1 ? JSON.stringify([first]) : n === 2 ? JSON.stringify([change]) : '{"supported":true,"updates":true}'));
+  try {
+    setMemoryMode("active");
+    const db = database(), settings = readMemoryLearning(db);
+    updateMemoryLearning(db, reason === "budget-exhausted" ? { callsPerMinute: 2 } : {
+      perCallOutputTokens: { ...settings.perCallOutputTokens, extraction: 32 }, ceiling: { input: 1000000, output: 64 },
+    }, settings.revision);
+    await s.run(captured("first", first.text));
+    const job = captured("change", change.text);
+    const active = () => database().prepare("SELECT text FROM memory_records WHERE kind='fact' AND state='active'").all();
+    const waiting = await s.run(job);
+    expect([waiting.status, "reason" in waiting ? waiting.reason : undefined, s.sends(), active()]).toEqual(["deferred", reason, 2, [{ text: first.text }]]);
+    closeDatabase();
+    s.advance(reason === "budget-exhausted" ? minute : 32 * 24 * HOUR);
+    const resumed = await s.run(job);
+    expect([resumed.status, s.sends(), active()]).toEqual(["complete", 3, [{ text: change.text }]]);
+  } finally { s.close(); }
+});
+
+it.each(["524", "broken body"])("an interrupted exact correction stays unverified (%s)", async fault => {
+  const prior = address("Paris"), update = address("London", true);
+  const s = await service((res, n) => {
+    if (n <= 2) return good(res, JSON.stringify([n === 1 ? prior : update]));
+    if (fault === "524") return res.writeHead(524).end();
+    res.writeHead(200, { "content-length": 200 });
+    res.write('{"choices":');
+    setImmediate(() => res.destroy());
+  });
+  try {
+    setMemoryMode("active");
+    await s.run(captured("first", prior.text));
+    const job = captured("change", update.text);
+    await s.run(job);
+    closeDatabase(); s.advance(HOUR);
+    await s.run(job);
+    const facts = database().prepare("SELECT text,state FROM memory_records WHERE kind='fact' ORDER BY text").all();
+    expect([s.sends(), facts]).toEqual([3, [{ text: update.text, state: "candidate" }, { text: prior.text, state: "active" }]]);
+  } finally { s.close(); }
+});
+
+it.each([true, false])("a waiting correction cannot replace a newer owner fact (explicit update %s)", async update => {
+  const first = address("Paris"), waiting = address("London", true), latest = address("Berlin", update);
+  const s = await service((res, n) => {
+    if (n === 3) return res.writeHead(502).end();
+    const fact = n === 1 ? first : n === 2 ? waiting : n === 4 ? latest : null;
+    good(res, fact ? JSON.stringify([fact]) : '{"supported":true,"updates":true}');
+  });
+  try {
+    setMemoryMode("active");
+    await s.run(captured("first", first.text));
+    const job = captured("waiting", waiting.text);
+    expect(await s.run(job)).toMatchObject({ status: "deferred" });
+    await s.run(captured("latest", latest.text));
+    const facts = () => database().prepare("SELECT text,state FROM memory_records WHERE kind='fact' ORDER BY text").all();
+    const expected = [{ text: latest.text, state: "active" }, { text: waiting.text, state: "candidate" }, { text: first.text, state: update ? "superseded" : "active" }];
+    expect(facts()).toEqual(expected);
+    closeDatabase(); s.advance(minute);
+    const result = await s.run(job);
+    expect([facts(), result.status, s.sends()]).toEqual([expected, "complete", update ? 5 : 4]);
+  } finally { s.close(); }
+});
+
+it.each(["unchanged", "before resume", "during check"])("an unsent correction needs one matching fact (%s)", async when => {
+  const first = address("Paris"), change = address("London", true), other = address("Berlin");
+  const checks = [1, 2, 3].map(n => ({ ...claim, text: "The owner enjoys green tea " + n }));
+  let otherId: string;
+  const s = await service((res, n) => {
+    if (n === 1) return good(res, JSON.stringify([first]));
+    if (n === 2) return good(res, JSON.stringify([other]));
+    if (n === 3) return good(res, JSON.stringify([...checks, change]));
+    if (n <= 6) return good(res, "", "length");
+    if (when === "during check") approveMemory(ownerMemoryTicket(), otherId, 1);
+    good(res, '{"supported":true,"updates":true}');
+  });
+  try {
+    setMemoryMode("active");
+    await s.run(captured("first", first.text));
+    const pending = await consolidateMemorySource(captured("other", other.text), s.extractor, signal(), { reviewOnly: true });
+    otherId = pending.candidateIds[0]!;
+    const job = captured("change", TEXT + " " + change.text);
+    expect(await s.run(job)).toMatchObject({ status: "deferred", candidateCount: 4 });
+    expect(s.sends()).toBe(6);
+    if (when === "before resume") approveMemory(ownerMemoryTicket(), otherId, 1);
+    closeDatabase(); s.advance(5 * minute);
+    const result = await s.run(job);
+    const active = database().prepare("SELECT text FROM memory_records WHERE kind='fact' AND state='active' ORDER BY text").all();
+    expect([result.status, s.sends(), active]).toEqual(["complete", when === "before resume" ? 6 : 7,
+      when === "unchanged" ? [{ text: change.text }] : [{ text: other.text }, { text: first.text }]]);
+  } finally { s.close(); }
+});
+
+it("two exact statements in one message need only extraction", async () => {
+  const facts = [address("Paris"), address("London", true)];
+  const s = await service((res, n) => good(res, n === 1 ? JSON.stringify(facts) : '{"supported":true,"updates":true}'));
+  try {
+    setMemoryMode("active");
+    const result = await s.run(captured("both", facts.map(f => f.text).join(" ")));
+    const active = database().prepare("SELECT text FROM memory_records WHERE kind='fact' AND state='active' ORDER BY text").all();
+    expect([s.sends(), result.status, active]).toEqual([1, "complete", [{ text: facts[1]!.text }, { text: facts[0]!.text }]]);
+  } finally { s.close(); }
+});
+
+import { learningWaiting } from "./learning-pause.ts";
+import { claudeTextOnlyTurn } from "../drivers/headless-text-only.ts";
+import { fixedPrompt } from "./fixed-prompt.ts";
+import { fileURLToPath } from "node:url";
+
+it("invalid grounding JSON clears only the connection warning", async () => {
+  const s = await service((res, n) => n <= 3 ? res.writeHead(502).end() : good(res, "invalid"));
+  try {
+    for (let i = 0; i < 3; i++) await s.support();
+    expect(learningWaiting(database(), "fixture")).toBe(true);
+    s.advance(5 * minute);
+    const result = await s.support();
+    expect([result, s.sends(), learningWaiting(database(), "fixture")]).toEqual([{ supported: false, reason: "grounding-incomplete" }, 4, false]);
+  } finally { s.close(); }
+});
+
+it("a CLI probe with no first byte extends the pause", async () => {
+  const s = await service(res => res.writeHead(502).end());
+  try {
+    for (let i = 0; i < 3; i++) await s.support();
+    s.advance(5 * minute);
+    const gate = openLearningGate("continuity");
+    const extractor: TextOnlyExtractor = async (text, maxOutputTokens, signal) => {
+      let debugFile = "";
+      const realTimeout = setTimeout;
+      vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+      try {
+        const result = await claudeTextOnlyTurn({
+          cwd: DATA_DIR, system: fixedPrompt("Reflect"), text, model: "tea", signal, maxOutputTokens, maxOutputBytes: 12000,
+          outputSchema: { type: "object" }, context: { botId: "bot", runId: "probe", family: "lived", attempt: 1 }, transport: { gate, hooks: {
+            onIntent: intent => { debugFile = join(intent.tempRoot, "debug.log"); },
+            onChild: async () => {
+              // Vitest polling advances fake timers, including the child's first-byte deadline.
+              try {
+                const startupDeadline = performance.now() + 10_000;
+                while (!existsSync(debugFile) && performance.now() < startupDeadline) {
+                  await new Promise<void>(resolve => realTimeout(resolve, 50));
+                }
+                expect(existsSync(debugFile), "the silent CLI wrote its startup marker").toBe(true);
+              }
+              finally { vi.advanceTimersByTime(250); vi.useFakeTimers({ toFake: ["Date"] }); }
+            },
+          } },
+        }, {
+          cli: process.execPath, cliPrefixArgs: [fileURLToPath(new URL("../testing/pip-stub-cli.mjs", import.meta.url)), "--stub=late-first-byte", "--stub-delay=30000", "--stub-out=" + join(DATA_DIR, "record")],
+          tmpBase: join(DATA_DIR, "tmp"), env: { PATH: process.env.PATH }, firstByteMs: 250,
+          preflight: { platform: "linux", home: DATA_DIR, etcRoot: DATA_DIR, mdmDir: null, claudeManagedPath: join(DATA_DIR, "absent") },
+        });
+        expect(result.verdict).toMatchObject({ state: "refused", detail: "no-first-byte" });
+        return result.text;
+      } finally { vi.useFakeTimers({ toFake: ["Date"] }); }
+    };
+    extractor.learningConnection = "fixture";
+    const probe = await withContinuityInferenceLease(lease => lease.request(extractor, TEXT, 100, signal(), [{ role: "user", content: TEXT }], "continuity", { botId: "bot", family: "lived" }, gate));
+    expect(probe).toMatchObject({ value: { status: "complete", text: "" } });
+    s.advance(15 * minute - 1);
+    await s.support();
+    expect([s.sends(), learningWaiting(database(), "fixture")]).toEqual([3, true]);
+  } finally { s.close(); }
 });

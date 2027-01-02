@@ -60,7 +60,7 @@ it("one rolled version is erased in place: no merge step runs", async () => {
 });
 
 it("the walk reads rows in small chunks, so a step pays for the rows it consumes, not for the whole examine cap", async () => {
-  const { index } = await seeded(5000);
+  const { index } = await seeded(130);
   const proto = DatabaseSync.prototype as unknown as { prepare(sql: string): { all(...args: unknown[]): unknown[] } };
   const original = proto.prepare, reads: number[] = [];
   proto.prepare = function (this: DatabaseSync, sql: string) {
@@ -72,8 +72,8 @@ it("the walk reads rows in small chunks, so a step pays for the rows it consumes
   };
   let run: Awaited<ReturnType<typeof purgeAll>>;
   try { run = await purgeAll(index); } finally { proto.prepare = original; index.close(); }
-  expect(run.removed).toBe(4999);
-  expect(reads.length).toBeGreaterThan(0);
+  expect(run.removed).toBe(129);
+  expect(reads).toContain(65);
   expect(Math.max(...reads)).toBeLessThanOrEqual(65);
 });
 

@@ -194,12 +194,18 @@ it.each(["Missing member lead", "Board off"] as const)("owner Resume restores or
   expect(resumed).toMatchObject({ status: 200, body: { settings: { runState: "running" } } });
   expect(goalRow(room.id)).toEqual(before);
   expect((await runRoutine(room)).status).toBe(201);
-  expect(await outcome(room)).toMatchObject({ state: "done", to_bot_id: member, work_item_id: null, project_goal_id: null, result_message_id: expect.any(String),
-    target_thread_id: room.threadId, refusal: null });
+  const expected = { state: "done", to_bot_id: member, work_item_id: null, project_goal_id: null, result_message_id: expect.any(String),
+    target_thread_id: room.threadId, refusal: null };
   if (name === "Missing member lead") {
-    const wake = () => readRow("SELECT state,refusal,result_message_id FROM room_requests WHERE group_id=? AND id='ordinary-wake'", room.id) as Record<string, unknown>;
-    await expect.poll(() => wake().state, { timeout: 15_000 }).toBe("done");
-    expect(wake()).toMatchObject({ state: "done", refusal: null, result_message_id: expect.any(String) });
+    // Both receipts share the old two waits because the recovered wake can hold the admitted routine.
+    await expect.poll(() => ({
+      wake: readRow("SELECT state,refusal,result_message_id FROM room_requests WHERE group_id=? AND id='ordinary-wake'", room.id),
+      routine: routineRow(room.id),
+    }), { timeout: 2 * 15_000, interval: 100 }).toMatchObject({
+      wake: { state: "done", refusal: null, result_message_id: expect.any(String) }, routine: expected,
+    });
+  } else {
+    expect(await outcome(room)).toMatchObject(expected);
   }
   expect(goalRow(room.id)).toEqual(before);
 }, 45_000);

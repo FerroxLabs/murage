@@ -19,8 +19,8 @@ import { ownerValueShapeIn, ownerZoneGrade, ownerZoneLabelValues, redactCredenti
  * are masked in place in the owner's own chat (owner-display.ts credentialGradeView); every other value keeps option B (shown). */
 /** `stored` (q1026-redactbuild, MAIN-RULING 2026-12-03T00:15:18Z Q4 Rec A): the 1.0.25 credential grade (a PEM body, a 1.0.25 credential
  * shape, or a value right after a credential label). It builds ONLY the stored strict text of an owner reply, so every shared reader of
- * that row keeps the 1.0.25 bytes; the owner's own view reads `shape`. */
-export type MaskedValue = Readonly<{ norm: string; mixed: boolean; cls: MaskedClass; shape?: true; stored?: true }>;
+ * that row keeps the 1.0.25 bytes; the owner's own view reads `shape`. `spaced`: it was always recorded with white space in it (a line). */
+export type MaskedValue = Readonly<{ norm: string; mixed: boolean; cls: MaskedClass; shape?: true; stored?: true; spaced?: true }>;
 /** q1023-heldscan: what KIND of token a masked value is. Only this name is ever logged (never the value, a length or an index). */
 export type MaskedClass = "uuid" | "digest" | "base64" | "url" | "digits" | "region-line" | "encoded" | "word" | "other";
 export type Incomplete = "unproven-latch" | "unmatched-hit" | "scan-limit" | "bound" | "blind" | "tail-evicted" | "recorder-error" | "unavailable";
@@ -301,15 +301,15 @@ export function createMaskedValueRecorder(options: { scan?: Scanner } = {}): Mas
   // pieces it took back)
   const streams = new Map<string, Open>(), chains = new Map<string, string[]>();
   const incomplete = (why: Incomplete) => { if (complete) { complete = false; reason = why; cached = undefined; } };
-  const put = (norm: string, cls: MaskedClass, shape = false, stored = false) => {
+  const put = (norm: string, cls: MaskedClass, shape = false, stored = false, spaced = false) => {
     if (!norm) return;
     // a value seen first outside a credential shape and then inside one is a credential: fail closed, the mark is never dropped
     if (norms.has(norm)) {
-      const at = values.findIndex(value => value.norm === norm && ((shape && !value.shape) || (stored && !value.stored)));
-      if (at >= 0) { values[at] = Object.freeze({ ...values[at]!, ...(shape ? { shape: true as const } : {}), ...(stored ? { stored: true as const } : {}) }); cached = undefined; }
+      const at = values.findIndex(value => value.norm === norm && ((shape && !value.shape) || (stored && !value.stored) || (!spaced && value.spaced)));
+      if (at >= 0) { values[at] = Object.freeze({ ...values[at]!, ...(shape ? { shape: true as const } : {}), ...(stored ? { stored: true as const } : {}), ...(spaced ? {} : { spaced: undefined }) }); cached = undefined; }
       return;
     }
-    norms.add(norm); values.push(Object.freeze({ norm, mixed: mixedValue(norm), cls, ...(shape ? { shape: true as const } : {}), ...(stored ? { stored: true as const } : {}) }));
+    norms.add(norm); values.push(Object.freeze({ norm, mixed: mixedValue(norm), cls, ...(shape ? { shape: true as const } : {}), ...(stored ? { stored: true as const } : {}), ...(spaced ? { spaced: true as const } : {}) }));
     const seq = values.length;
     for (let i = 0; i + MIXED_GRAM <= norm.length; i++) { const gram = norm.slice(i, i + MIXED_GRAM); if (mixedValue(gram) && !gramsMixed.has(gram)) gramsMixed.set(gram, seq); }
     for (let i = 0; i + ANY_GRAM <= norm.length; i++) { const gram = norm.slice(i, i + ANY_GRAM); if (!gramsAny.has(gram)) gramsAny.set(gram, seq); }
@@ -320,11 +320,12 @@ export function createMaskedValueRecorder(options: { scan?: Scanner } = {}): Mas
     if (value.length > VALUE_MAX) { incomplete("bound"); value = value.slice(0, VALUE_MAX); }
     const norm = normValue(value);
     if (!norm) return;
-    if (norms.has(norm)) { if (shape || stored) put(norm, cls ?? classOfValue(value), shape, stored); return; }
+    const spaced = /\S\s+\S/.test(value);
+    if (norms.has(norm)) { if (shape || stored) put(norm, cls ?? classOfValue(value), shape, stored, spaced); return; }
     if (total + value.length > VALUES_TOTAL) { incomplete("bound"); return; }
     if (++count > MAX_VALUES) { incomplete("bound"); return; }
     const kind = cls ?? classOfValue(value);
-    total += value.length; put(norm, kind, shape, stored);
+    total += value.length; put(norm, kind, shape, stored, spaced);
     // ASTRA N1: the value repeated in an encoded form (base64, hex, written backwards) is the value too. A value of 8 or more
     // characters only: the encoded form of a short word is not a finding of its own.
     if (norm.length >= 8) {
@@ -508,7 +509,7 @@ export function createMaskedValueRecorder(options: { scan?: Scanner } = {}): Mas
       if (!previous.complete) incomplete(previous.reason ?? "unavailable");
       // the windows are rebuilt from the carried forms (a snapshot gives membership only)
       // q1023-rcready: the credential-shape mark carries too, so the rebuilt attempt still masks a quote of it in the owner chat
-      for (const value of previous.values) put(value.norm, value.cls ?? "other", value.shape === true, value.stored === true);
+      for (const value of previous.values) put(value.norm, value.cls ?? "other", value.shape === true, value.stored === true, value.spaced === true);
       count = Math.max(count, Math.ceil(values.length / 5));
       carry = viewCarry = previous.carry; cached = undefined;
     },

@@ -87,3 +87,22 @@ it("renders an owner's named option and keeps a projected choice usable without 
   expect(() => render()).not.toThrow();
   expect(render()).toContain("Account 1 (your plan)");
 });
+
+it("a settled Wait explains the hold instead of offering a closed choice", () => {
+  const message = limitCard("Wait");
+  const render = () => renderToStaticMarkup(createElement(LimitOfferCard, { threadId: "thread", message }));
+  expect(render()).toContain("extra charges");
+  expect(render()).toContain("send it again");
+  expect(render()).not.toContain("Pick an engine");
+  message.card!.dismissed = true;
+  expect(render()).not.toContain("Wait");
+  expect(render()).not.toContain("send it again");
+});
+
+it("a selected engine replaces the invitation to resend", () => {
+  const message = limitCard("Codex (your plan)");
+  message.card!.subtitle = "When the limit resets, send it again.";
+  const html = renderToStaticMarkup(createElement(LimitOfferCard, { threadId: "thread", message }));
+  expect(html).toContain("Codex (your plan)");
+  expect(html).not.toContain("send it again");
+});

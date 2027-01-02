@@ -14,7 +14,7 @@ import { withHideInherit } from "../shared/win-hide-child-process.mjs";
 //   Linux    the first emulator from a fixed absolute list, else the plain "Finish in your terminal" line.
 import { spawnOwnFds as spawn } from "./spawn-own-fds.mjs";
 import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { posix, win32 } from "node:path";
 
@@ -41,20 +41,25 @@ const validArgv = (recipe) => Array.isArray(recipe?.argv) && recipe.argv.length 
 /** The account keys as NAME=value words, or null when any would not be a single word. */
 function accountWords(recipe) {
   const names = Object.keys(recipe?.accountEnv ?? {});
-  if (!names.every((name) => VALID_ENV_NAME.test(name) && printable(recipe.accountEnv[name]))) return null;
+  // Set and empty is kept: Claude reads an empty secure store name as its default one.
+  if (!names.every((name) => VALID_ENV_NAME.test(name) && (recipe.accountEnv[name] === "" || printable(recipe.accountEnv[name])))) return null;
   return names.map((name) => `${name}=${recipe.accountEnv[name]}`);
 }
 
+/** Names of the owner's terminal that would sign another account in than the one this engine's chats use. */
+const dropped = (recipe) => (recipe?.accountUnset ?? []).filter((name) => VALID_ENV_NAME.test(name));
+
 /** The owner's environment for a terminal, with the recipe's account keys on top. */
 export function terminalEnv(recipe, env = process.env) {
-  return { ...userTerminalEnv(env), ...(recipe?.accountEnv ?? {}) };
+  const drop = new Set(dropped(recipe).map((name) => name.toUpperCase()));
+  return { ...Object.fromEntries(Object.entries(userTerminalEnv(env)).filter(([name]) => !drop.has(name.toUpperCase()))), ...(recipe?.accountEnv ?? {}) };
 }
 
 /** The generated .command, or null. Removes itself as its first act and writes its pid so main can end it on quit. */
 export function macCommandFile(recipe, pidFile) {
   const words = accountWords(recipe);
   if (!words || !validArgv(recipe) || !printable(pidFile)) return null;
-  return ["#!/bin/bash", `/bin/rm -f -- "$0"`, `echo $$ > ${shellQuote(pidFile)}`, `exec ${["/usr/bin/env", ...words, ...recipe.argv].map(shellQuote).join(" ")}`, ""].join("\n");
+  return ["#!/bin/bash", `/bin/rm -f -- "$0"`, `echo $$ > ${shellQuote(pidFile)}`, `exec ${["/usr/bin/env", ...dropped(recipe).flatMap((name) => ["-u", name]), ...words, ...recipe.argv].map(shellQuote).join(" ")}`, ""].join("\n");
 }
 
 export function linuxTerminalLaunch(recipe, { exists = existsSync, env = process.env } = {}) {
@@ -73,6 +78,77 @@ export function windowsConsoleLine(recipe) {
   return `/d /c start "Murage sign-in" /wait ${recipe.argv.map((word) => `"${word}"`).join(" ")}`;
 }
 
+const BROWSER = /^(?:(?:google-)?chrome(?:-stable|-beta|-unstable)?|chromium(?:-browser)?|msedge|microsoft-?edge(?:-stable|-beta|-dev)?|edge|brave(?:-browser)?|vivaldi|opera|firefox(?:-bin|-esr)?|librewolf|waterfox|iexplore|zen|thorium|floorp|palemoon|epiphany|konqueror|falkon|browser|arc)(?:\.exe)?$/i;
+const OPENER = /^(?:xdg-open|gio(?:-launch-desktop)?|gnome-open|kde-open5?|kfmclient|exo-open|sensible-browser|x-www-browser|www-browser|wslview|(?:rundll32|explorer)\.exe)$/i;
+// The OS reports the running image in exe. A script named like a browser still runs under its interpreter.
+const isBrowser = (row) => row.exe && BROWSER.test(win32.basename(row.exe));
+/** Linux: the state and session of a process, or null once it is gone. The sign-in leads a session of its own. */
+function linuxStat(pid) {
+  let text;
+  try { text = readFileSync(`/proc/${pid}/stat`, "utf8"); } catch { return null; }
+  const [state, , , session] = text.slice(text.lastIndexOf(")") + 2).split(" ");
+  return { state, session: Number(session) };
+}
+
+/** Ends everything the sign-in started except the browser it opened and what that browser started. True only once all of it is seen gone. */
+export async function stopLoginChild(child, recipe, native, platform) {
+  if (!child.pid || child.exitCode != null || child.signalCode != null) return false;
+  const windows = platform === "win32";
+  const opensPage = (row) => (row.exe && OPENER.test(win32.basename(row.exe))) || row.argv?.some((word) => /^https?:/i.test(word) && !recipe.argv.includes(word));
+  try {
+    const own = windows ? Number(native.processStart(child.pid)) / 1e7 : native.processes().find((row) => row.pid === child.pid)?.start;
+    if (!(own > 0)) return false;
+    // Windows keeps a parent's id after it exits, Linux does not: there the session still names what an ended launcher left behind.
+    if (windows) child.kill("SIGTERM");
+    const started = new Map([[child.pid, own]]);
+    for (let elapsed = 0; ; elapsed += 50) {
+      const rows = native.processes();
+      let live = 0, unknown = false;
+      const known = new Map(), end = [];
+      for (let size = -1; size !== known.size;) {
+        size = known.size;
+        for (const row of rows) {
+          if (row.pid === child.pid || known.has(row.pid)) continue;
+          // An ended process runs nothing. On Linux that is only a zombie or a missing entry: its program goes before its sockets do.
+          const stat = windows ? undefined : linuxStat(row.pid);
+          if (windows ? row.exe === "" : !stat || stat.state === "Z") continue;
+          const since = started.get(row.pid) === row.start ? row.start : started.get(row.ppid) ?? known.get(row.ppid)?.start ?? (stat?.session === child.pid ? own : undefined);
+          if (since !== undefined && !(row.start > 0 && row.start < since)) known.set(row.pid, row);
+        }
+      }
+      for (const row of known.values()) {
+        let above = row;
+        while (above && !isBrowser(above) && !opensPage(above)) above = known.get(above.ppid);
+        // An unknown program opening a page may be a browser: it and what it started stay, but it cannot be called gone.
+        if (above) { unknown ||= !isBrowser(above); continue; }
+        if (row.exe === "") { live++; continue; } // Linux: on its way out, its sockets may still be open
+        // Unreadable or another user's: it is neither ended nor called gone.
+        if (!row.exe || row.mine !== true || !(row.start > 0) || !(row.pid > 1)) { unknown = true; continue; }
+        started.set(row.pid, row.start);
+        end.push(row);
+      }
+      for (const row of end) {
+        live++;
+        if (windows) {
+          if (native.processPresence(row.pid) === "absent") { live--; continue; }
+          const ticks = native.processStart(row.pid);
+          // The creation time is checked again on the handle that ends it. Another start: the id is someone else's now.
+          if (ticks && (Number(ticks) / 1e7 !== row.start || native.terminateIfStart(row.pid, ticks) === "mismatch")) live--;
+        } else {
+          try { process.kill(row.pid, "SIGKILL"); } catch (error) { if (error.code === "ESRCH") live--; }
+        }
+      }
+      // It may have started one more worker since the list was read, so the list is read again.
+      if (!windows && !child.killed) { child.kill("SIGTERM"); live++; }
+      if (!live) return !unknown;
+      if (elapsed >= STOP_WAIT_MS) return false;
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+  } finally {
+    if (!child.killed) child.kill("SIGTERM");
+  }
+}
+
 const MAC_PID_WAIT_MS = 30_000;
 const STOP_WAIT_MS = 3_000;
 const MAC_PID_POLL_MS = 500;
@@ -81,7 +157,7 @@ const MAC_PID_POLL_MS = 500;
  * Starts the recipe. `{ ok: true, supervisor }` where supervisor is { alive(): boolean, stop(): Promise<void> }, or
  * `{ ok: false, code: "no-terminal" | "failed" }`. A launch that failed never reports a window.
  */
-export async function launchRecipeTerminal(recipe, { platform = process.platform, start = spawn, exists = existsSync, env = process.env, wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms)), kill = process.kill.bind(process), fs = { chmod, mkdtemp, readFile, rm, writeFile }, temp = tmpdir() } = {}) {
+export async function launchRecipeTerminal(recipe, { platform = process.platform, native, start = spawn, exists = existsSync, env = process.env, wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms)), kill = process.kill.bind(process), fs = { chmod, mkdtemp, readFile, rm, writeFile }, temp = tmpdir() } = {}) {
   const waitForSpawn = (child) => new Promise((resolve) => { child.once("spawn", () => resolve(true)); child.once("error", () => resolve(false)); });
   const pidAlive = (pid) => { try { kill(pid, 0); return true; } catch { return false; } };
   if (platform === "linux") {
@@ -107,7 +183,7 @@ export async function launchRecipeTerminal(recipe, { platform = process.platform
     const line = windowsConsoleLine(recipe);
     if (!line) return { ok: false, code: "failed" };
     let child;
-    // `/wait` keeps cmd alive for as long as the console, so its pid is the supervisor and taskkill /T reaches the sign-in.
+    // `/wait` keeps cmd alive for as long as the console, so its pid is the supervisor.
     try { child = start(win32.join(systemRootOf(env), "System32", "cmd.exe"), [line], withHideInherit({ env: terminalEnv(recipe, env), stdio: "ignore", windowsHide: true, windowsVerbatimArguments: true, shell: false })); } catch { return { ok: false, code: "failed" }; }
     if (!(await waitForSpawn(child))) return { ok: false, code: "failed" };
     let closed = false;
@@ -115,7 +191,9 @@ export async function launchRecipeTerminal(recipe, { platform = process.platform
     child.unref?.();
     return { ok: true, supervisor: { alive: () => !closed, stop: async () => {
       if (closed) return;
-      await new Promise((resolve) => { try { const killer = start("taskkill", ["/pid", String(child.pid), "/T", "/F"], { windowsHide: true, stdio: "ignore", shell: false }); killer.once("exit", resolve); killer.once("error", resolve); } catch { resolve(); } });
+      if (!await stopLoginChild(child, recipe, native, platform)) throw new Error("Unconfirmed sign-in stop");
+      for (let elapsed = 0; !closed && elapsed < STOP_WAIT_MS; elapsed += 100) await wait(100);
+      if (!closed) throw new Error("Unconfirmed sign-in stop");
     } } };
   }
   if (platform === "darwin") {

@@ -19,6 +19,7 @@ import { k2Check, k2Verdict, type K2Lease } from '../../testing/nativecrash-k2.t
 import { buildPrompt, promptPart, noneRef } from '../memory/prompt-parts.ts';
 import { checkedOpenTurns } from '../memory/lineage-write.ts';
 import { consumingFixture } from '../testing/consuming-fixture.ts';
+import { holdWindowsStop } from '../testing/hold-windows-stop.ts';
 import { recordEvents } from '../testing/events.ts';
 import { expectDefinedRefusal, watchEscapes } from '../testing/nativecrash-harness.ts';
 import { removeTempDir } from '../testing/cleanup.ts';
@@ -95,6 +96,37 @@ it('agy prompt write refused after the lease refused joins the lease R, kind tur
   expect(rig.calls.interrupt, 'K3: the lease port is still never called').toBe(0);
 });
 
+// The close of a refused prompt write covers the turn's mounted tools, as a Stop's own close does: a Stop that joins it is confirmed with them.
+it.each([false, true])('agy prompt write refused on a mounted turn: a Stop that joins the close answers for the mounted tools (closed=%s)', async closed => {
+  const threadId = `nc-agy-sub-mount-${closed}`;
+  const scratch = mkdtempSync(join(tmpdir(), 'nc-agy-sub-mount-')); cleanups.push(() => removeTempDir(scratch));
+  instance = await AntigravityDriver.create({ instanceId: threadId, displayName: 'Antigravity', enabled: true, environment: { HOME: scratch }, config: { cli: FAKE_CLI, fullAuto: true } });
+  const recorder = recordEvents(instance.adapter); cleanups.push(() => recorder.stop());
+  const started = join(scratch, 'tool.pid');
+  const tool = { command: process.execPath, args: ['-e', `require('node:fs').writeFileSync(${JSON.stringify(started)}, String(process.pid)); process.stdin.resume(); setInterval(() => {}, 1000);`], env: {} };
+  const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+  let relay: CliMountRelay | undefined;
+  const real = CliMountRelay.prototype.finish;
+  const finish = vi.spyOn(CliMountRelay.prototype, 'finish').mockImplementation(async function (this: CliMountRelay, ...args) { relay = this; return closed ? real.apply(this, args) : false; });
+  cleanups.push(async () => { finish.mockRestore(); await relay?.finish(); });
+  let pid = 0;
+  const sent = await instance.adapter.sendTurn(fixtureMountTurn({ cwd: scratch, threadId, text: 'go', integrations: { custom: { notes: tool } },
+    fencedWrite: () => {
+      // the write is synchronous: wait here until the tool, a process of its own, has said that it runs
+      for (let n = 0; n < 500 && !(existsSync(started) && readFileSync(started, 'utf8')); n++) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+      pid = Number(readFileSync(started, 'utf8'));
+      throw new EngineInputRevoked({ state: 'checking', reason: 'not-built' } as never);
+    } } as never));
+  await recorder.until(e => e.type === 'turn.completed' && e.turnId === sent.turnId);
+  expect(pid, 'the tool ran when the prompt write was refused').toBeGreaterThan(0);
+  const r = fencedRefusals().filter((x): x is FencedRefusal => x.threadId === threadId && (x as FencedRefusal).site === 'agy.prompt');
+  expect(r).toHaveLength(1);
+  expect(r[0]!.closer).toBe('driver');
+  expect((await r[0]!.teardown).confirmed).toBe(closed);
+  expect((await instance.adapter.interruptTurn(threadId, sent.turnId))?.closeConfirmed).toBe(closed);
+  expect(alive(pid), 'the answer and the tool agree').toBe(!closed);
+});
+
 /** A real lease on a mounted fixture turn's identity, wired the way the server wires it: the binding's refusal reaches the lease. */
 function leasedMountTurn(turn: Partial<SendTurnInput> & { threadId: string; cwd: string }) {
   const rig = {} as { -readonly [K in keyof K2Lease]: K2Lease[K] };
@@ -162,11 +194,14 @@ it('agy mounted turn Stop is not confirmed while the child is held open', async 
   await vi.waitFor(() => expect(existsSync(`${gate}.pid`)).toBe(true), { timeout: 10_000, interval: 25 });
   const pid = Number(readFileSync(`${gate}.pid`, 'utf8'));
   const alive = () => { try { process.kill(pid, 0); return true; } catch { return false; } };
+  const release = holdWindowsStop();
   const stopping = instance.adapter.interruptTurn('nc-agy-agk', sent.turnId);
-  const early = await Promise.race([stopping, new Promise<'pending'>(resolve => setTimeout(() => resolve('pending'), 1_000))]);
-  expect(alive(), 'the held child is still running one second after the Stop').toBe(true);
-  expect(early, 'Stop is not confirmed while the child runs').toBe('pending');
-  writeFileSync(gate, '');
+  try {
+    const early = await Promise.race([stopping, new Promise<'pending'>(resolve => setTimeout(() => resolve('pending'), 1_000))]);
+    expect(alive(), 'the held child is still running one second after the Stop').toBe(true);
+    expect(early, 'Stop is not confirmed while the child runs').toBe('pending');
+    writeFileSync(gate, '');
+  } finally { release(); }
   expect(await stopping).toEqual({ closeConfirmed: true });
   expect(alive(), 'the child is gone at the confirmation').toBe(false);
 });

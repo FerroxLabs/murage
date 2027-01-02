@@ -9,14 +9,15 @@ import { registerBusyloopPayloadSite } from "../../../shared/flux-route.ts";
 // per-harness quirks. Verified against grok 1.0.0.
 import { writeFileSync } from "../../counted-fs.ts";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 
 import type { ModelCatalog } from "../../contracts.ts";
 import { boundedEnvMs } from "../env-ms.ts";
-import { decodeInjectId, hostApiKey, localHost, mergeLocalInject, type LocalHost } from "../local-inject.ts";
+import { decodeInjectId, hostApiKey, localEntries, localHost, mergeLocalInject, type LocalHost } from "../local-inject.ts";
 import { keepNativeConfigPrivate, writeNativeConfigPrivate } from "../native-config-file.ts";
-import { readTomlConfigForEdit, removeTomlTables } from "./kimi.ts";
+import { readTomlConfigForEdit, localTables, withoutTables } from "./kimi.ts";
 import { DATA_DIR } from "../../config.ts";
 import { headlessTextOnlyTurn } from "../headless-text-only.ts";
 import { fuigoConfigOverlay } from "../../flux-memory-headers.ts";
@@ -28,6 +29,7 @@ import { forceHookGatesOff } from "./hook-gates.ts";
 import { engineFolderUnavailable } from "../scoped-cli-home.ts";
 import { AskStopRefusal, ASK_STOP_GROK_OLD_NOTE } from "../ask-stop.ts";
 import { engineReach } from "../../flux-engine-reach.ts";
+import { grokNativeTarget } from "../../engine-native-install.ts";
 
 export const STATIC_GROK_MODELS: ModelCatalog = {
   // https://docs.x.ai/developers/models recommends Grok 4.7 for code.
@@ -48,6 +50,48 @@ const SLUG = /^[a-z0-9][a-z0-9._-]*$/i;
 function grokHome(env: Record<string, string | undefined>): string {
   if (env.GROK_HOME) return env.GROK_HOME;
   return join(env.HOME || env.USERPROFILE || homedir(), ".grok");
+}
+
+/** The account Grok's own program is signed in to, as its login file names it. A renewed token keeps the same `id`; another person, or another team of
+ *  the same person, does not. undefined: signed out, unreadable, or more than one account. */
+export function grokAccount(env: Record<string, string | undefined>): { id: string; name: string; email?: string; team: boolean } | undefined {
+  try {
+    if (!grokLogin(env)) return undefined;
+    const saved = registerBusyloopPayloadSite("read", JSON.parse(readFileSync(env.GROK_AUTH_PATH || join(grokHome(env), "auth.json"), "utf8"))) as Record<string, Record<string, unknown> | null>;
+    const text = (value: unknown) => typeof value === "string" ? value.trim() : "";
+    const accounts = Object.entries(saved).flatMap(([scope, login]) => {
+      if (!scope.startsWith("https://auth.x.ai::") || !login || !text(login.key) || !text(login.user_id)) return [];
+      const email = text(login.email), team = text(login.principal_type) === "Team";
+      return [{ id: createHash("sha256").update(JSON.stringify([login.user_id, login.principal_type, login.principal_id, login.team_id].map(text))).digest("hex"),
+        name: [email || text(login.user_id), team && text(login.team_name) ? `(${text(login.team_name)})` : ""].filter(Boolean).join(" ").slice(0, 320), ...(email ? { email } : {}), team }];
+    });
+    return new Set(accounts.map(account => account.id)).size === 1 ? accounts[0] : undefined;
+  } catch { return undefined; }
+}
+
+/** A changed credential cannot prove the same subscription, even if it still signs in. */
+export function grokLogin(env: Record<string, string | undefined>): string | false | undefined {
+  // Login creates the scope before consent. Only a usable subscription entry counts.
+  try {
+    const file = env.GROK_AUTH_PATH || join(grokHome(env), "auth.json");
+    const info = statSync(file);
+    if (!info.isFile() || info.size > 1024 * 1024) return undefined;
+    const raw = readFileSync(file, "utf8");
+    const saved = registerBusyloopPayloadSite("read", JSON.parse(raw));
+    const entries = Object.entries(saved);
+    const own = entries.filter(([scope]) => scope.startsWith("https://auth.x.ai::") || scope === "https://accounts.x.ai/sign-in");
+    const valid = own.some(([, value]) => {
+      if (!value || typeof value !== "object") return false;
+      const { key, expires_at, refresh_token } = value as Record<string, unknown>;
+      if (typeof key !== "string" || !key.trim()) return false;
+      return expires_at == null || (typeof expires_at === "string" && Date.parse(expires_at) > Date.now())
+        || (typeof refresh_token === "string" && !!refresh_token.trim());
+    });
+    if (!valid && env.GROK_AUTH_PATH && (!own.length || own.length !== entries.length)) return undefined;
+    return valid && createHash("sha256").update(raw).digest("hex");
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "ENOENT" ? false : undefined;
+  }
 }
 
 function unquote(raw: string): string {
@@ -241,55 +285,30 @@ export function ensureGrokInjectSlug(
   const text = readTomlConfigForEdit(path, home) ?? "";
 
   const taken = new Set<string>(STATIC_GROK_MODELS.options.map((option) => option.id));
-  let current: { slug: string; model?: string; baseUrl?: string } | null = null;
-  const flush = () => {
-    if (!current) return;
-    taken.add(current.slug);
-    if (current.model === inject.model && current.baseUrl === host.baseUrl) {
-      found = current.slug;
-    }
-    current = null;
-  };
-  let found: string | null = null;
-  for (const line of text.split(/\r?\n/)) {
-    const stripped = line.trim();
-    if (stripped.startsWith("[model.") && stripped.endsWith("]")) {
-      flush();
-      let inner = stripped.slice("[model.".length, -1);
-      if (inner.startsWith('"') && inner.endsWith('"')) inner = inner.slice(1, -1);
-      current = { slug: inner };
-      continue;
-    }
-    if (stripped.startsWith("[")) {
-      flush();
-      continue;
-    }
-    if (!current || !stripped.includes("=")) continue;
-    const eq = stripped.indexOf("=");
-    const key = stripped.slice(0, eq).trim();
-    const value = unquote(stripped.slice(eq + 1));
-    if (key === "model") current.model = value;
-    if (key === "base_url") current.baseUrl = value;
-  }
-  flush();
-  if (found) {
-    keepNativeConfigPrivate(path);
-    return found;
-  }
-
-  const slug = suggestGrokSlug(inject.host, inject.model, taken);
-  const heading = /[^a-z0-9_-]/i.test(slug) ? `[model."${slug}"]` : `[model.${slug}]`;
-  const block = [
-    heading,
+  const entries = localEntries(path);
+  const body = [
     `model = ${quoteToml(inject.model)}`,
     `base_url = ${quoteToml(host.baseUrl)}`,
     `name = ${quoteToml(`${inject.model} (${host.label})`)}`,
     `api_backend = "chat_completions"`,
     `api_key = ${quoteToml(hostApiKey(host, env))}`,
-    "",
   ].join("\n");
+  for (const table of localTables(text)) {
+    if (!table.name.startsWith("model.")) continue;
+    const id = table.name.slice("model.".length);
+    taken.add(id);
+    if (table.block.endsWith(`\n${body}`) && entries.owns(host.id, table.name, table.block)) {
+      keepNativeConfigPrivate(path);
+      return id;
+    }
+  }
+
+  const slug = suggestGrokSlug(inject.host, inject.model, taken);
+  const heading = /[^a-z0-9_-]/i.test(slug) ? `[model."${slug}"]` : `[model.${slug}]`;
+  const block = `${heading}\n${body}\n`;
   const next = text && !text.endsWith("\n") ? `${text}\n\n${block}` : `${text}${text ? "\n" : ""}${block}`;
   writeNativeConfigPrivate(path, next, home);
+  entries.record(host.id, `model.${slug}`, block.trimEnd());
   return slug;
 }
 
@@ -301,19 +320,11 @@ export function removeGrokLocalHost(
   const path = join(grokHome(env), "config.toml");
   const text = readTomlConfigForEdit(path, env.HOME || env.USERPROFILE || homedir());
   if (text === null) return "absent";
-  const { text: next, removed } = removeTomlTables(
-    text,
-    (name, body) => {
-      const [modelLine, address, label, backend, key] = body.trim().split(/\r?\n/);
-      const model = /^model = "([^"]+)"$/.exec(modelLine ?? "")?.[1];
-      if (!model || address !== `base_url = ${quoteToml(host.baseUrl)}` || !label?.startsWith(`name = "${model} (`)
-        || !label.endsWith(')"') || backend !== 'api_backend = "chat_completions"' || !key?.startsWith('api_key = "')) return false;
-      const base = `model.${suggestGrokSlug(host.id, model, new Set())}`;
-      return name === base || (name.startsWith(`${base}-`) && /^\d+$/.test(name.slice(base.length + 1)));
-    },
-  );
-  if (!removed) return "absent";
-  writeNativeConfigPrivate(path, next, env.HOME || env.USERPROFILE || homedir());
+  const entries = localEntries(path);
+  const removed = localTables(text).filter(t => entries.owns(host.id, t.name, t.block));
+  if (!removed.length) return "absent";
+  writeNativeConfigPrivate(path, withoutTables(text, removed), env.HOME || env.USERPROFILE || homedir());
+  entries.forget(removed.map(t => t.name));
   return "removed";
 }
 
@@ -488,11 +499,15 @@ const atLeast = (v: readonly number[], min: readonly number[]) => v[0]! !== min[
  *  before it runs (ASK_STOP_GROK_OLD_NOTE): it could run echo, touch or mkdir with no card. Auto and Full access run. */
 export const GROK_ASK_HOLD_MIN = [1, 0, 62] as const;
 
+/** This grok runs bots at every level. */
+export function grokRunsBots(cliVersion: string | null | undefined): boolean {
+  const version = semver(cliVersion ?? undefined);
+  return Boolean(version && atLeast(version, GROK_ASK_HOLD_MIN));
+}
+
 /** Throws the Ask refusal for a grok that cannot be held at Ask (GROK_ASK_HOLD_MIN). */
 export function requireGrokAskHold(askLevel: boolean | undefined, cliVersion: string | undefined): void {
-  if (!askLevel) return;
-  const version = semver(cliVersion);
-  if (!version || !atLeast(version, GROK_ASK_HOLD_MIN)) throw new AskStopRefusal(ASK_STOP_GROK_OLD_NOTE);
+  if (askLevel && !grokRunsBots(cliVersion)) throw new AskStopRefusal(ASK_STOP_GROK_OLD_NOTE);
 }
 
 /** `--no-leader` (every 1.x) and `--plugin-dir <stub>` per personal plugin
@@ -560,6 +575,10 @@ const support: AcpSupport = {
   // by every model in this driver's picker; notably, grok-4.5 rejects xhigh.
   effortLevels: ["low", "medium", "high"],
   defaultCli: "grok",
+  catalogArgs: (env, version) => {
+    scopeGrokHome(env, version);
+    return ["--permission-mode", "default", "--no-memory", "agent", ...grokIsolationArgs(env, version), "stdio"];
+  },
   nativeSource: "grok.acp",
   // Grok Build stamps `_meta["x.ai/tool"]` (namespace grok_build) where Fuigo
   // stamps `fuigo/tool` (fuigo_build): the same CanonicalToolMeta in both
@@ -575,6 +594,7 @@ const support: AcpSupport = {
       linux: "curl -fsSL https://x.ai/cli/install.sh | bash",
       win32: "irm https://x.ai/cli/install.ps1 | iex",
     },
+    native: grokNativeTarget(process.platform, process.arch) !== null,
     docsUrl: "https://x.ai/cli",
     signInCommand: "grok login",
   },
@@ -657,25 +677,11 @@ const support: AcpSupport = {
   // Older CLIs name that login "cached_token"; current ones name it "grok.com".
   pickAuthMethod: (methods) => GROK_LOGIN_METHODS.find((id) => methods.some((m) => m.id === id)) ?? null,
   authFailure: "fail",
+  accountRoot: { name: "GROK_HOME", of: grokHome },
   authUnknownIsUnverified: true,
   isAuthenticated(env) {
-    // Login creates the scope before consent. Only a usable subscription entry counts.
-    try {
-      const file = join(grokHome(env), "auth.json");
-      const info = statSync(file);
-      if (!info.isFile() || info.size > 1024 * 1024) return undefined;
-      const saved = registerBusyloopPayloadSite("read", JSON.parse(readFileSync(file, "utf8")));
-      return Object.entries(saved).some(([scope, value]) => {
-        if (!scope.startsWith("https://auth.x.ai::") && scope !== "https://accounts.x.ai/sign-in") return false;
-        if (!value || typeof value !== "object") return false;
-        const { key, expires_at, refresh_token } = value as Record<string, unknown>;
-        if (typeof key !== "string" || !key.trim()) return false;
-        return expires_at == null || (typeof expires_at === "string" && Date.parse(expires_at) > Date.now())
-          || (typeof refresh_token === "string" && !!refresh_token.trim());
-      });
-    } catch (error) {
-      return (error as NodeJS.ErrnoException).code === "ENOENT" ? false : undefined;
-    }
+    const login = grokLogin(env);
+    return login === undefined ? undefined : !!login;
   },
 
   // `--append-system-prompt`/`--rules` are accepted by the CLI but do NOT

@@ -355,12 +355,13 @@ function boundCwds(values:ShellCwdCandidate[]):ShellCwdCandidate[]{
 /** Resolve components before .., rather than normalizing a symlink away. Only
  * named components are probed; the filesystem is never scanned. */
 function physicalCwd(path:string,realpath:(path:string)=>string):string|undefined{
- let resolved=path.startsWith('/')?'/':'';
+ const drive=/^[a-z]:(?=[\\/])/i.exec(path)?.[0]??'';
+ let resolved=drive?drive+'/':path.startsWith('/')?'/':'';
  try{
-  for(const part of path.split('/')){
+  for(const part of drive?path.slice(2).split(/[\\/]/):path.split('/')){
    if(!part||part==='.')continue;
    if(part==='..'){resolved=normalizePath(resolved+'/..');continue;}
-   resolved=realpath((resolved==='/'?'/':resolved+'/')+part).replaceAll('\\','/');
+   resolved=realpath((resolved.endsWith('/')?resolved:resolved+'/')+part).replaceAll('\\','/');
   }
   return resolved||'/';
  }catch{return undefined;}

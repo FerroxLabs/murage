@@ -8,6 +8,7 @@ import vm from "node:vm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { InternalCapabilities, requiredInternalKind, type InternalCapabilityKind } from "./internal-capabilities.ts";
 import { cardAttention } from "./approval-attention.ts";
+import { retireWaitingReply } from "./waiting-replies.ts";
 
 function mint(registry: InternalCapabilities, threadId = "thread", generation = "generation", kind: InternalCapabilityKind = "agents") {
   const token = registry.mint({ botId: "bot", threadId, generation, kind, depth: 0, skillAuthoring: false });
@@ -79,8 +80,8 @@ describe("internal turn capabilities", () => {
     const internalTurnOwners=new Map([['thread',{generation:'generation'}]]);
     // q1024-longoom: retireInternalTurn drops the ended generation's response binding (index.ts internalResponseBindings); another generation's stays
     const internalResponseBindings=new Map<string,unknown>([['generation',{}],['other-generation',{}]]);
-    const context=vm.createContext({internalCapabilities:registry,internalTurnOwners,approvalAttention,internalResponseBindings,
-      pendingRoomStop:undefined,terminalLease:{identity:{dispatchGeneration:'generation'}},console,queueMicrotask});
+    const context=vm.createContext({internalCapabilities:registry,internalTurnOwners,approvalAttention,internalResponseBindings,hostComputerThreads:new Map(),
+      appClosing:false,retireWaitingReply,pendingRoomStop:undefined,terminalLease:{identity:{dispatchGeneration:'generation'}},console,queueMicrotask});
     const retirement=ast.statements.filter(node=>ts.isFunctionDeclaration(node)&&['retireInternalTurn','retireAttention'].includes(node.name?.text??'')).map(node=>node.getText(ast)).join('\n');
     vm.runInContext(ts.transpileModule(`${retirement}\nglobalThis.finalize=event=>{${terminal!.getText(ast)}}`,{compilerOptions:{target:ts.ScriptTarget.ES2023}}).outputText,context);
     context.finalize({threadId:'thread',turnId:'provider',type:ending==='abort'?'session.exited':'turn.completed',ok:ending==='return'});

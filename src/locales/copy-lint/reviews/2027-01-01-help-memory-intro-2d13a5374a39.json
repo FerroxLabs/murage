@@ -1,0 +1,55 @@
+{
+  "version": 1,
+  "reviewer": {
+    "kind": "agent",
+    "name": "help-memory-intro-copy-reader",
+    "account": "claude-fable-5-2, independent read-only copy read, verdict relayed by MAIN in r2117a"
+  },
+  "author": "cl-1029-joinprep",
+  "date": "2027-01-01",
+  "base": "ebf080669f99c29ce219118c5983de04d5a53ebe",
+  "scope": "Memory page Help intro in eight languages",
+  "strings": {
+    "en:ux.l4a.screen.bot.memory.intro": {
+      "text": "What {name} remembers between chats. Start fresh starts new sessions. Deleted and withdrawn information stays hidden.",
+      "en": "What {name} remembers between chats. Start fresh starts new sessions. Deleted and withdrawn information stays hidden.",
+      "verdict": "pass"
+    },
+    "de:ux.l4a.screen.bot.memory.intro": {
+      "text": "Was {name} zwischen Chats behält. „Neu anfangen“ startet neue Sitzungen. Gelöschte und zurückgezogene Informationen bleiben verborgen.",
+      "en": "What {name} remembers between chats. Start fresh starts new sessions. Deleted and withdrawn information stays hidden.",
+      "verdict": "pass"
+    },
+    "es:ux.l4a.screen.bot.memory.intro": {
+      "text": "Lo que {name} recuerda entre chats. Empezar de nuevo inicia nuevas sesiones. La información eliminada y retirada permanece oculta.",
+      "en": "What {name} remembers between chats. Start fresh starts new sessions. Deleted and withdrawn information stays hidden.",
+      "verdict": "pass"
+    },
+    "fr:ux.l4a.screen.bot.memory.intro": {
+      "text": "Ce que {name} retient entre les discussions. Repartir à zéro lance de nouvelles sessions. Les informations supprimées et retirées restent masquées.",
+      "en": "What {name} remembers between chats. Start fresh starts new sessions. Deleted and withdrawn information stays hidden.",
+      "verdict": "pass"
+    },
+    "hi:ux.l4a.screen.bot.memory.intro": {
+      "text": "{name} चैट के बीच क्या याद रखता है। नए सिरे से शुरू करने पर नए सत्र शुरू होते हैं। मिटाई गई और वापस ली गई जानकारी छिपी रहती है।",
+      "en": "What {name} remembers between chats. Start fresh starts new sessions. Deleted and withdrawn information stays hidden.",
+      "verdict": "pass"
+    },
+    "ja:ux.l4a.screen.bot.memory.intro": {
+      "text": "{name} がチャット間で記憶する内容です。「新しく始める」で新しいセッションを開始します。削除済みや撤回済みの情報は非表示のままです。",
+      "en": "What {name} remembers between chats. Start fresh starts new sessions. Deleted and withdrawn information stays hidden.",
+      "verdict": "pass"
+    },
+    "pt-br:ux.l4a.screen.bot.memory.intro": {
+      "text": "O que {name} lembra entre conversas. Começar do zero inicia novas sessões. Informações excluídas e retiradas continuam ocultas.",
+      "en": "What {name} remembers between chats. Start fresh starts new sessions. Deleted and withdrawn information stays hidden.",
+      "verdict": "pass"
+    },
+    "zh:ux.l4a.screen.bot.memory.intro": {
+      "text": "{name} 在聊天之间记住的内容。“重新开始”会启动新会话。已删除和已撤回的信息仍保持隐藏。",
+      "en": "What {name} remembers between chats. Start fresh starts new sessions. Deleted and withdrawn information stays hidden.",
+      "verdict": "pass"
+    }
+  },
+  "files": {}
+}

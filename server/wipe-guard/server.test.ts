@@ -12,6 +12,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { removeTempDirSync } from '../testing/cleanup.ts';
 import { GUARD_LIMITS, GuardProbes, startWipeGuardTurn, type GuardCardRequest, type GuardRequest, type GuardTurn, type GuardTurnOptions } from './server.ts';
 import { wipeBreaker } from '../wipe-breaker.ts';
+import { RootRegistry } from '../wipe/registry.ts';
+import { canonicalPath } from '../wipe/roots.ts';
 import type { GuardFile } from './guard-file.ts';
 
 // Stall only main-thread filesystem imports. Worker probes use Node's real fs.
@@ -91,6 +93,18 @@ describe('live turn exec callback', () => {
   it('returns client exit 10 on owner deny', async () => {
     const f = await fixture(); expect(await runClient(f.guard, f.request())).toEqual({ code: 10, stdout: '', stderr: '' }); expect(f.ask).toHaveBeenCalledTimes(1);
   });
+  it('asks the owner while the project list cannot be built, and stops asking once it is', async () => {
+    let broken = true; const registry = new RootRegistry();
+    registry.lazyBuild(() => { if (broken) throw Error('fixture list'); });
+    const f = await fixture(), other = join(f.parent, 'other'); mkdirSync(other);
+    const g = await fixture({ context: { project: f.root, cwd: f.parent, home: join(f.parent, 'home'), dataDir: join(f.parent, 'data'), registry } });
+    const request = () => g.request({ argv: ['-rf', '--', other], cwd: f.parent, targets: [other] });
+    g.ask.mockResolvedValue('allow');
+    expect((await send(g, request())).decision).toBe('allow');
+    expect(g.ask.mock.calls.map(([card]) => card.verdict)).toMatchObject([{ k: 'card', root: 'unknown' }]);
+    broken = false; registry.retryBuild();
+    expect((await send(g, request())).decision).toBe('allow'); expect(g.ask).toHaveBeenCalledTimes(1);
+  });
   it('returns other exit code when app is down, retaining a stale guard file', async () => {
     const f = await fixture(), stale = join(f.parent, 'stale.json'); writeFileSync(stale, JSON.stringify(f.data), { mode: 0o600 });
     await f.guard.end(); const result = await runClient(stale, f.request()); expect(result.code).not.toBe(0); expect(result.code).not.toBe(10); expect(f.ask).not.toHaveBeenCalled();
@@ -100,6 +114,12 @@ describe('live turn exec callback', () => {
     expect((await runClient(f.guard, r)).code).toBe(0); expect(f.ask).not.toHaveBeenCalled();
     expect((await runClient(f.guard, f.request())).code).toBe(10); expect(f.ask).toHaveBeenCalledTimes(1);
     expect((await send(f, r)).decision).toBe('deny'); expect(f.ask).toHaveBeenCalledTimes(1);
+  });
+  it('a yes covers the same target in another spelling, and no target beside it', async () => {
+    const f = await fixture(); expect(f.guard.approveOnce(f.request({ targets: [f.root, f.root + '/.'] }))).toBe(true);
+    expect((await send(f, f.request({ targets: [f.root] }))).decision).toBe('allow'); expect(f.ask).not.toHaveBeenCalled();
+    expect(f.guard.approveOnce(f.request({ targets: [f.root] }))).toBe(true);
+    expect((await send(f, f.request({ targets: [f.root, f.parent] }))).decision).toBe('deny'); expect(f.ask).toHaveBeenCalledTimes(1);
   });
   it('rejects a wrong token before asking the owner', async () => {
     const f = await fixture(); expect((await send(f, f.request({ token: randomUUID() }))).decision).toBe('deny'); expect(f.ask).not.toHaveBeenCalled();
@@ -151,7 +171,9 @@ describe('live turn exec callback', () => {
   });
   it('bounds completed requests and cannot evict replay protection within the turn', async () => {
     const f = await fixture();
-    for (let i = 0; i < GUARD_LIMITS.requests; i++) expect((await send(f, f.request({ argv: ['-f', 'ordinary-file'], targets: [] }))).decision).toBe('allow');
+    // On Windows the guard opens its own new pipe twice (sets who may use it, reads that back), and both count.
+    const requests = GUARD_LIMITS.requests - (process.platform === 'win32' ? 2 : 0);
+    for (let i = 0; i < requests; i++) expect((await send(f, f.request({ argv: ['-f', 'ordinary-file'], targets: [] }))).decision).toBe('allow');
     expect((await send(f)).decision).toBe('deny'); expect(f.ask).not.toHaveBeenCalled();
   });
   it('checks exact real argv and treats shell-looking operand strings literally', async () => {
@@ -166,7 +188,7 @@ describe('live turn exec callback', () => {
     expect((await send(f, f.request({ argv: ['-rf', '--', ...children.slice(0, 8)], targets: [f.root] }))).decision).toBe('allow');
     expect((await send(f, f.request({ argv: ['-rf', '--', ...nine], targets: [] }))).decision).toBe('deny');
     expect(f.ask).toHaveBeenCalledTimes(1); expect(f.ask.mock.calls[0]![0].verdict).toMatchObject({ root: 'project-root' });
-    expect(f.ask.mock.calls[0]![0].cardCommand).toContain(f.root);
+    expect(f.ask.mock.calls[0]![0].cardCommand).toContain(process.platform === 'win32' ? canonicalPath(f.root) : f.root);
   });
   it('counts a single child only if it is the entire nonempty protected root', async () => {
     const f = await fixture(), child = join(f.root, 'only'); mkdirSync(child);
@@ -297,7 +319,7 @@ describe('review regressions', () => {
       expect(wipeBreaker(f.ask.mock.calls[0][0].cardCommand, { ...f.options.context, cwd: f.parent })).not.toBeNull();
     });
   it('client retries a refused connection until a late app socket appears', async () => {
-    const f = await fixture(), late = join(dirname(f.guard.file), 'late.sock');
+    const f = await fixture(), late = process.platform === 'win32' ? `\\\\.\\pipe\\murage-wipe-${randomUUID().replaceAll('-', '')}` : join(dirname(f.guard.file), 'late.sock');
     writeFileSync(f.guard.file, JSON.stringify({ ...f.data, socket: late }));
     const listener = createServer(peer => { peer.once('data', bytes => { const r = JSON.parse(bytes.toString()); peer.end(JSON.stringify({ id: r.id, decision: 'allow' }) + '\n'); }); });
     const result = runClient(f.guard, f.request());

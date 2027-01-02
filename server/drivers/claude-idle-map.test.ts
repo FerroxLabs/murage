@@ -75,23 +75,18 @@ async function turn(owner: Owner, threadId: string, extra: Partial<SendTurnInput
   return { ...dump, sessionId: started.sessionId };
 }
 
-it("while active only one idle spare is kept per engine kind: the most recently used thread", async () => {
+it("every chat keeps its own engine: three chats on two instances, each one's next message runs on the engine that answered it", async () => {
   vi.stubEnv("MURAGE_WARM_POOL_BUDGET_MB", "100000"); vi.stubEnv("MURAGE_WARM_POOL_MIN_FREE_MB", "0");
   const one = await create(), two = await create();
-  const a = await turn(one, "drv-a");
-  const b = await turn(two, "drv-b");
-  const c = await turn(two, "drv-c");
-  await expect.poll(() => alive(a.pid) || alive(b.pid), { timeout: 10_000 }).toBe(false);
-  expect(alive(c.pid)).toBe(true);
-  const resumed = await turn(one, "drv-a", { resumeCursor: a.sessionId });
-  expect(resumed.pid).not.toBe(a.pid);
-  expect(resumed.argv[resumed.argv.indexOf("--resume") + 1]).toBe(a.sessionId);
-});
+  const first = [await turn(one, "drv-a"), await turn(two, "drv-b"), await turn(two, "drv-c")];
+  const next = [await turn(one, "drv-a", { resumeCursor: first[0]!.sessionId }), await turn(two, "drv-b", { resumeCursor: first[1]!.sessionId }), await turn(two, "drv-c", { resumeCursor: first[2]!.sessionId })];
+  expect(next.map(t => t.pid)).toEqual(first.map(t => t.pid));
+}, 40_000);
 
-it("a background turn releases its engine as soon as it finishes", async () => {
+it("a background turn in a chat nobody uses releases its engine as soon as it finishes", async () => {
   vi.stubEnv("MURAGE_WARM_POOL_BUDGET_MB", "100000"); vi.stubEnv("MURAGE_WARM_POOL_MIN_FREE_MB", "0");
   const owner = await create();
-  const a = await turn(owner, "drv-a", { background: true });
+  const a = await turn(owner, "drv-unused", { background: true });
   await expect.poll(() => alive(a.pid), { timeout: 10_000 }).toBe(false);
 });
 

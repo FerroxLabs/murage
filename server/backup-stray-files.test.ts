@@ -15,11 +15,12 @@ import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 import * as encryption from "./installation-backup-encryption.ts";
 import { classifyDataDirEntry, classifyDataDirEntryForBackup, DATA_DIR_ENTRIES, DATA_DIR_PATTERNS } from "./data-dir-inventory.ts";
+import { LimitStateStore } from "./limit-state.ts";
 import { withOfflineInstallation } from "./installation-database-snapshot.ts";
 import { stageInstallationStateWhileOwned } from "./installation-state-snapshot.ts";
 import { inventoryFidelity } from "./installation-fidelity-snapshot.ts";
 import { writeEncryptedInstallationBackup, restoreEncryptedInstallationNew } from "./installation-encrypted-backup.ts";
-import { backupFixture, testAgeKeys, optionalBackupAgeUnavailable } from "./testing/backup-fixture.ts";
+import { backupFixture, testAgeKeys, optionalBackupAgeUnavailable, passThroughWindowsBackup } from "./testing/backup-fixture.ts";
 import { removeTempDirSync } from "./testing/cleanup.ts";
 import { backupSkippedLines } from "../shared/backup-skipped.mjs";
 
@@ -121,6 +122,18 @@ it("the skipped-item wording never says the current file is backed up and has on
   expect(text).not.toMatch(/current file is backed up|older copy of a settings file/);
 });
 
+it("does not list a local engine reset time as lost owner work", async () => {
+  const f = backupFixture();
+  try {
+    new LimitStateStore(() => f.data).record("engine", null, Date.now());
+    await withOfflineInstallation(f.data, async installation => {
+      const stage = await stageInstallationStateWhileOwned(installation, f.parent);
+      expect(stage.manifest.files.map(item => item.path)).not.toContain("limit-state.json");
+      expect(stage.manifest.skipped ?? []).toEqual([]);
+    });
+  } finally { f.db.close(); removeTempDirSync(f.parent); }
+});
+
 // 1.0.9 Sentinel: DATA_DIR/health holds rebuildable runtime metadata. A capture with it present completes, stores none of it,
 // reports it as an intentional exclusion with its own reason, and never lists it among the unrecognised items.
 it("a present health metadata root is left out intentionally: capture completes, nothing stored, not listed as unrecognised", async () => {
@@ -151,6 +164,7 @@ it("a present health metadata root is left out intentionally: capture completes,
 // run; only the age process is a pass-through (as gh50-backup-1024.test.ts), so no fixture tool is needed.
 it("a VM workspace (vm-home, vm-homes) is left out and listed: the encrypted backup completes and its restore writes none of it", async () => {
   const f = backupFixture();
+  const restoreTransport = await passThroughWindowsBackup();
   const encrypt = vi.spyOn(encryption, "encryptBackupStream").mockImplementation(async (_tool, _recipient, input, output) => { await pipeline(input, createWriteStream(output)); return undefined as never; });
   const decrypt = vi.spyOn(encryption, "decryptBackupFile").mockImplementation(async (_tool, _identity, input, output) => { copyFileSync(input, output); return undefined as never; });
   try {
@@ -167,6 +181,7 @@ it("a VM workspace (vm-home, vm-homes) is left out and listed: the encrypted bac
     expect(refused).toBeNull();
     const coverage = (saved as unknown as { coverage?: { components: Array<{ path: string; status: string; reason: string }> } }).coverage;
     for (const name of ["vm-home", "vm-homes"]) expect(coverage?.components.find(item => item.path === name), name).toEqual({ path: name, status: "excluded", reason: DATA_DIR_ENTRIES[name]!.why });
+    expect.soft(backupSkippedLines(saved!.skipped).join(" ")).toContain("Local VM folders");
     const restored = join(f.parent, "restored");
     await restoreEncryptedInstallationNew(restored, archive, saved!.sha256, keys);
     expect(existsSync(join(restored, "bots.json"))).toBe(true);
@@ -174,7 +189,7 @@ it("a VM workspace (vm-home, vm-homes) is left out and listed: the encrypted bac
     for (const file of walk(restored)) expect(readFileSync(file).includes(canary), file).toBe(false);
     expect(readFileSync(join(f.data, "vm-home", ".browser-profiles", "chromium", "Cookies"), "utf8")).toBe(canary);
     expect(readFileSync(join(f.data, "vm-homes", "0123456789abcdef", "user-document.txt"), "utf8")).toBe("persistent user work");
-  } finally { encrypt.mockRestore(); decrypt.mockRestore(); f.db.close(); removeTempDirSync(f.parent); }
+  } finally { restoreTransport(); encrypt.mockRestore(); decrypt.mockRestore(); f.db.close(); removeTempDirSync(f.parent); }
 }, 120_000);
 
 // 1.0.26 q1026-lastreds: P09 Export keeps project-exports/<project>.json, the path and this disk's device and inode numbers of the hidden
@@ -183,6 +198,7 @@ it("a VM workspace (vm-home, vm-homes) is left out and listed: the encrypted bac
 // none of it back, and the live record stays for the next export. Same pass-through age process as the VM workspace test above.
 it("a project export's unfinished-folder record is left out as local to this computer and never restored", async () => {
   const f = backupFixture();
+  const restoreTransport = await passThroughWindowsBackup();
   const encrypt = vi.spyOn(encryption, "encryptBackupStream").mockImplementation(async (_tool, _recipient, input, output) => { await pipeline(input, createWriteStream(output)); return undefined as never; });
   const decrypt = vi.spyOn(encryption, "decryptBackupFile").mockImplementation(async (_tool, _identity, input, output) => { copyFileSync(input, output); return undefined as never; });
   try {
@@ -202,5 +218,5 @@ it("a project export's unfinished-folder record is left out as local to this com
     expect(existsSync(join(restored, "project-exports"))).toBe(false);
     for (const file of walk(restored)) expect(readFileSync(file).includes(marker), file).toBe(false);
     expect(JSON.parse(readFileSync(join(f.data, "project-exports", "fixture-project.json"), "utf8")).path).toBe(marker);
-  } finally { encrypt.mockRestore(); decrypt.mockRestore(); f.db.close(); removeTempDirSync(f.parent); }
+  } finally { restoreTransport(); encrypt.mockRestore(); decrypt.mockRestore(); f.db.close(); removeTempDirSync(f.parent); }
 }, 120_000);

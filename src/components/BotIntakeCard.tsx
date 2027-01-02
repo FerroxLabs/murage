@@ -1,10 +1,12 @@
 import { imeComposing } from "@/lib/composer-enter";
 import { useEffect, useRef, useState } from "react";
-import { AlertTriangle, BookOpen, Sparkles, X } from "lucide-react";
+import { AlertTriangle, BookOpen, X } from "lucide-react";
 
 import { api, useStore, type Bot, type BotAnnouncement } from "@/state/store";
 import { fromAnswer } from "@/state/answer-tag";
 import { cn } from "@/lib/cn";
+import { botSettingsWord } from "./settings/bot-settings-words";
+import { Button } from "./ui/Button";
 import {
   invalidateSkillCount,
   setSkillCount,
@@ -439,6 +441,7 @@ function IntakeQuestion({
  *  behind it — and waits. Setup stops being something that ambushes a bot and
  *  becomes something you deliberately ask for, having read what it costs. */
 export function BotSetupAction({ bot }: { bot: Bot }) {
+  const { dispatch } = useStore();
   const skillCount = useSkillCount(bot.id, api);
   const [open, setOpen] = useState(false);
   const [acknowledged, setAcknowledged] = useState(false);
@@ -454,36 +457,25 @@ export function BotSetupAction({ bot }: { bot: Bot }) {
   const unavailable = skillCount === -1;
 
   if (!open) {
+    const instructions = bot.description?.trim().split(/\r?\n/, 3).join("\n") ?? "";
     return (
-      <div className="rounded-xl bg-card p-4">
-        <div className="flex items-center justify-between gap-4">
-          <div className="min-w-0">
-            <div className="text-[15px] font-medium text-ink">What is this bot for?</div>
-            <div className="mt-0.5 text-[13px] text-ink-secondary">
-              {checking ? `Checking what ${bot.name} already has…` : unavailable ? `Could not read ${bot.name}'s skills. Retry the check before starting setup.` : warns
-                ? `Say what you want ${bot.name} for and pick a specialist profile or skills to match. ${bot.name} is already set up, so this will say what it would change first.`
-                : `Say what you want ${bot.name} for and pick a specialist profile or skills to match.`}
-            </div>
-          </div>
-          <button
-            type="button"
-            disabled={checking}
-            onClick={() => {
-              if (checking) return;
-              if (unavailable) {
-                invalidateSkillCount(bot.id);
-                return;
-              }
-              setOpen(true);
-              setAcknowledged(!warns);
-            }}
-            className="shrink-0 rounded-lg border border-hairline/50 bg-control px-3 py-2 text-[13px] text-ink hover:bg-raised disabled:cursor-wait disabled:opacity-50"
-          >
-            <span className="inline-flex items-center gap-1.5">
-              <Sparkles size={14} />
-              {checking ? "Checking setup…" : unavailable ? "Retry skill check" : "Set up"}
-            </span>
-          </button>
+      <div className="lk-card bot-purpose p-4">
+        <h2 className="text-[13px] text-ink-secondary">{botSettingsWord("purpose", { name: bot.name })}</h2>
+        {instructions && <p className="mt-1.5 line-clamp-3 whitespace-pre-line break-words text-base text-ink">{instructions}</p>}
+        <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+          <p className="min-w-[min(100%,14rem)] flex-1 text-[13px] text-ink-secondary">
+            {checking ? `Checking what ${bot.name} already has…` : unavailable ? `Could not read ${bot.name}'s skills. Retry the check before starting setup.`
+              : instructions ? botSettingsWord("instructionPreview") : botSettingsWord("purposeEmpty")}
+          </p>
+          <Button disabled={checking} onClick={() => {
+            if (checking) return;
+            if (unavailable) { invalidateSkillCount(bot.id); return; }
+            setOpen(true);
+            setAcknowledged(!warns);
+          }}>{checking ? "Checking setup…" : unavailable ? "Retry skill check" : botSettingsWord("setUp")}</Button>
+          <Button onClick={() => dispatch({ type: "toggleSettings", open: true, botId: bot.id, intent: { section: "identity", anchor: "bot-setting-instructions" } })}>
+            {botSettingsWord("editInstructions")}
+          </Button>
         </div>
       </div>
     );

@@ -15,7 +15,7 @@ vi.hoisted(() => vi.resetModules());
 vi.mock("node:child_process", () => native);
 // This suite simulates Windows on POSIX; the real Windows process hook is installed only on Windows.
 vi.mock("../shared/win-hide-child-process.mjs", () => ({ withHideInherit: <T,>(options: T) => options }));
-vi.mock("./env-path.ts", () => ({ resolveCliSpawn: (command: string, args: string[]) => ({ command, args }) }));
+vi.mock("./env-path.ts", async importOriginal => ({ ...await importOriginal<typeof import("./env-path.ts")>(), resolveCliSpawn: (command: string, args: string[]) => ({ command, args }) }));
 // The Windows job object is the engine-exclusion addon's (no PowerShell supervisor any more, murage-releases #1).
 const addon = vi.hoisted(() => ({ jobCreate: vi.fn(), jobAssign: vi.fn(), jobClose: vi.fn(), jobStop: vi.fn(), processes: vi.fn(), dropShutdownPrivileges: vi.fn(() => ({ ok: true })) }));
 // `present: false` is a build without the addon (engineJob then keeps the taskkill route).

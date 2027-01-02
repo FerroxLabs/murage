@@ -145,6 +145,7 @@ posixOnly("SC1 a write lock during a room turn's setup", () => {
     await expect.poll(() => turnRows(room.threadId).filter(row => row.turn_id.startsWith("room-setup:")).map(row => row.outcome), { timeout: 10_000 }).toEqual(["setup-failed"]);
     // the member's failure card is written once the lock is released, not lost to the lock that outlasted the wait
     await expect.poll(() => failureCards(room.threadId).filter(name => name.startsWith("error: ")), { timeout: 15_000 }).toHaveLength(1);
+    await expect.poll(() => failureCards(room.threadId), { timeout: 10_000 }).toEqual([expect.stringMatching(/^error: /), expect.stringMatching(/^Setuplong could not answer: /)]);
     // and it was the 30 s timeout path that wrote it (the handling did not win the lock in the owner line), not a late win after the release
     expect(readFileSync(fixture.info.logPath, "utf8")).toContain(`room setup failure handling on thread ${room.threadId} did not win the write lock`);
   }, 120_000);

@@ -14,6 +14,7 @@ import { ensureScope } from "./policy.ts";
 import { createGepaCallLedger } from "./gepa-ledger.ts";
 import { ownerMemoryTicket } from "./authority.ts";
 import { forgetMemory } from "./forget.ts";
+import { memoryRevocationIdle } from "./memory-revocation.ts";
 import { mergeDestinationMemoryDeletions, mergeOriginalMemoryDeletions, pauseRestoredMemory } from "./restore.ts";
 import { inspectInstallationDatabase } from "../installation-database-snapshot.ts";
 import { stopWalMaintenance } from "../wal-maintenance.ts";
@@ -27,12 +28,14 @@ function seed() {
   const work=claimMemoryJob("worker")!;publishMemoryWork(work,"worker",captureWork(work));
   return {work,id:String(database().prepare("SELECT id FROM memory_records").get()!.id)};
 }
-it("forgets derivatives, revokes disclosures and excludes future publications",()=>{
+it("forgets derivatives, revokes disclosures and excludes future publications",async()=>{
   const {work,id}=seed();const db=database();
   db.prepare("INSERT INTO memory_records SELECT 'derived',1,scope_id,kind,text,assertion,state,owner_pinned,valid_from,valid_to,supersedes_id,created_at FROM memory_records WHERE id=?").run(id);
   db.prepare("INSERT INTO memory_derivations VALUES(?,1,'derived',1)").run(id);
   db.prepare("INSERT INTO memory_disclosures VALUES('bundle','thread','driver','native',?,'[]','[]',0,0,20,'delivered',1)").run(JSON.stringify([{id:"derived",version:1}]));
   expect(forgetMemory(ownerMemoryTicket(),{kind:"source",id:work.sourceId})).toMatchObject({status:"excluded",derivedCleanup:"pending"});
+  expect(db.prepare("SELECT state FROM memory_sources WHERE id=?").get(work.sourceId)?.state).toBe("deleted");
+  await memoryRevocationIdle();
   expect(db.prepare("SELECT count(*) AS n FROM memory_records WHERE state='deleted'").get()?.n).toBe(2);
   expect(db.prepare("SELECT state FROM memory_disclosures").get()?.state).toBe("revoked");
 });

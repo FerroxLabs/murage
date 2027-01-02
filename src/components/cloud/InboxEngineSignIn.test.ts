@@ -97,3 +97,13 @@ describe("a bot never sees a sign-in code or a sign-in button", () => {
     expect(read("../../../server/index.ts")).not.toMatch(/BotSignInOffer|EngineSignInGuide|engine-login-view/);
   });
 });
+
+it("uses the advertised native default when switching after sign-in", async () => {
+  const models = { default: "opus", options: [{ id: "opus", selectionId: "claude@opus" }] };
+  let saved;
+  await switchBotEngine("e", "claudeAgent", async (path, init) => {
+    if (path === "/api/instances") return { instances: [{ instanceId: "other", driverKind: "claudeAgent", snapshot: { state: "available" }, models }] };
+    saved = JSON.parse(String(init?.body)).modelSelection;
+  });
+  expect(saved).toEqual({ instanceId: "other", model: "claude@opus" });
+});

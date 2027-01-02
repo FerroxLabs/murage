@@ -208,6 +208,7 @@ export function SidebarPhoneStatusButton({
       title={status.label}
       aria-label={status.label}
       data-phone-status={kind}
+      data-phone-unpaired={n === 0 && (kind === "unpaired" || kind === "off") || undefined}
       data-sidebar-density={density}
       className={rail ? "sb-ib" : "sb-phone"}
     >

@@ -27,7 +27,10 @@
 // 1.0.19 EP B2 / S134 4.3: add only the per-turn unavailable-browser context.
 // Every other field remains the base capture; see CHANGED-EXPECTATIONS.md in the integration evidence.
 //
-// Regenerate on a base checkout with ENGINE_DISPATCH_WRITE=<file>.
+// 1.0.29: a warm process keeps its launch argv. The rewind starts a fresh
+// session with quoted history, then eviction and restart resume that session.
+// The note universe includes the source forms of four recorded statements.
+// Compare a base capture with ENGINE_DISPATCH_WRITE=<file>.
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
@@ -38,6 +41,7 @@ import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
 import { removeTempDir, waitForExit } from "./testing/cleanup.ts";
 import { freePortBlock } from "./testing/ports.ts";
+import { redactSecretsInText } from "../shared/redact.ts";
 
 const SERVER_DIR = dirname(fileURLToPath(import.meta.url));
 const FAKE_CLAUDE = join(SERVER_DIR, "testing", "fake-claude-cli.ts");
@@ -123,8 +127,9 @@ posixOnly("what the engine is handed (lane E dispatch golden)", () => {
       instances: { claude: { driver: "claudeAgent", environment: { FAKE_CLAUDE_MODE: "happy", FAKE_CLAUDE_DUMP: dump, FAKE_CLAUDE_DUMP_EACH_TURN: "1", FAKE_CLAUDE_STATE: join(home, "fake-state") }, config: { cli: FAKE_CLAUDE } } },
     }));
     let child: ChildProcess | undefined;
-    let stderr = "";
     const start = async () => {
+      let startupOutput = "";
+      const captureStartup = (chunk: Buffer) => { startupOutput = (startupOutput + chunk).slice(-6_000); };
       // Carry the fake-engine test override into this child process (the native cage has its own suite).
       child = spawn(process.execPath, ["--import", "data:text/javascript," + encodeURIComponent("process.env.NODE_ENV='test';globalThis[Symbol.for('murage.hostPower.testUnwrapped')]=true;"), join(SERVER_DIR, "index.ts")], {
         windowsHide: true,
@@ -132,15 +137,21 @@ posixOnly("what the engine is handed (lane E dispatch golden)", () => {
         env: {
           ...(process.env.PATH ? { PATH: process.env.PATH } : {}),
           HOME: home, USERPROFILE: home, TZ: "UTC",
+          // Fill a fixed warm pool with the fixture conversations on every runner.
+          MURAGE_WARM_POOL_BUDGET_MB: "768", MURAGE_WARM_POOL_MIN_FREE_MB: "0",
           MURAGE_PORT: String(port), MURAGE_WEBHOOK_PORT: String(port + 1), MURAGE_DEV_DESKTOP_SECRET: SECRET,
         },
         stdio: ["ignore", "pipe", "pipe"],
       });
-      child.stderr!.on("data", (chunk) => (stderr += chunk));
+      child.stdout!.on("data", captureStartup);
+      child.stderr!.on("data", captureStartup);
       const deadline = Date.now() + 40_000;
       for (;;) {
         try { if ((await fetch(`${base}/api/health`)).ok) return; } catch { /* not up yet */ }
-        if (Date.now() > deadline) throw new Error(`server never came up. stderr:\n${stderr}`);
+        if (child.exitCode !== null || child.signalCode !== null || Date.now() > deadline) {
+          const output = redactSecretsInText(startupOutput.replaceAll(SECRET, "[proof]"));
+          throw new Error(`server never came up (exit=${child.exitCode}, signal=${child.signalCode}):\n${output}`);
+        }
         await new Promise((resolve) => setTimeout(resolve, 150));
       }
     };

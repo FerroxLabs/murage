@@ -405,7 +405,7 @@ export { RESEND_OFFER_LINE, OUTSIDE_INPUT_REFUSED_LINE };
  * every refusal that is not about repeating a send. */
 export function turnRefusedSignInLine(engine: string, kind: TurnRefusedKind): string | undefined {
   if (kind !== "after-submission" && kind !== "after-submission-uncertain") return undefined;
-  return `${engine} needs you to sign in again, so Murage did not send your message again. Sign in to ${engine} in Settings, Models & engines, then send it again.`;
+  return `${engine} needs you to sign in again, so Murage did not send your message again. Sign in to ${engine} in Settings, then send it again.`;
 }
 /** Outside input: a webhook, channel or app trigger (index.ts startTurn automationSource), never the owner's own text or routine. */
 export function isOutsideInputSource(source: unknown): boolean {

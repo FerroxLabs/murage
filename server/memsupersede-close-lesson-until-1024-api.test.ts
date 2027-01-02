@@ -17,6 +17,7 @@ import { raiseLevel } from './testing/raise-level.ts';
 
 let fixture: VerificationServer;
 let headers: Record<string, string>;
+const goalId = 'goal-memsupersede-close';
 async function api(method: string, path: string, body?: unknown) {
   const response = await fetch(fixture.info.url + path, {
     method, headers: { ...headers, 'content-type': 'application/json' },
@@ -100,6 +101,10 @@ beforeAll(async () => {
     const cfg = JSON.parse(fs.readFileSync(file,'utf8'));
     cfg.instances.memsupersede = {driver:'fakeLateTerminal',environment:{FAKE_LATE_MEMORY_MCP:'1'}};
     fs.writeFileSync(file,JSON.stringify(cfg));
+    // Plant the legacy goal before the server starts its own writers.
+    const {database} = await import(${JSON.stringify(new URL('./database.ts', import.meta.url).href)});
+    database().prepare("INSERT INTO project_goals (id, group_id, title, criteria, state, created_at, started_at) VALUES (?, 'memsupersede-close', ?, ?, 'awaiting_signoff', ?, ?)")
+      .run(${JSON.stringify(goalId)}, 'Fixture launch review', JSON.stringify([{id:'k1',text:'The review is written',setBy:'owner',proposed:false,met:true}]), Date.now(), Date.now());
   ` });
   const proof = await (await fetch(fixture.info.url + '/api/desktop-secret')).json() as { secret: string };
   headers = { 'x-murage-surface': 'desktop', 'x-murage-surface-secret': proof.secret };
@@ -120,12 +125,6 @@ it('W-UNTIL-CLOSE-LESSON-HTTP a close lesson 1.0.25 stored with `until` ends at 
   expect((await api('POST', '/api/groups/memsupersede-close/messages', { text: quote })).status, 'setup: the owner\'s line').toBeLessThan(300);
   await expect.poll(async () => ((await api('GET', `/api/threads/${threadId}/messages?limit=50`)).body?.messages ?? []).some((message: any) => message.text === 'Project summary: done.'), { timeout: 60000, interval: 250 }).toBe(true);
   await expect.poll(async () => (await api('GET', '/api/bots')).body.bots.find((entry: any) => entry.id === leadId)?.busy === true, { timeout: 30000 }).toBe(false);
-  // an old goal waiting for sign-off, as 1.0.25 left it (1.0.26 makes no goal: POST project/goals is refused, :31925)
-  const goalId = 'goal-memsupersede-close';
-  { const db = new DatabaseSync(join(fixture.info.dataDir, 'messages.db')); try {
-    db.prepare("INSERT INTO project_goals (id, group_id, title, criteria, state, created_at, started_at) VALUES (?, 'memsupersede-close', 'Fixture launch review', ?, 'awaiting_signoff', ?, ?)")
-      .run(goalId, JSON.stringify([{ id: 'k1', text: 'The review is written', setBy: 'owner', proposed: false, met: true }]), Date.now(), Date.now());
-  } finally { db.close(); } }
   const goalRow = () => read("SELECT state, revision FROM project_goals WHERE id=?", goalId).map(row => ({ ...row }));
   const lessons = () => read("SELECT admission_key FROM room_requests WHERE group_id='memsupersede-close' AND admission_key LIKE 'goal-close-lesson:%'");
   const ready = (await api('GET', '/api/groups/memsupersede-close/project')).body.goal;

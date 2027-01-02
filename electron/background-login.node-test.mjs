@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync,readFileSync,readdirSync,writeFileSync } from "node:fs";
+import { mkdtempSync,readFileSync,readdirSync,unlinkSync,writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, win32 } from "node:path";
 import { applyLoginProfileArguments,createBackgroundLogin,desktopExecArgument } from "./background-login.mjs";
@@ -30,7 +30,7 @@ function windowsFixture({items=[],failWrite=false,rawResponse}={}){
     if(options.openAtLogin){const separator=options.args.indexOf("--"),args=separator>=0?options.args.slice(separator+1):options.args.filter(arg=>!arg.startsWith("--"));current.push({name:options.name,path:options.path,args,scope:"user",enabled:options.enabled});}
   }};
   const provider=createBackgroundLogin({platform:"win32",installed:true,primaryProfile:false,profileDir:WINDOWS_PROFILE,userDataDir:WINDOWS_USER_DATA,executable:WINDOWS_EXE,app});
-  return {provider,writes,reads,items:()=>structuredClone(current)};
+  return {provider,writes,reads,items:()=>structuredClone(current),replace:items=>{current=items;}};
 }
 test("Windows confirms the exact enabled named user entry even when legacy openAtLogin is false",async()=>{
   const f=windowsFixture();assert.equal(f.provider.read().openAtLogin,false);assert.equal(f.writes.length,0);
@@ -104,4 +104,91 @@ test("macOS reads SMAppService status alone: Electron 43 reports the Windows-onl
   assert.equal(provider.read().openAtLogin,true);
   await provider.write(false);
   assert.equal(provider.read().openAtLogin,false);
+});
+
+function desktop(t,platform){
+  if(platform==="win32"){
+    const f=windowsFixture();
+    return {login:f.provider,writes:f.writes,entry:f.items,change:state=>f.replace(state==="removed"?[]:[launchItem({enabled:state==="approved"})])};
+  }
+  if(platform==="darwin"){
+    let status="not-registered";
+    const app={getLoginItemSettings:()=>({status,openAtLogin:status==="enabled"}),
+      setLoginItemSettings:({openAtLogin})=>{status=openAtLogin?"requires-approval":"not-registered";}};
+    return {login:createBackgroundLogin({platform,app,installed:true,primaryProfile:true,profileDir:"/fixture/profile"}),
+      entry:()=>status,change:state=>{status=state==="removed"?"not-registered":state==="approved"?"enabled":"requires-approval";}};
+  }
+  const root=mkdtempSync(join(tmpdir(),"murage-signin-"));t.after(()=>safeWipeSync(root));
+  const login=createBackgroundLogin({platform,installed:true,profileDir:join(root,"profile"),userDataDir:join(root,"user"),executable:"/opt/Murage",autostartDir:root});
+  const file=()=>join(root,readdirSync(root)[0]),entry=()=>readdirSync(root).map(name=>readFileSync(join(root,name),"utf8"));
+  return {login,file,entry,change:state=>state==="removed"?unlinkSync(file()):writeFileSync(file(),entry()[0]+"X-GNOME-Autostart-enabled="+(state==="approved")+"\n")};
+}
+
+function startup(t,platform="linux",os=desktop(t,platform)){
+  const state={...os,startupRoutine:"none",freshInstall:true};
+  let stored={};
+  state.launch=()=>createBackgroundLifecycle({platform,login:state.login,window:()=>null,expectPhones:!state.freshInstall,
+    loadPreferences:()=>stored,savePreferences:value=>{stored=value;},
+    automationStatus:async()=>({paused:false,startupRoutine:state.startupRoutine,freshInstall:state.freshInstall,hasRoutines:state.startupRoutine!=="none"})});
+  return state;
+}
+for(const platform of ["linux","darwin","win32"])for(const action of ["disabled","approved","removed","removed later","unchanged","already disabled","already approved"])
+test(`A2 ${platform} ${action} at last deletion and second routine`,async t=>{
+  const f=startup(t,platform),existing=action.startsWith("already"),choice=action.replace("already ","");
+  if(existing){await f.login.write(true);f.change(choice);}
+  const writes=t.mock.method(f.login,"write").mock;
+  const first=f.launch();f.startupRoutine="enabled";await first.refresh();
+  assert.equal(first.status().loginNotice,existing?undefined:platform==="darwin"?"approval":"enabled");
+  if(f.writes)assert.equal(f.writes.length,1);
+  if(!existing)assert.equal(f.login.read().openAtLogin,platform!=="darwin");
+  if(!existing&&["approved","disabled","removed"].includes(action))f.change(action);
+  const entry=f.entry();f.startupRoutine="none";await first.refresh();
+  assert.deepEqual(f.entry(),entry);
+  assert.equal(f.login.read().openAtLogin,choice==="approved"||["unchanged","removed later"].includes(action)&&platform!=="darwin");
+  assert.equal(first.status().loginNotice,undefined);assert.equal(first.status().loginUndecided,false);first.dispose();
+  if(existing||action==="removed later")f.change("removed");
+  const kept=f.entry(),next=f.launch();f.startupRoutine="enabled";await next.refresh();
+  assert.deepEqual(f.entry(),kept);
+  assert.equal(writes.callCount(),existing?0:1);
+  assert.equal(next.status().loginNotice,undefined);next.dispose();
+});
+
+test("A2 Linux creates a real login file, honors Hidden and removes it on Undo",async t=>{
+  const f=startup(t);f.startupRoutine="enabled";
+  const first=f.launch();await first.refresh();assert.equal(f.entry().length,1);
+  await first.update({startAtLogin:false});assert.deepEqual(f.entry(),[]);first.dispose();
+  await f.login.write(true);
+  const hidden=f.entry()[0].replace("Hidden=false","Hidden=true");
+  writeFileSync(f.file(),hidden);
+  const second=startup(t,"linux",{login:f.login});second.startupRoutine="enabled";
+  const next=second.launch();await next.refresh();assert.deepEqual(f.entry(),[hidden]);next.dispose();
+});
+
+const empty={enabled:true,devices:[]},paired={enabled:true,devices:[{id:"phone"}]};
+for(const reason of ["routine","phone"])for(const upgrade of [true,false])
+test(`A2 Linux ${upgrade?"upgrade after on then off only offers on first":"keeps dismissed login after last"} ${reason}`,async t=>{
+  const f=startup(t);f.freshInstall=!upgrade;
+  if(upgrade){await f.login.write(true);await f.login.write(false);}
+  const first=f.launch();await first.refresh();first.observePhones(empty);
+  if(reason==="routine")f.startupRoutine="enabled";else first.observePhones(paired);
+  await first.refresh();
+  if(upgrade)assert.deepEqual([f.entry(),first.status().loginNotice],[[],"offer"]);
+  else{assert.equal(f.entry().length,1);await first.update({dismissLoginNotice:true});}
+  first.dispose();f.freshInstall=false;
+  const next=f.launch();await next.refresh();assert.equal(next.status().loginNotice,undefined);
+  if(upgrade)assert.deepEqual(f.entry(),[]);
+  else{
+    next.observePhones({...empty,error:"unavailable"});await next.refresh();assert.equal(f.login.read().openAtLogin,true);
+    next.observePhones(paired);f.startupRoutine="enabled";await next.refresh();
+    if(reason==="routine")next.observePhones(empty);else f.startupRoutine="none";
+    await next.refresh();assert.equal(f.login.read().openAtLogin,true);assert.equal(next.status().loginUnused,false);
+    f.startupRoutine="none";next.observePhones(empty);await next.refresh();
+    assert.equal(f.login.read().openAtLogin,true);assert.equal(next.status().loginUnused,true);
+    await next.update({startAtLogin:false});
+    assert.deepEqual([f.login.read().openAtLogin,f.entry().length],[false,0]);
+    await next.update({startAtLogin:true});next.observePhones(paired);next.observePhones(empty);await next.refresh();
+    assert.equal(f.login.read().openAtLogin,true);
+    assert.equal(f.entry().length,1);
+  }
+  next.dispose();
 });

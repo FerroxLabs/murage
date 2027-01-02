@@ -15,9 +15,8 @@
     "resolveJsonModule": true,
     "types": ["node", "vite/client"],
     "noEmit": true,
-    "baseUrl": "../..",
     "paths": {
-      "@/*": ["src/*"]
+      "@/*": ["../../src/*"]
     }
   },
   "include": [".", "../../src/types/muragebox.d.ts", "../flux-stream-sim", "../../shared/flux-stream-contract.ts"]

@@ -13,6 +13,7 @@ import { enableAgentsMailbox, heldAgents } from "./held-agents.ts";
 // in a per-turn credential file; this puts them back into the agents server's
 // env, as the proxy resolves them for this turn.
 import { withTurnSecrets } from "../../server/testing/fixture-dump.ts";
+import { fixtureOwnerShellSource } from "../../server/testing/owner-shell-fixture.ts";
 
 interface VerificationServer {
   info: { url: string; pid: number; dataDir: string; logPath: string };
@@ -37,7 +38,7 @@ async function proof() {
 const state = async () => (await api("/api/bots?messages=0")).bots.find((bot: any) => bot.id === botId);
 test.beforeAll(async () => {
   const { launchVerificationServer } = await import(new URL("../../scripts/control-murage.ts", import.meta.url).href);
-  fixture = await launchVerificationServer(process.env, undefined, { instrumentationSource: enableAgentsMailbox() });
+  fixture = await launchVerificationServer(process.env, undefined, { instrumentationSource: enableAgentsMailbox(fixtureOwnerShellSource) });
   try {
     await proof();
     const models = (await api("/api/instances")).instances.find((item: any) => item.instanceId === "verification").models.options;
@@ -67,7 +68,7 @@ test("selected report survives Inbox historical navigation, download and same-pr
   //   await (await openSidebar(page)).getByRole("button", { name: /^Joined proof bot/ }).first().click();
   await (await openSidebar(page)).getByText("Joined proof bot", { exact: true }).first().click();
   await choose(page, "Report A", first);
-  await expect(page.getByRole("button", { name: /^Thread model:/ })).toHaveAttribute("aria-label", `Thread model: ${modelLabel} · Verification fixture subscription`); // the model, and who pays for it
+  await expect(page.getByRole("button", { name: /^Thread model:/ })).toHaveAttribute("aria-label", `Thread model: ${modelLabel} · Verification fixture plan`); // the model, and who pays for it
   // 1.0.4 SL-K K1: a chat with no pick of its own follows its bot's model.
   { const bot = await state(); expect(bot.tasks.find((task: any) => task.threadId === first).modelSelection).toBeUndefined(); expect(bot.modelSelection).toMatchObject({ instanceId: "verification", model: modelId }); }
   const sent = page.waitForResponse(response => response.url().endsWith(`/api/bots/${botId}/messages`) && response.request().method() === "POST");
@@ -120,7 +121,7 @@ test("selected report survives Inbox historical navigation, download and same-pr
     expect(results.items.filter((item: any) => item.link.artifactId === artifact.id)).toHaveLength(1);
     const sidebar = await openSidebar(page); await sidebar.locator("[data-sidebar-needs-you]").click();
     await page.getByRole("button", { name: "Results", exact: true }).click(); await page.getByRole("button", { name: "Open file", exact: true }).click();
-    const dialog = page.getByRole("region", { name: "Workspace pane", exact: true }); await expect(dialog).toBeVisible();
+    const dialog = page.getByTestId("workspace-pane").and(page.getByRole("region", { name: "Files", exact: true })); await expect(dialog).toBeVisible();
     // Opened from the Inbox, the saved copy is shown in the pane's preview
     // first (40d9027d); closing the preview shows its card in the list.
     const preview = dialog.getByRole("region", { name: "File preview", exact: true });
@@ -133,7 +134,7 @@ test("selected report survives Inbox historical navigation, download and same-pr
     await expect(page.locator(`[data-mid="${messageId}"]`)).toBeVisible();
     // Once in the conversation; the workspace pane stays open beside it on a
     // desktop and lists the same saved copy, which is not a second one.
-    await expect(page.locator(`[data-artifact-id="${artifact.id}"]:not([aria-label="Workspace pane"] *)`)).toHaveCount(1);
+    await expect(page.locator(`[data-artifact-id="${artifact.id}"]:not([data-testid="workspace-pane"] *)`)).toHaveCount(1);
     expect((await state()).tasks.find((task: any) => task.threadId === second).modelSelection).toEqual(sibling);
     expect((await api(`/api/threads/${second}/messages?limit=10`)).messages).toEqual([]);
     expect((await api(`/api/artifacts/${artifact.id}`)).artifact).toMatchObject({ threadId: first, sha256: artifact.sha256, sourceConversationAvailable: true });

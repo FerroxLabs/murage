@@ -97,6 +97,7 @@ async function startFixture() {
     env: { ...fixturePlatformEnv(), ...powerBlockTestEnv(), ...(process.env.PATH ? { PATH: process.env.PATH } : {}), HOME: home, USERPROFILE: home, MURAGE_PORT: String(port), MURAGE_WEBHOOK_PORT: String(port + 1), MURAGE_ALLOW_DEV_DESKTOP_SECRET: "1", MURAGE_COMPANION_TOKEN: COMPANION_TOKEN },
     stdio: ["ignore", "pipe", "pipe", "ipc"],
   });
+  child.stdout!.resume(); // unread, a full pipe stops the server on Windows
   child.stderr!.on("data", (c) => (stderr += c));
   const deadline = Date.now() + 150_000;
   for (;;) {
@@ -191,11 +192,25 @@ describe("outside answers (NOTIFY-EVERYWHERE-1019 S1)", { timeout: 150_000 }, ()
     const last = ids[ids.length - 1];
     const plain = await desktopApi("GET", "/api/desktop/tray");
     expect(plain.status).toBe(200);
-    expect(plain.body.bots.map((bot: { id: string }) => bot.id)).not.toContain(last);
+    type TrayBot = { id: string; tasksSeq: number };
+    const before = plain.body.bots as TrayBot[];
+    expect(before).toHaveLength(15);
+    expect(before.map(bot => bot.id)).not.toContain(last);
+    const changed = before[0]!;
+    const updated = await desktopApi("POST", `/api/bots/${changed.id}/tasks`, { title: "Fixture tray revision" });
+    expect(updated.status).toBe(201);
+    expect(updated.body.bot.tasksSeq).toBeGreaterThan(changed.tasksSeq);
     const asked = await desktopApi("GET", `/api/desktop/tray?include=${encodeURIComponent(last)}`);
     expect(asked.status).toBe(200);
-    expect(asked.body.bots.map((bot: { id: string }) => bot.id)).toContain(last);
-    expect(asked.body.bots.slice(0, 15)).toEqual(plain.body.bots);
+    const after = asked.body.bots as TrayBot[];
+    expect(after.map(bot => bot.id)).toEqual([...before.map(bot => bot.id), last]);
+    // The roster stays fixed while task changes can advance its wire sequence.
+    for (const [index, { tasksSeq, ...bot }] of before.entries()) {
+      const { tasksSeq: afterSeq, ...current } = after[index]!;
+      expect(current).toEqual(bot);
+      expect(afterSeq).toBeGreaterThanOrEqual(tasksSeq);
+    }
+    expect(after[0]!.tasksSeq).toBeGreaterThanOrEqual(updated.body.bot.tasksSeq);
   });
 
   // MAIN-RULING r195 (5): the pill's finished-job line names the bot and the job; the tray read gives them for one thread.

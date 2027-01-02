@@ -25,6 +25,8 @@ export interface LineKey { readonly threadId: string; readonly lsn: number }
 /** A retained engine session (memory_session_lineage / memory_deny_session key). */
 export interface SessionKey { readonly threadId: string; readonly driverInstance: string; readonly nativeSession: string }
 
+export const SESSION_LOG_KEEP = 262144;
+
 /** The kinds of memory object a ref names. record, source, lesson and claim are memory tables; note, card, summary, skill and file are
  * Murage objects that hold words a bot wrote in a turn (a teammate's note or suggestion, a project card, a project summary, a learned skill,
  * a file written or read through a Murage tool). Each is one memory_deny_object key and one carry child (child_kind 'record'). */
@@ -246,7 +248,7 @@ export type LineageVerdict =
   | { readonly state: "withheld"; readonly reason: DenyReason }
   /** `driverRaised`: an engine driver refused the turn itself, with no ledger verdict behind it (the engine did not list or ready Murage's
    * servers, a capacity or session rule): the engine state, not the context, refused, so it is never proof that a rebuild can succeed. */
-  | { readonly state: "checking"; readonly reason: CheckingReason; readonly driverRaised?: true };
+  | { readonly state: "checking"; readonly reason: CheckingReason; readonly driverRaised?: true; readonly toolsUnavailable?: true };
 /** True only for "shown": withheld and checking both keep the text from the engine. */
 export const verdictShows = (verdict: LineageVerdict): boolean => verdict.state === "shown";
 /** The stricter of two verdicts (withheld > checking:late-attach > checking > shown). WARM C-R7 (b')(3): late exposure outranks every other

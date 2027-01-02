@@ -11,9 +11,9 @@ import { onForgetStamp } from "@/lib/forget-stamp";
 import { formatClock } from "@/lib/clock-format";
 import { t } from "@/lib/face-last1-words";
 import { cn } from "@/lib/cn";
-import type { StepsCopy } from "@/lib/step-words";
+import { labelText, statusesOf, type StepsCopy } from "@/lib/step-words";
 import { formatElapsed } from "@/lib/working-time";
-import type { StepDetail as Detail, StepText } from "../../shared/step-detail";
+import type { StepDetail as Detail, StepLabel, StepText } from "../../shared/step-detail";
 
 const CLIP_LINES = 5, CLIP_CHARS = 600;
 /** The kept lines, with one line in the place of those that were not. */
@@ -24,11 +24,13 @@ function raw(copy: StepsCopy, detail: Detail): string {
   return detail.result ? `${call}\n\n${whole(copy, detail.result)}` : call;
 }
 
-export function StepDetail({ copy, threadId, message }: { copy: StepsCopy; threadId: string; message: Message }) {
+export function StepDetail({ copy, threadId, message, label }: { copy: StepsCopy; threadId: string; message: Message; label?: StepLabel }) {
+  const pending = !message.tool?.kept;
   const [state, setState] = useState<Detail | "gone" | "failed">();
   const [attempt, setAttempt] = useState(0);
   const [showRaw, setShowRaw] = useState(false);
   useEffect(() => {
+    if (pending) return;
     let last = 0;
     const read = () => {
       const mine = ++last;
@@ -41,31 +43,49 @@ export function StepDetail({ copy, threadId, message }: { copy: StepsCopy; threa
     // it; the server says whether the detail is still there, and an answer that was still on its way counts no more
     const off = onForgetStamp(read);
     return () => { last = -1; off(); };
-  }, [threadId, message.id, attempt]);
+  }, [threadId, message.id, attempt, pending]);
   // when the step ended is on the row only when its engine's build wrote it (shared/step-facts.ts)
   const ended = (message.tool as { step?: { endedAt?: number } } | undefined)?.step?.endedAt;
   const took = ended === undefined ? 0 : ended - message.at;
   const detail = typeof state === "object" ? state : undefined;
   const when = <span>{formatClock(message.at)}{took >= 1_000 && ` · ${formatElapsed(took)}`}</span>;
+  const cleared = label?.action === "cleared";
+  const claim = detail?.purpose ?? (label?.action === "purpose" ? label.text : undefined);
+  const command = detail?.request.find(field => field.label === "command");
+  const named = !cleared && (claim || (label && (command || pending) && labelText(copy, label, "do")));
+  const status = statusesOf([message], { live: pending, waiting: false })[0];
+  const failed = status === "failed";
+  const end = (named || cleared) && took >= 1_000 && (failed || status === "done")
+    ? <span className={failed ? "text-danger" : undefined}>{copy(failed ? "steps.label.error" : "steps.label.finished", { time: formatElapsed(took) })}</span> : when;
+  const fields = detail?.request.filter(field => !named || field !== command) ?? [];
   return (
-    <div className="steps-detail" role="region" aria-label={copy("steps.detail")} aria-busy={state === undefined} data-testid="step-detail">
+    <div className={cn("steps-detail", (named || cleared) && "steps-named")} role="region" aria-label={copy("steps.detail")} aria-busy={!pending && state === undefined} data-testid="step-detail">
+      {named && (pending || detail) && <>
+        <h4>{copy(claim ? "steps.label.why" : "steps.label.what")} <small>{copy(claim ? "steps.label.who" : "steps.label.source")}</small></h4>
+        <p>{named}</p>
+      </>}
+      {cleared && <p>{copy("steps.label.clearedBody")}</p>}
       {detail ? (
         <>
-          <section><h4>{copy("steps.detail.request")}</h4>
-            <dl>{detail.request.map(({ label, value }) => <div key={label}><dt>{copy(`steps.detail.${label}`)}</dt><dd><Text copy={copy} text={whole(copy, value)} mono={label === "command" || label === "change"} /></dd></div>)}</dl>
-          </section>
-          {(detail.result || detail.tooLong) && <section><h4>{copy("steps.detail.result")}</h4>
+          {named && command && <>
+            <h4>{copy("steps.label.commandTitle")}{!showRaw && command.commandString && command.value.left === undefined && <CopyButton text={command.value.text} />}</h4>
+            <Text copy={copy} text={whole(copy, command.value)} mono />
+          </>}
+          {fields.length > 0 && <section><h4>{copy("steps.detail.request")}</h4>
+            <dl>{fields.map(({ label, value }) => <div key={label}><dt>{copy(`steps.detail.${label}`)}</dt><dd><Text copy={copy} text={whole(copy, value)} mono={label === "command" || label === "change"} /></dd></div>)}</dl>
+          </section>}
+          {(detail.result || detail.tooLong) && <section><h4>{copy(named ? "steps.label.result" : "steps.detail.result")}</h4>
             {detail.result ? <Text copy={copy} text={whole(copy, detail.result)} mono={detail.kind === "command"} /> : <p>{copy("steps.detail.tooLong")}</p>}
           </section>}
           <div className="steps-foot">
-            {when}
+            {end}
             <button type="button" aria-expanded={showRaw} onClick={() => setShowRaw(!showRaw)}>{copy(showRaw ? "steps.detail.hideRaw" : "steps.detail.raw")}</button>
           </div>
           {showRaw && <Raw copy={copy} text={raw(copy, detail)} />}
         </>
       ) : state !== undefined && <>
-        <p role="status">{state === "gone" ? copy("steps.detail.gone") : t("ux.face-last1.stepFailed")}</p>
-        <div className="steps-foot">{when}
+        <p role="status" className={cleared ? "sr-only" : undefined}>{state === "gone" ? copy("steps.detail.gone") : t("ux.face-last1.stepFailed")}</p>
+        <div className="steps-foot">{end}
           {state === "failed" && <button type="button" onClick={() => setAttempt(n => n + 1)}>{t("ux.face-g2.new.retry")}</button>}
         </div>
       </>}
@@ -85,12 +105,16 @@ function Text({ copy, text, mono }: { copy: StepsCopy; text: string; mono: boole
   );
 }
 
-function Raw({ copy, text }: { copy: StepsCopy; text: string }) {
+function CopyButton({ text }: { text: string }) {
   const { mark, copy: take } = useCopyFeedback();
+  return <button type="button" onClick={() => void take(text)}><Copy size={13} aria-hidden="true" /><span aria-live="polite">{mark === "copied" ? t("copy.copied") : mark === "failed" ? t("copy.failed") : t("common.copy")}</span></button>;
+}
+
+function Raw({ copy, text }: { copy: StepsCopy; text: string }) {
   return (
     <div className="steps-raw" data-testid="step-raw">
       <header>{copy("steps.detail.raw")}
-        <button type="button" onClick={() => void take(text)}><Copy size={13} aria-hidden="true" /><span aria-live="polite">{mark === "copied" ? t("copy.copied") : mark === "failed" ? t("copy.failed") : t("common.copy")}</span></button>
+        <CopyButton text={text} />
       </header>
       <pre tabIndex={0}>{text}</pre>
     </div>

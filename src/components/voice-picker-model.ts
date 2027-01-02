@@ -10,10 +10,14 @@
 // id and a label; description, gender and accent are used when present.
 
 import type { SpeechSnapshot } from "@/lib/tts";
+import type { Bot, ConfigStatus } from "@/state/store";
+import { botSettingsWord as word } from "./settings/bot-settings-words";
+import { systemVoiceOffer } from "../../shared/system-voices";
 
 export interface PickerVoice {
   /** The provider's id: what is stored on the bot and sent. */
   id: string;
+  replaces?: string[];
   /** The name Murage shows. */
   label: string;
   /** "Warm, natural, American". */
@@ -27,11 +31,35 @@ export interface PickerVoice {
   publicOwnerId?: string;
 }
 
+type VoiceConfig = ConfigStatus["tts"];
+type BotVoice = Pick<Bot, "voiceProvider" | "voiceAssigned" | "voice">;
+
+export function voiceAccount(bot: BotVoice, tts: VoiceConfig, platform: Parameters<typeof systemVoiceOffer>[0]) {
+  const provider = bot.voiceProvider ?? tts?.provider;
+  const hostedVia = tts?.routes?.speech ?? null;
+  const xaiAvailable = Boolean(tts?.available?.xai);
+  const offer = provider && systemVoiceOffer(platform, provider);
+  const configured = provider === "flux" ? Boolean(hostedVia) : provider === "xai" ? xaiAvailable :
+    provider === "system" ? offer?.available === true : Boolean(tts?.available?.elevenlabs ?? tts?.configured);
+  return { provider, hostedVia, xaiAvailable, offer, configured };
+}
+
+export function voiceSelection(bot: BotVoice, provider: BotVoice["voiceProvider"], tts: VoiceConfig, voices: readonly PickerVoice[]) {
+  const assigned = bot.voiceAssigned && provider === "flux" ? bot.voice : undefined;
+  const saved = bot.voiceAssigned && provider !== "flux" ? "" : (bot.voice ?? "");
+  const replacement = voices.find(voice => voice.replaces?.includes(saved || tts?.voice || ""));
+  const selectedVoice = saved && replacement ? replacement.id : saved;
+  const currentId = selectedVoice || (provider === tts?.provider ? replacement?.id || tts?.voice : undefined);
+  const currentVoice = voices.find(voice => voice.id === currentId);
+  return { assigned, saved, replacement, selectedVoice, currentVoice };
+}
+
 /** GET /api/tts/voices for a bot's service. Only an own ElevenLabs key
  *  searches on the server (its account and the Voice Library); every other
  *  list, Flux's included, is filtered here and never sends the search. */
-export function voicesUrl(provider: string, opts: { recheck?: boolean; query?: string } = {}): string {
+export function voicesUrl(provider: string, opts: { botId?: string; recheck?: boolean; query?: string } = {}): string {
   const params = new URLSearchParams({ provider });
+  if (provider === "flux" && opts.botId) params.set("botId", opts.botId);
   if (opts.recheck) params.set("recheck", "1");
   const query = opts.query?.trim().slice(0, 200);
   if (provider === "elevenlabs" && query) params.set("q", query);
@@ -178,9 +206,8 @@ export function rowPreview(speech: SpeechSnapshot, messageId: string): { state: 
 }
 
 export function previewButton(state: RowPreviewState, name: string): { text: string; label: string } {
-  if (state === "loading") return { text: "Loading", label: `Loading ${name}` };
-  if (state === "playing") return { text: "Stop", label: `Stop ${name}` };
-  return { text: "Play", label: `Play ${name}` };
+  const action = state === "loading" ? "Loading" : state === "playing" ? "Stop" : "Play";
+  return { text: word(`voicePreview${action}Text`), label: word(`voicePreview${action}`, { name }) };
 }
 
 /** Marks the voice the app gave a bot on its own, so the owner can tell it

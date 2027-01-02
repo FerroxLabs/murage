@@ -71,6 +71,8 @@ export async function runHostComputerProxy(env: NodeJS.ProcessEnv = process.env)
     // MCP: a request the client cancelled gets no response, and its catalog entry ends with it.
     if (withdrawn.signal.aborted) { req.cancel(); return; }
     await req.published;
+    const error = req.callError;
+    if (error) return req.respond({ jsonrpc: "2.0", id: rpc.id, result: error });
     let result: unknown;
     try {
       if (rpc.method === "initialize") result = { protocolVersion: "2024-11-05", capabilities: { tools: {} }, serverInfo: { name: "murage-host-computer", version: "1" } };

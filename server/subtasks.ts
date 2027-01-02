@@ -5,6 +5,7 @@
 // Each driver feeds it from its own protocol; the result is the `turn.subtask`
 // event (server/contracts.ts). Pure bookkeeping: no timers, no I/O.
 import type { Subtask } from "./contracts.ts";
+import { redactSecretsInText } from "./redact.ts";
 
 const LABEL_MAX = 160;
 const TASKS_MAX = 64;
@@ -13,9 +14,13 @@ export class SubtaskTracker {
   private states = new Map<string, "open" | "omitted" | "ended">();
   private tasks = new Map<string, Subtask>();
 
-  private label(raw: unknown, fallback: string): string {
+  private label(raw: unknown, task: Subtask): void {
     const text = typeof raw === "string" ? raw.replace(/\s+/g, " ").trim() : "";
-    return (text || fallback).slice(0, LABEL_MAX);
+    if (!text) return;
+    task.label = text.slice(0, LABEL_MAX);
+    // Scan the full native label before clipping so a credential at the boundary stays hidden.
+    if (text.length > LABEL_MAX) task.ownerLabel = redactSecretsInText(text).slice(0, LABEL_MAX);
+    else delete task.ownerLabel;
   }
 
   /** Register a task; a repeat of a known id changes nothing. */
@@ -23,28 +28,37 @@ export class SubtaskTracker {
     if (this.states.has(id)) return null;
     this.states.set(id, "open");
     if (this.tasks.size >= TASKS_MAX) return null;
-    const task: Subtask = { id, label: this.label(label, "Helper"), status: "started", startedAt: now, toolCount: 0 };
+    const task: Subtask = { id, label: "Helper", status: "started", startedAt: now, toolCount: 0 };
+    this.label(label, task);
     this.tasks.set(id, task);
     return { ...task };
   }
 
-  progress(id: string, patch: { label?: unknown; toolCount?: unknown }): Subtask | null {
+  progress(id: string, patch: { label?: unknown; toolCount?: unknown; activity?: unknown }): Subtask | null {
     const task = this.tasks.get(id);
     if (!task || !this.isOpen(id)) return null;
     task.status = "running";
     if (typeof patch.toolCount === "number" && Number.isFinite(patch.toolCount)) task.toolCount = Math.max(task.toolCount, patch.toolCount);
-    if (patch.label !== undefined) task.label = this.label(patch.label, task.label);
+    this.label(patch.label, task);
+    if (typeof patch.activity === "string" && patch.activity.trim()) task.activity = redactSecretsInText(patch.activity).slice(0, 240);
     return { ...task };
   }
 
-  end(id: string, result: boolean | "stopped", now = Date.now()): Subtask | null {
+  end(id: string, result: boolean | "stopped", now = Date.now(), resultLine?: unknown): Subtask | null {
     const state = this.states.get(id);
-    if (!state || state === "ended") return null;
-    this.states.set(id, "ended");
+    if (!state) return null;
     const task = this.tasks.get(id);
+    const line = typeof resultLine === "string" && resultLine.trim() ? redactSecretsInText(resultLine).slice(0, 240) : undefined;
+    if (state === "ended") {
+      if (!task || !line || line === task.result) return null;
+      task.result = line;
+      return { ...task };
+    }
+    this.states.set(id, "ended");
     if (!task) return null;
     task.status = result === "stopped" ? result : result ? "done" : "failed";
     task.endedAt = now;
+    if (line) task.result = line;
     return { ...task };
   }
 

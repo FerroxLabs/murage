@@ -98,7 +98,7 @@ async function receive({ id, method, params }) {
       result({ sessionId });
       break;
     case "_fuigo/mcp/list":
-      result({ servers: [...mounts].map(([name, shim]) => ({ name, session: { status: shim.status } })) });
+      result({ servers: [...mounts].map(([name, shim]) => ({ name, session: { status: shim.status, tools: shim.tools } })) });
       break;
     case "session/prompt": {
       const text = params.prompt[0]?.text ?? "";
@@ -106,8 +106,9 @@ async function receive({ id, method, params }) {
       const _meta = { promptId, originPromptId: promptId, background: 0 };
       const shim = mounts.get("agents");
       const name = text.includes("call-agents") ? "list_bots" : text.includes("call-phone") ? "phone_call_result" : undefined;
+      const args = name === "phone_call_result" ? { call: "fixture-call" } : {};
       const called = name && shim?.tools.includes(name)
-        ? await shim.ask("tools/call", { name, arguments: {}, _meta }) : undefined;
+        ? await shim.ask("tools/call", { name, arguments: args, _meta }) : undefined;
       if (mode() === "new-during-prompt") {
         const second = openShim(shim.spec);
         await second.closed;

@@ -1,5 +1,6 @@
 import { withHideInherit } from "../shared/win-hide-child-process.mjs";
 import { redactSecretsInText } from "./redact.ts";
+import { heldStep } from "./observe.ts";
 import { probeFolder } from "./probe-folder.ts";
 import { botFolderOrThrow, programFolderOrThrow } from "./bot-folder.ts";
 import { launcherEnvironment } from "./launcher-environment.ts";
@@ -414,6 +415,14 @@ function logPipeErrors(cli: string, pipes: ReadonlyArray<unknown>): void {
 /** The turn an engine is spawned for. `processStarting` is named even when the turn has none (a warm-up), so a driver cannot forget it. */
 export interface EngineTurnSpawn { threadId: string; processStarting: (() => () => void) | undefined }
 
+/** Linux: where the channel of a wrapped tool server is, the entry after bwrap's own three (startWrapped). */
+const BWRAP_IPC_FD = BWRAP_STATUS_FD + 1;
+
+// These bundled mounts delegate tools over IPC or HTTP and run under the server's own uid.
+const localMcpProxies = new Set([SPAWNED_PROXIES.agents, SPAWNED_PROXIES.memory, SPAWNED_PROXIES.permission,
+  SPAWNED_PROXIES.connectors, SPAWNED_PROXIES.remoteMcp, SPAWNED_PROXIES.dweb, SPAWNED_PROXIES.browser,
+  SPAWNED_PROXIES.unifiedBrowser, SPAWNED_PROXIES.computer, SPAWNED_PROXIES.hostComputer, SPAWNED_PROXIES.phoneJobs]);
+
 export function spawnCli(
   cli: string,
   args: string[],
@@ -441,7 +450,7 @@ export function spawnCli(
   const serverMcp = mode?.serverTool === "mcp" && !opts.env?.MURAGE_CLOUD_TURN_ENGINE;
   const proxyIpc = serverMcp && Boolean(opts.env?.MURAGE_RELEASE_INSTANCE);
   const launch = serverMcp || mode?.serverTool === "docker" && cli === "docker" ? null : cloudTurnLaunch(resolved.command, resolved.args, opts.env, opts.cwd);
-  if (opts.env?.MURAGE_RELEASE_INSTANCE && (launch || process.platform === "win32" && (!proxyIpc || !job?.name) || job?.hostPower && process.platform !== "win32"
+  if (opts.env?.MURAGE_RELEASE_INSTANCE && (launch || process.platform === "win32" && (!proxyIpc || !job?.name) || job?.hostPower && process.platform !== "win32" && !proxyIpc
     || !Array.isArray(opts.stdio) || !opts.stdio.includes("ipc"))) throw new Error("MEMORY_CONTEXT_REVOKED");
   // A local wrapped engine must exist before even planning/probing the wrapper. Cloud commands
   // belong to the remote host and are resolved there, never against this computer's PATH.
@@ -465,10 +474,12 @@ export function spawnCli(
     return unstartedLaunch(command, launchArgs, hostPowerError(hostPowerMessage()));
   }
   const planned = hostPower && process.platform !== "win32" && hostPowerPlatform() !== null && !hostPowerTestUnwrapped()
-    ? planHostPower(command, launchArgs, opts.env, typeof opts.cwd === "string" ? opts.cwd : opts.cwd?.toString(), job?.noLimitsSession, job?.powerSession)
+    ? planHostPower(command, launchArgs, proxyIpc && hostPowerPlatform() === "linux" ? { ...opts.env, NODE_CHANNEL_FD: String(BWRAP_IPC_FD), NODE_CHANNEL_SERIALIZATION_MODE: "json" } : opts.env, typeof opts.cwd === "string" ? opts.cwd : opts.cwd?.toString(), job?.noLimitsSession, job?.powerSession)
     : null;
   // An environment gap (host-power.ts hostPowerGap: root, or a verified bwrap this computer refuses a user namespace): the engine
   // runs as an ordinary spawn under the access level, the never-list and the command reader. The cause was logged once.
+  // A custom server behind an IPC proxy has no engine command reader to enforce the fallback.
+  if (proxyIpc && planned?.kind === "unwrapped") return unstartedLaunch(command, launchArgs, hostPowerError());
   const posixPower = planned?.kind === "unwrapped" ? null : planned;
   if (posixPower?.kind === "refuse") {
     console.warn(`[procs] engine launch refused for ${cli}: ${posixPower.reason}`);
@@ -537,7 +548,9 @@ export function spawnCli(
     const fd = powerFilterFd!;
     try {
       const pipes = (stdio as Array<unknown>).slice(0, 3);
-      const wrappedStdio = [...pipes, ...Array(Math.max(0, BWRAP_SECCOMP_FD - pipes.length)).fill("ignore"), fd, ...Array(Math.max(0, BWRAP_ARGS_FD - BWRAP_SECCOMP_FD - 1)).fill("ignore"), "pipe", ...Array(Math.max(0, BWRAP_STATUS_FD - BWRAP_ARGS_FD - 1)).fill("ignore"), "pipe"] as StdioOptions;
+      const wrappedStdio = [...pipes, ...Array(Math.max(0, BWRAP_SECCOMP_FD - pipes.length)).fill("ignore"), fd, ...Array(Math.max(0, BWRAP_ARGS_FD - BWRAP_SECCOMP_FD - 1)).fill("ignore"), "pipe", ...Array(Math.max(0, BWRAP_STATUS_FD - BWRAP_ARGS_FD - 1)).fill("ignore"), "pipe",
+        // Murage's wrapper around the owner's own server talks to this server on Node's channel: bwrap hands the fd on, and the name of it goes with the turn's environment
+        ...(proxyIpc ? ["ipc"] : [])] as StdioOptions;
       const wrapped = spawn(plan.command, [...plan.args], withHideInherit({ env: plan.env, cwd: opts.cwd, stdio: wrappedStdio, detached: true })) as ChildProcessByStdio<Writable, Readable, Readable>;
       const argsPipe = wrapped.stdio[BWRAP_ARGS_FD] as Writable | null;
       if (argsPipe) {
@@ -557,7 +570,8 @@ export function spawnCli(
     throw error;
   }
   let child: ChildProcessByStdio<Writable, Readable, Readable>;
-  try { child = pipJob ? startLauncher() : posixPower ? startWrapped() : start(); }
+  try { child = heldStep(serverMcp ? "spawn.mount" : mode?.serverTool === "docker" ? "spawn.docker" : "spawn.engine",
+    pipJob ? startLauncher : posixPower ? startWrapped : start); }
   catch (error) { startThrew?.(); throw error; }
   logPipeErrors(cli, [child.stdout, child.stderr, pipJob ? (child.stdio as Array<unknown> | undefined)?.[3] : null]); // 3: the launcher's report
   // The assignment is the next synchronous call after spawn() and completes before spawnCli returns. The launcher is blocked on
@@ -699,7 +713,8 @@ export function spawnCli(
       }
     });
   }
-  recordProcessHandle(child, [command, ...launchArgs].join(" "), opts.env);
+  recordProcessHandle(child, [command, ...launchArgs].join(" "), opts.env,
+    proxyIpc && cli === process.execPath && localMcpProxies.has(args[0] ?? ""));
   if (!mode && !launch) noteEngineStarted(child); // the server's own docker client and the owner's tool servers are no engines
   // As the 1.0.2 supervisor did when its CLI exited: closing the last handle ends every process the CLI left in the job. On the
   // root's `exit`, not `close`: a descendant that inherited stdout or stderr keeps the streams (and so `close`) open until the job
@@ -956,6 +971,12 @@ hostPowerProbeDeps.runSync = (command: string, args: string[]): ProbeResult => {
   return { code: result.error ? null : result.status, stderr: String(result.stderr ?? ""), ...(timedOut ? { timedOut: true } : {}) };
 };
 
+export function cliVersionUnanswered(err: Error | null, stdout: string): boolean {
+  if (!err) return !stdout?.trim();
+  const failure = err as NodeJS.ErrnoException & { killed?: boolean };
+  return failure.code === "ETIMEDOUT" || (failure.killed === true && typeof failure.code !== "string");
+}
+
 /** Concurrent probes on a busy machine can outlast the timeout, so a CLI that
  * answered before keeps its last version instead of reading as "not installed".
  * A timeout is a killed run with no string error code (a CLI that traps SIGTERM
@@ -968,9 +989,9 @@ export function cliVersionReader(cli: string): (err: Error | null, stdout: strin
     const version = err ? "" : String(stdout ?? "").trim();
     if (version) return { version: (last = version) };
     const failure = err as (NodeJS.ErrnoException & { killed?: boolean }) | null;
-    const timedOut = failure?.killed === true && typeof failure.code !== "string";
+    const timedOut = err && cliVersionUnanswered(err, stdout);
     if (timedOut && last) return { version: last };
-    if (!timedOut && failure?.code !== "ENOENT" && failure?.code !== "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") {
+    if (err && !timedOut && failure?.code !== "ENOENT" && failure?.code !== "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") {
       return { reason: `\`${cli}\` did not start when Murage checked its version; check the engine installation`, setupAction: "repair" };
     }
     return { reason: timedOut ? `\`${cli}\` took longer than 8 seconds to answer --version. The machine may be busy; check again.` : `\`${cli}\` CLI not found` };

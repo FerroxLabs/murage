@@ -3,8 +3,7 @@
 // Owners: owner-zone grading (shared/redact.ts) and its stored-history read (server/transcript-page.ts) = q1025-int; ruling = MAIN.
 // MAIN-RULING 2026-12-23T15:56:22Z (2): the owner's own chat is word for word; this replaces the answer to QUESTION :11945 (B narrowed),
 // which masked short labelled values on the owner's own reads. For a reader that is not the owner a short value labelled api_key or token
-// stays masked. NOT covered: `Bearer <value>` under 12 characters is sent whole to that reader too, on 1.0.25 as here (shared/redact.ts
-// BEARER needs 12). Through a started server: the owner's own GET of the thread's messages
+// stays masked, and so does a short `Bearer <value>` that does not read as a word or number (shared/redact.ts SHORT_BEARER, 1.0.28). Through a started server: the owner's own GET of the thread's messages
 // (every read mode) and of /api/bots, and the same reads by a control client on the installation key.
 import { mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -82,7 +81,7 @@ describe.skipIf(process.platform === "win32")("owner stored-history labelled val
   it.each(modes.flatMap(mode => values.map(([what, line]) => [mode, what, line] as const)))("the owner's %s read shows %s as written", async (mode, _what, line) => {
     expect(await read(mode)).toContain(line);
   });
-  it.each(modes.filter(mode => mode !== "original").flatMap(mode => values.slice(0, 2).map(([what, , value]) => [mode, what, value] as const)))("another reader's %s read masks %s", async (mode, _what, value) => {
+  it.each(modes.filter(mode => mode !== "original").flatMap(mode => values.map(([what, , value]) => [mode, what, value] as const)))("another reader's %s read masks %s", async (mode, _what, value) => {
     expect(await read(mode, otherHeaders)).not.toContain(value);
   });
   it("another reader is refused the words the owner's copy of a reply keeps", async () => {

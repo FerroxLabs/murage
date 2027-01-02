@@ -19,6 +19,7 @@ import { countControlSource, refillThread, sendCountCommand, waitForMessageWalk 
 import { WALKED, walkMessagesChunk } from "./message-walker.ts";
 import { writeIndexState } from "./transcript-backfill.ts";
 import { markThreadNotReady, readyImportedThread, writeLineage } from "./memory/lineage-write.ts";
+import { OWNER_FIRST_MAX_DEFER_MS } from "./owner-first.ts";
 import { beginWrite, endWrite, undoWrite } from "./write-tx.ts";
 
 const WORKER = fileURLToPath(new URL("./memory/worker-controller.ts", import.meta.url));
@@ -165,7 +166,8 @@ async function measuredTurn(bot: { id: string; threadId: string }, compared = tr
   expect(posted.status).toBe(202);
   await until(() => dumpWall() !== null, 30_000, "engine prompt");
   const turnStartMs = Date.now() - started;
-  if (!toPrompt) await until(() => extractedJobs(bot.threadId).some((job) => job > (newestJob ?? 0)), 90_000, "the turn's extraction");
+  // The extraction can be deferred by owner-first before its ordinary work starts.
+  if (!toPrompt) await until(() => extractedJobs(bot.threadId).some((job) => job > (newestJob ?? 0)), OWNER_FIRST_MAX_DEFER_MS + 90_000, "the turn's extraction");
   signal({ dump: true });
   await until(() => existsSync(file("counts.json")), 5_000, "counts");
   return { counts: JSON.parse(readFileSync(file("counts.json"), "utf8")) as Counts, turnStartMs, cached };
@@ -181,11 +183,14 @@ beforeAll(async () => {
   }
   headers = { "x-murage-surface": "desktop", "x-murage-surface-secret": (await api("GET", "/api/desktop-secret")).body.secret };
   model = (await api("GET", "/api/instances")).body.instances.find((instance: any) => instance.instanceId === "verification").models.options[0].id;
+  expect((await api("POST", "/api/memory/action", { action: "configure", mode: "active", extractorInstanceId: "verification" })).status).toBe(200);
 }, 60_000);
 afterAll(async () => { await fixture?.close(); });
 afterEach(({ task }) => {
   if (task.result?.state === 'fail' && fixture && existsSync(fixture.info.logPath))
     console.error(readFileSync(fixture.info.logPath, 'utf8').slice(-20_000));
+  // A new child must never replay a command from this child's count window.
+  if (fixture) rmSync(file("count-control.json"), { force: true });
 });
 
 // A read is flat when its cost at 100,000 is within 2x + 0.5 ms of its cost at 10,000: an indexed seek costs

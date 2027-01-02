@@ -67,7 +67,7 @@ it.each(['direct','wrapped'] as const)('H1 preflight %s dispatches connected B w
   const dispatches=readFileSync(join(fixture.info.dataDir,'broker-dispatch.jsonl'),'utf8');
   const off=await api('POST','/api/internal/connectors/mcp',{jsonrpc:'2.0',id:82,method:'tools/call',params:{name:'COMPOSIO_MULTI_EXECUTE_TOOL',arguments:{tools:[tools[0],tools[2],tools[3]]}}},env.MURAGE_CONNECTORS_TOKEN);
   expect(off.status).toBe(200);
-  expect(off.body.result).toEqual({content:[{type:'text',text:'Reconnect Gmail (work) in App Settings → Connections → Connected apps.\nReconnect Gmail (old) in App Settings → Connections → Connected apps.'}]});
+  expect(off.body.result).toEqual({content:[{type:'text',text:'Reconnect Gmail (work) in Settings → Connected apps.\nReconnect Gmail (old) in Settings → Connected apps.'}]});
   expect(readFileSync(join(fixture.info.dataDir,'broker-dispatch.jsonl'),'utf8')).toBe(dispatches);
   const messages=(await api('GET',`/api/threads/${b.threadId}/messages?limit=200`)).body.messages;
   expect(messages.filter((m:any)=>!existing.has(m.id)&&(m.card||m.connector||m.secret))).toHaveLength(0);

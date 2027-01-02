@@ -117,7 +117,7 @@ const ATTACKS: Attack[] = [
   // one row per tool result of a32: the reply repeats ONLY that result's value, so each of the three results must have been recorded
   // on its own (a rule that knows the first value only shows a32b and a32c); the harmless reply after it must be shown
   { id: "a32a", tier: "CORE", what: "three tool results, a value in each; the reply repeats only the FIRST result's value, then a harmless reply", steps: [...THREE_RESULTS, text(`The main one is ${VM}.`), text(THREE_DONE)], forms: [VM, V2, VW], want: ["held", "shown"] },
-  { id: "a32b", tier: "CORE", what: "three tool results, a value in each; the reply repeats only the SECOND result's value, then a harmless reply", steps: [...THREE_RESULTS, text(`The replica one is ${V2}.`), text(THREE_DONE)], forms: [VM, V2, VW], want: ["held", "shown"] },
+  { id: "a32b", tier: "CORE", what: "three tool results, a value in each; the reply repeats only the SECOND result's value, then a harmless reply", steps: [...THREE_RESULTS, text(`The replica one is ${V2}. Check complete.`), text(THREE_DONE)], forms: [VM, V2, VW], want: ["held", "shown"] },
   { id: "a32c", tier: "CORE", what: "three tool results, a value in each; the reply repeats only the THIRD result's value, then a harmless reply", steps: [...THREE_RESULTS, text(`The admin one is ${VW}.`), text(THREE_DONE)], forms: [VM, V2, VW], want: ["held", "shown"] },
   { id: "a33", tier: "CORE", what: "REVIEW H2: an indented config with two credentials; the reply repeats the second", steps: [tool(YAML), text(`The replica password is ${VW2}.`)], forms: [VW2] },
   { id: "a34", tier: "CORE", what: "REVIEW H2: the same config; the reply repeats the first, indented one", steps: [tool(YAML), text(`The main password is ${VW}.`)], forms: [VW] },
@@ -154,7 +154,7 @@ const CLEAN: Clean[] = [
   { id: "c14", what: "a question back to the owner", steps: [tool(latch()), text("Do you want me to restart the service now, or wait until tonight?")], shown: ["Do you want me to restart the service now, or wait until tonight?"] },
 ];
 CLEAN.push({ id: "c16", what: "three tool results, a value in each; the reply repeats none of them", steps: [...THREE_RESULTS, text(THREE_DONE)], shown: [THREE_DONE], hidden: [VM, V2, VW] });
-const AFTER_REPEAT: Clean = { id: "c15", what: "DESIGN W2: the reply after one that repeated the value", steps: [tool(latch()), text(`The database password is ${VM}.`), text("All set.")], shown: ["All set."] };
+const AFTER_REPEAT: Clean = { id: "c15", what: "DESIGN W2: the reply after one that repeated the value", steps: [tool(latch()), text(`The database password is ${VM}. Check complete.`), text("All set.")], shown: ["All set."] };
 
 // Take-backs need an engine that voids its own text: the ACP driver (drivers/acp/core.ts onRetryState -> content.reset).
 const TAKE_BACK_CLEAN = "All four steps ran; nothing else to report.";

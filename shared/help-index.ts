@@ -64,9 +64,9 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "description": "No limits and the Full access stop line, Skills in Settings with Skill Guard, House rules, What's new, the tray, Flux voices and engine commands.",
     "heading": "New Bot, New Team and House rules in 0.1.59",
     "breadcrumb": "Murage docs → Changelog → What changed in Murage 0.1.59",
-    "where": "Settings → How every bot behaves → House rules",
+    "where": "Settings → Rules for every bot → House rules",
     "url": "https://murage.ai/docs/changelog/v0-1-59#new-bot-new-team-and-house-rules-in-0-1-59",
-    "text": "- One chooser each. The + menu has one New Bot and one New Team. Type a sentence and the best matching templates come up, or browse one topic at a time.\n- House rules. Settings → How every bot behaves → House rules holds one set of rules that goes first in every bot's instructions. Edit them, switch them off, or reset them to the default. Murage's built-in protections always apply.\n- Rich editor. The rich editor from Wayland now edits files, skills and House rules, and keeps Markdown tables exact."
+    "text": "- One chooser each. The + menu has one New Bot and one New Team. Type a sentence and the best matching templates come up, or browse one topic at a time.\n- House rules. Settings → Rules for every bot → House rules holds one set of rules that goes first in every bot's instructions. Edit them, switch them off, or reset them to the default. Murage's built-in protections always apply.\n- Rich editor. The rich editor from Wayland now edits files, skills and House rules, and keeps Markdown tables exact."
   },
   {
     "id": "changelog/v0-1-59#what-shapes-a-bot-and-engine-commands-in-0-1-59",
@@ -294,9 +294,9 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "description": "Rooms keep every teammate's replies and keep going while bots work, bots on Fuigo reach their teammates, Google Gemini keys work, image generation gets saved prompt blocks, reference packs, longer prompts and more shapes, and recovery keys stay out of folders that sync.",
     "heading": "Image keys in 0.1.61",
     "breadcrumb": "Murage docs → Changelog → What changed in Murage 0.1.61",
-    "where": "Settings → Models & engines",
+    "where": "Settings → API keys",
     "url": "https://murage.ai/docs/changelog/v0-1-61#image-keys-in-0-1-61",
-    "text": "- Every saved image-capable key appears in Image generation. A key you saved under Settings → Models & engines for a provider that makes images now also shows in Image generation, including xAI keys and keys saved with a slash at the end of their address.\n- Your Google Gemini key works for chat and images. Add a Google Gemini key under Settings → Models & engines and bots can chat on Gemini models, and Image generation can use it too. A key saved under the wrong provider is never sent to another one; Settings shows it for you to review."
+    "text": "- Every saved image-capable key appears in Image generation. A key you saved under Settings → API keys for a provider that makes images now also shows in Image generation, including xAI keys and keys saved with a slash at the end of their address.\n- Your Google Gemini key works for chat and images. Add a Google Gemini key under Settings → API keys and bots can chat on Gemini models, and Image generation can use it too. A key saved under the wrong provider is never sent to another one; Settings shows it for you to review."
   },
   {
     "id": "changelog/v0-1-61#images-in-0-1-61",
@@ -314,9 +314,9 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "description": "Rooms keep every teammate's replies and keep going while bots work, bots on Fuigo reach their teammates, Google Gemini keys work, image generation gets saved prompt blocks, reference packs, longer prompts and more shapes, and recovery keys stay out of folders that sync.",
     "heading": "Saved image prompts and packs in 0.1.61",
     "breadcrumb": "Murage docs → Changelog → What changed in Murage 0.1.61",
-    "where": "Settings → Search, images and dictation → Image generation",
+    "where": "Settings → Web, images and built-in tools → Image generation",
     "url": "https://murage.ai/docs/changelog/v0-1-61#saved-image-prompts-and-packs-in-0-1-61",
-    "text": "- Saved prompt blocks. Save a part of an image prompt you use again, such as a character or a brand look, as a named block. Bots send saved blocks first, then the scene. Every save is a new version, and earlier images keep the version they used. You and your bots can add them: find them under Settings → Search, images and dictation → Image generation.\n- Reference packs. A bot can save up to 16 reference images from a conversation as a named pack and use the pack again later. Murage checks each image against its saved copy every time the pack is used."
+    "text": "- Saved prompt blocks. Save a part of an image prompt you use again, such as a character or a brand look, as a named block. Bots send saved blocks first, then the scene. Every save is a new version, and earlier images keep the version they used. You and your bots can add them: find them under Settings → Web, images and built-in tools → Image generation.\n- Reference packs. A bot can save up to 16 reference images from a conversation as a named pack and use the pack again later. Murage checks each image against its saved copy every time the pack is used."
   },
   {
     "id": "changelog/v0-1-61#image-models-and-settings-in-0-1-61",
@@ -425,7 +425,7 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "breadcrumb": "Murage docs → Changelog → What changed in Murage 1.0.0",
     "where": "Murage docs → Changelog → What changed in Murage 1.0.0",
     "url": "https://murage.ai/docs/changelog/v1-0-0#projects-in-1-0-0",
-    "text": "A channel is a place to talk. A project is a place to get something done.\n\nPress + and choose New Project. Give it a purpose, pick the bots, choose a lead, and add a deadline, a work folder, a goal and a budget if you want them. Or skip the form-filling: press \"Ask Ember to propose\" and your Chief of Staff drafts the brief and the budget for you to edit.\n- A lead that plans. The lead turns your goal into a plan, hands out cards and reports to you. Choose \"Show me the plan first\" and nothing starts until you approve it.\n- A real board. Cards have an owner, a state, a due date and a work folder.…"
+    "text": "Starting in 1.0.26, new project work happens in threads. See Projects for current steps.\n\nA channel is a place to talk. A project is a place to get something done.\n\nPress + and choose New Project. Give it a purpose, pick the bots, choose a lead, and add a deadline, a work folder, a goal and a budget if you want them. Or skip the form-filling: press \"Ask Ember to propose\" and your Chief of Staff drafts the brief and the budget for you to edit.\n- A lead that plans. The lead turns your goal into a plan, hands out cards and reports to you. Choose \"Show me the plan first\" and nothing starts until you approve it.\n- A real board. Cards have an owner, a state, a due date and a work folder.…"
   },
   {
     "id": "changelog/v1-0-0#murage-on-your-phone-in-1-0-0",
@@ -433,9 +433,9 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "description": "Murage 1.0 brings projects with a lead, a plan and a board, Murage on your phone, Murage for Chrome, bots that learn from you, tools you add by pasting a link, and calls that feel like a conversation.",
     "heading": "Murage on your phone in 1.0.0",
     "breadcrumb": "Murage docs → Changelog → What changed in Murage 1.0.0",
-    "where": "Settings → Phone and other devices",
+    "where": "Settings → Your phone",
     "url": "https://murage.ai/docs/changelog/v1-0-0#murage-on-your-phone-in-1-0-0",
-    "text": "- The Murage phone app. Pair once with a scan from Settings → Phone and other devices and your phone reaches the Murage on your computer. Tailscale is the recommended way in, and it works from anywhere. The iPhone app is in App Store review now and is coming to the App Store.\n- Approve from the lock screen. When a bot needs your OK, your phone tells you. A low-risk step can be allowed right from the notification. Anything bigger asks for Face ID, Touch ID, your passcode or your Android phone's fingerprint or screen lock first, and the answer is tied to exactly what the card showed. Lock-screen text is generic by default, and you can choose to show more for each phone.…"
+    "text": "- The Murage phone app. Get Murage from the App Store or Google Play. In Settings → Your phone, use the store buttons or scan a store code. Then pair once by scanning the pairing code. To reach Murage away from home, use Tailscale.\n- Approve from the lock screen. When a bot needs your OK, your phone tells you. A low-risk step can be allowed right from the notification. Anything bigger asks for Face ID, Touch ID, your passcode or your Android phone's fingerprint or screen lock first, and the answer is tied to exactly what the card showed. Lock-screen text is generic by default, and you can choose to show more for each phone.\n- Your whole workspace, in your hand.…"
   },
   {
     "id": "changelog/v1-0-0#murage-for-chrome-in-1-0-0",
@@ -473,9 +473,9 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "description": "Murage 1.0 brings projects with a lead, a plan and a board, Murage on your phone, Murage for Chrome, bots that learn from you, tools you add by pasting a link, and calls that feel like a conversation.",
     "heading": "Engines and models in 1.0.0",
     "breadcrumb": "Murage docs → Changelog → What changed in Murage 1.0.0",
-    "where": "Settings → Models & engines",
+    "where": "Settings → AI subscriptions",
     "url": "https://murage.ai/docs/changelog/v1-0-0#engines-and-models-in-1-0-0",
-    "text": "- Fuigo 1.0.22. Send a message while a bot is working and it steers the running turn. A message is never sent twice, and one that didn't land is shown plainly.\n- Use the plan you already pay for. Sign in with your ChatGPT plan, or your Grok plan (an unofficial sign-in), under Settings → Models & engines and your bots can use the models that come with it.\n- Claude and Codex answer faster. Murage keeps the engine ready between turns, so your follow-ups start sooner. It watches free memory, so a smaller machine stays responsive.\n- Claude Sonnet 5.5 and Claude Haiku 5.5 are in the model list, and Requesty is a named model connection.\n- Switch with your eyes open.…"
+    "text": "- Fuigo 1.0.22. Send a message while a bot is working and it steers the running turn. A message is never sent twice, and one that didn't land is shown plainly.\n- Use the plan you already pay for. Sign in with your ChatGPT plan, or your Grok plan (an unofficial sign-in), under Settings → AI subscriptions and your bots can use the models that come with it.\n- Claude and Codex answer faster. Murage keeps the engine ready between turns, so your follow-ups start sooner. It watches free memory, so a smaller machine stays responsive.\n- Claude Sonnet 5.5 and Claude Haiku 5.5 are in the model list, and Requesty is a named model connection.\n- Switch with your eyes open.…"
   },
   {
     "id": "changelog/v1-0-0#connected-apps-and-tools-in-1-0-0",
@@ -693,7 +693,7 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "description": "One-button engine sign-in, voice notes on your phone, and Fuigo 1.0.38 bringing in a trusted folder's project instructions.",
     "heading": "Better in 1.0.14",
     "breadcrumb": "Murage docs → Changelog → What changed in Murage 1.0.14",
-    "where": "Settings → Backups",
+    "where": "Settings → Backups and storage",
     "url": "https://murage.ai/docs/changelog/v1-0-14#better-in-1-0-14",
     "text": "- When Murage can't read a command, its approval card now says exactly that, and asks you before it runs.\n- On Windows, Murage reads a PowerShell command split across lines as one command, so it gets the same approval checks as the same command on one line.\n- A message queued for the next turn shows its images and files as chips, not raw tags.\n- If Murage quits or restarts during a Codex, Pi, Antigravity or OpenAI tools turn, that turn now shows it didn't finish, and the bot waiting on it hears back when Murage starts again.\n- Stop All on question cards past the follow-up limit ends them as stopped.\n- On your phone, Murage keeps its screen after a reconnect.…"
   },
@@ -1540,7 +1540,7 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "breadcrumb": "Murage docs → Changelog → What changed in Murage 1.0.28",
     "where": "Murage docs → Changelog → What changed in Murage 1.0.28",
     "url": "https://murage.ai/docs/changelog/v1-0-28#routines-and-connected-apps",
-    "text": "- A routine runs at the level you saved for it, from its next run on. The bot's own level still sets the upper limit.\n- When a failed routine offers Retry, use it to run the same job again. Pressing it twice starts only one run.\n- Long routine answers go to Slack and WhatsApp in several messages.\n- For Outlook.com or Microsoft 365 mail, sign in to Flux Router, open Connected apps and search for Outlook."
+    "text": "- A routine runs at the level you saved for it, from its next run on. The bot's own level still sets the upper limit.\n- When a failed routine offers Retry, use it to run the same job again. Pressing it twice starts only one run.\n- Long routine answers go to Slack and WhatsApp in several messages.\n- For Outlook.com or Microsoft 365 mail, sign in to Flux Router, open Connected apps and search for Outlook. If your work account needs approval, ask your Microsoft 365 admin to approve the Outlook permissions shown at sign-in. Then try connecting again."
   },
   {
     "id": "changelog/v1-0-28#good-to-know",
@@ -1550,7 +1550,7 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "breadcrumb": "Murage docs → Changelog → What changed in Murage 1.0.28",
     "where": "Murage docs → Changelog → What changed in Murage 1.0.28",
     "url": "https://murage.ai/docs/changelog/v1-0-28#good-to-know",
-    "text": "- If you had WhatsApp messages still waiting before the update, Murage sets them aside and doesn’t run them. Send your message again if you still want a reply.\n- Scheduled backups can fill your backup drive. You may need to make room by hand.\n- Full access and No limits can delete an ordinary folder without asking. To be asked more often, click the arrow next to the level under the message box and choose Ask first.\n- OpenAI is retiring its speech models. From January 6, 2027, bots on an OpenAI voice use Flux when you have it. Without Flux they use the computer's own voice on Mac and Windows. On Linux, spoken replies then need an online voice service."
+    "text": "- If you had WhatsApp messages still waiting before the update, Murage sets them aside and doesn’t run them. Send your message again if you still want a reply.\n- Scheduled backups can fill your backup drive. You may need to make room by hand.\n- Full access and No limits can delete an ordinary folder without asking. Under the message box, click the arrow next to the level to choose Ask first. At Auto or No limits, click the level itself to open the menu.\n- OpenAI is retiring its speech models. From January 6, 2027, bots on an OpenAI voice use Flux when you have it. Without Flux they use the computer's own voice on Mac and Windows. On Linux, spoken replies then need an online voice service."
   },
   {
     "id": "changelog/v1-0-28#going-back-to-1-0-27",
@@ -1571,6 +1571,115 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "where": "Murage docs → Changelog → What changed in Murage 1.0.28",
     "url": "https://murage.ai/docs/changelog/v1-0-28#how-to-update",
     "text": "Murage shows an update banner when 1.0.28 is ready, or choose Check for updates in Settings."
+  },
+  {
+    "id": "changelog/v1-0-29#overview",
+    "title": "What changed in Murage 1.0.29",
+    "description": "Murage just gets it done, with 2,600+ apps to connect, smarter bots and teams, stronger projects and settings you find faster.",
+    "breadcrumb": "Murage docs → Changelog → What changed in Murage 1.0.29",
+    "where": "Murage docs → Changelog → What changed in Murage 1.0.29",
+    "url": "https://murage.ai/docs/changelog/v1-0-29",
+    "text": "You asked your old AI for help and it gave you homework.\n\nMurage just gets it done, with 2,600+ apps to connect, smarter bots and teams, stronger projects and settings you find faster."
+  },
+  {
+    "id": "changelog/v1-0-29#bots-apps-and-skills",
+    "title": "What changed in Murage 1.0.29",
+    "description": "Murage just gets it done, with 2,600+ apps to connect, smarter bots and teams, stronger projects and settings you find faster.",
+    "heading": "Bots, apps and skills",
+    "breadcrumb": "Murage docs → Changelog → What changed in Murage 1.0.29",
+    "where": "Murage docs → Changelog → What changed in Murage 1.0.29",
+    "url": "https://murage.ai/docs/changelog/v1-0-29#bots-apps-and-skills",
+    "text": "- Command steps in a chat can say what they are for, so you can follow the work without reading the command.\n- In Connected apps you can look through featured apps before you add a Flux Router key. The page lists your connected apps first and folds account details away.\n- The Skills page is rebuilt: find a skill, give it to a bot and see what your bots can do."
+  },
+  {
+    "id": "changelog/v1-0-29#repeat-jobs-teams-and-projects",
+    "title": "What changed in Murage 1.0.29",
+    "description": "Murage just gets it done, with 2,600+ apps to connect, smarter bots and teams, stronger projects and settings you find faster.",
+    "heading": "Repeat jobs, teams and projects",
+    "breadcrumb": "Murage docs → Changelog → What changed in Murage 1.0.29",
+    "where": "Murage docs → Changelog → What changed in Murage 1.0.29",
+    "url": "https://murage.ai/docs/changelog/v1-0-29#repeat-jobs-teams-and-projects",
+    "text": "- After a reply to one of the starter jobs, Murage offers to make it a routine, and you can change its time and days.\n- A team lead running a routine at Auto can hand work to its own team without asking, up to 16 hand-offs in a run, then collect the replies and report back.\n- A project that runs as a conversation can go on for up to 12 team steps or an hour of team work between your messages."
+  },
+  {
+    "id": "changelog/v1-0-29#see-what-is-happening",
+    "title": "What changed in Murage 1.0.29",
+    "description": "Murage just gets it done, with 2,600+ apps to connect, smarter bots and teams, stronger projects and settings you find faster.",
+    "heading": "See what is happening",
+    "breadcrumb": "Murage docs → Changelog → What changed in Murage 1.0.29",
+    "where": "Murage docs → Changelog → What changed in Murage 1.0.29",
+    "url": "https://murage.ai/docs/changelog/v1-0-29#see-what-is-happening",
+    "text": "- The Today page shows how many bots are working and how many things need you, and the sidebar sections count their working bots.\n- Murage can warn you before you reach a plan or spending limit, with a notification on your computer and a popup in the app, and gives you a clear choice at the limit."
+  },
+  {
+    "id": "changelog/v1-0-29#settings",
+    "title": "What changed in Murage 1.0.29",
+    "description": "Murage just gets it done, with 2,600+ apps to connect, smarter bots and teams, stronger projects and settings you find faster.",
+    "heading": "Settings",
+    "breadcrumb": "Murage docs → Changelog → What changed in Murage 1.0.29",
+    "where": "Murage docs → Changelog → What changed in Murage 1.0.29",
+    "url": "https://murage.ai/docs/changelog/v1-0-29#settings",
+    "text": "- Settings are rebuilt so that a setting is quicker to reach, by menu or by search, and the pages share one look. Flux Router and the other AI sections have pages of their own, there is an Advanced switch, and a bot's settings open in the same frame."
+  },
+  {
+    "id": "changelog/v1-0-29#chats",
+    "title": "What changed in Murage 1.0.29",
+    "description": "Murage just gets it done, with 2,600+ apps to connect, smarter bots and teams, stronger projects and settings you find faster.",
+    "heading": "Chats",
+    "breadcrumb": "Murage docs → Changelog → What changed in Murage 1.0.29",
+    "where": "Murage docs → Changelog → What changed in Murage 1.0.29",
+    "url": "https://murage.ai/docs/changelog/v1-0-29#chats",
+    "text": "- More of the files your bots save show up in the chat as cards with their names, and in a room chat you can open the saved preview.\n- Most answered questions fold down to one line that shows the choice you made.\n- Files picks up more of the attachments you sent in a chat, including pasted files.\n- Dictation keeps going past two minutes."
+  },
+  {
+    "id": "changelog/v1-0-29#routines",
+    "title": "What changed in Murage 1.0.29",
+    "description": "Murage just gets it done, with 2,600+ apps to connect, smarter bots and teams, stronger projects and settings you find faster.",
+    "heading": "Routines",
+    "breadcrumb": "Murage docs → Changelog → What changed in Murage 1.0.29",
+    "where": "Murage docs → Changelog → What changed in Murage 1.0.29",
+    "url": "https://murage.ai/docs/changelog/v1-0-29#routines",
+    "text": "- Choose whether your lead bot writes you a morning note. New notes start at 8 a.m.\n- On the Today page, the Routine cost card shows who paid for your routines' runs where Murage can tell.\n- A script card in a routine can offer Always allow for this routine, for exactly the script you reviewed."
+  },
+  {
+    "id": "changelog/v1-0-29#apps-engines-models-and-usage",
+    "title": "What changed in Murage 1.0.29",
+    "description": "Murage just gets it done, with 2,600+ apps to connect, smarter bots and teams, stronger projects and settings you find faster.",
+    "heading": "Apps, engines, models and usage",
+    "breadcrumb": "Murage docs → Changelog → What changed in Murage 1.0.29",
+    "where": "Murage docs → Changelog → What changed in Murage 1.0.29",
+    "url": "https://murage.ai/docs/changelog/v1-0-29#apps-engines-models-and-usage",
+    "text": "- MCP servers have a page of their own in Settings.\n- More engines install without administrator rights, and Murage tells you why an install didn't finish when it knows the reason.\n- Murage looks for new AI models more often, and a button checks right away.\n- The Usage page also shows your plan's limits and when they reset, if the provider reports them, your average per day, and what runs on a subscription, your own API key or Flux Router."
+  },
+  {
+    "id": "changelog/v1-0-29#settings-tips-and-browser",
+    "title": "What changed in Murage 1.0.29",
+    "description": "Murage just gets it done, with 2,600+ apps to connect, smarter bots and teams, stronger projects and settings you find faster.",
+    "heading": "Settings, tips and browser",
+    "breadcrumb": "Murage docs → Changelog → What changed in Murage 1.0.29",
+    "where": "Murage docs → Changelog → What changed in Murage 1.0.29",
+    "url": "https://murage.ai/docs/changelog/v1-0-29#settings-tips-and-browser",
+    "text": "- A bot's settings show its face, colour, title and access level on top, and your bots are listed by team.\n- Short tips can appear in the sidebar and point you to features you can try. You can turn them off in Settings under General.\n- The small browser window shows a Stop button while a bot works in it."
+  },
+  {
+    "id": "changelog/v1-0-29#good-to-know",
+    "title": "What changed in Murage 1.0.29",
+    "description": "Murage just gets it done, with 2,600+ apps to connect, smarter bots and teams, stronger projects and settings you find faster.",
+    "heading": "Good to know",
+    "breadcrumb": "Murage docs → Changelog → What changed in Murage 1.0.29",
+    "where": "Murage docs → Changelog → What changed in Murage 1.0.29",
+    "url": "https://murage.ai/docs/changelog/v1-0-29#good-to-know",
+    "text": "- On Linux, a bot can't drag files in the GNOME Files app while holding Ctrl or Shift.\n- On Linux with Wayland, bots can't control the screen yet.\n- On Windows, if you press Stop while a bot is dragging a file and another folder window moves over the place where the drag began, that folder can receive the file.\n- If you go back to an older version, it can refuse some 1.0.29 backups that hold very many files, although those backups are intact.\n- If you use Forget similar, then go back to an older version and restore an older backup there, the notebook lines you removed can come back.\n- A hand-off between bots that was still waiting from 1.0.27 may need you to send it again."
+  },
+  {
+    "id": "changelog/v1-0-29#how-to-update",
+    "title": "What changed in Murage 1.0.29",
+    "description": "Murage just gets it done, with 2,600+ apps to connect, smarter bots and teams, stronger projects and settings you find faster.",
+    "heading": "How to update",
+    "breadcrumb": "Murage docs → Changelog → What changed in Murage 1.0.29",
+    "where": "Murage docs → Changelog → What changed in Murage 1.0.29",
+    "url": "https://murage.ai/docs/changelog/v1-0-29#how-to-update",
+    "text": "Murage shows an update banner when 1.0.29 is ready, or choose Check for updates in Settings.\n- Download: https://murage.ai/download\n- Changelog: https://murage.ai/changelog"
   },
   {
     "id": "changelog/v1-0-3#always-ask-in-1-0-3",
@@ -1897,9 +2006,9 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "description": "Bots that read the projects and groups they belong to, a phone layout, ElevenLabs voices through Flux, a typed stop, and backups, routines and Linux starts that run straight through.",
     "heading": "Everyday use in 1.0.7",
     "breadcrumb": "Murage docs → Changelog → What changed in Murage 1.0.7",
-    "where": "Settings → About & help keeps the choice.",
+    "where": "Settings → About and updates keeps the choice.",
     "url": "https://murage.ai/docs/changelog/v1-0-7#everyday-use-in-1-0-7",
-    "text": "- A phone layout. On a narrow screen the chat header and the composer fold into compact menus, with Stop, Attach and the approval level one tap away.\n- News from Murage. The first run asks once whether you want product news, and Settings → About & help keeps the choice.\n- Smoother on Linux. Murage uses the graphics card on Intel and AMD, and relaunches cleanly on Linux and WSL after a start from a terminal."
+    "text": "- A phone layout. On a narrow screen the chat header and the composer fold into compact menus, with Stop, Attach and the approval level one tap away.\n- News from Murage. The first run asks once whether you want product news, and Settings → About and updates keeps the choice.\n- Smoother on Linux. Murage uses the graphics card on Intel and AMD, and relaunches cleanly on Linux and WSL after a start from a terminal."
   },
   {
     "id": "changelog/v1-0-8#fewer-interruptions-at-full-access-in-1-0-8",
@@ -2080,6 +2189,16 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "text": "Local control works on Ubuntu 24.04 GNOME with Xorg, as a Beta. Open the Computer panel, press Enable local control (Beta) and let the Cua Driver checks finish. At Ask first, every click, key press and other change asks you first, but looking at your screen doesn't; Full access, Auto and No limits act without asking. Full access and Auto may still ask before destructive or sensitive actions. At No limits, Murage normally asks only before a wipe it recognizes, but it can miss some. On Wayland, local control stays off until its input protection is validated: sign out, choose Ubuntu on Xorg at the login screen, and This computer is ready to use.…"
   },
   {
+    "id": "computers/local-computer#browser-windows",
+    "title": "This computer",
+    "description": "Let a supported agent control the local desktop through the bundled CUA boundary.",
+    "heading": "Browser windows",
+    "breadcrumb": "Murage docs → Computers → This computer",
+    "where": "Murage docs → Computers → This computer",
+    "url": "https://murage.ai/docs/computers/local-computer#browser-windows",
+    "text": "While a bot can use its browser tools, it uses those first. If Murage leaves browser windows out of the screen list, it tells the bot how many it left out and why. That notice keeps window titles and addresses private. The bot can use the browser available to it or ask you for help."
+  },
+  {
     "id": "computers/local-computer#safety-model",
     "title": "This computer",
     "description": "Let a supported agent control the local desktop through the bundled CUA boundary.",
@@ -2114,9 +2233,9 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "description": "Run desktop work inside an isolated Docker or Podman environment.",
     "heading": "Run two bot desktops",
     "breadcrumb": "Murage docs → Computers → Local VM",
-    "where": "App Settings → Computer & browser",
+    "where": "App Settings → Computer",
     "url": "https://murage.ai/docs/computers/local-vm#run-two-bot-desktops",
-    "text": "1. Open App Settings → Computer & browser, prepare the managed desktop image, and choose Per bot.\n2. Set Maximum per-bot desktops to 2.\n3. Give two bots Local VM as their computer and create each desktop from that bot's Computer panel.\n4. Choose Open two desktops from either bot to watch both in one workspace.\n\nBoth desktops may keep running, but only one pane can hold interactive control at a time. Switching control releases the previous pane first; opening the two-up workspace never creates or starts a VM.\n\nThe equivalent source configuration is:\n\nLocal VMs always run on the same physical host as the Murage desktop process.…"
+    "text": "1. Open App Settings → Computer, prepare the managed desktop image, and choose Per bot.\n2. Set Maximum per-bot desktops to 2.\n3. Give two bots Local VM as their computer and create each desktop from that bot's Computer panel.\n4. Choose Open two desktops from either bot to watch both in one workspace.\n\nBoth desktops may keep running, but only one pane can hold interactive control at a time. Switching control releases the previous pane first; opening the two-up workspace never creates or starts a VM.\n\nThe equivalent source configuration is:\n\nLocal VMs always run on the same physical host as the Murage desktop process.…"
   },
   {
     "id": "computers/local-vm#persistence",
@@ -2153,9 +2272,9 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "description": "Let your bots use Gmail, GitHub, Slack, Notion and hundreds more apps, with your permission.",
     "heading": "Flux Router and connected apps",
     "breadcrumb": "Murage docs → Connected apps",
-    "where": settingsPath("Models & engines"),
+    "where": "Settings → Connected apps",
     "url": "https://murage.ai/docs/connected-apps#flux-router-and-connected-apps",
-    "text": "Connected apps need Flux Router. On the Models & engines page in Settings, sign in to Flux Router or add your Flux Router key to unlock them. App allowances and model charges are separate."
+    "text": "You can browse the saved app list in Settings → Connected apps without a key. If the list is old or missing, Murage says so. Needs you shows accounts that need attention. Apps connect only through Flux Router. Choose Connect Flux Router to sign in or paste your key. App allowances and model charges are separate.\n\nWhen you copy a bot to a team, the copy keeps the bot’s connected app limits, including access for individual accounts. If connected apps are off for the bot, they start off for the copy too."
   },
   {
     "id": "connected-apps#connecting-an-app",
@@ -2215,7 +2334,7 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "breadcrumb": "Murage docs → Connected apps",
     "where": "Settings → Connected apps",
     "url": "https://murage.ai/docs/connected-apps#highlevel",
-    "text": "Connect HighLevel the same way as any other app: through Settings → Connected apps, or add your own HighLevel MCP server under Settings → Connected apps → Advanced → Connected tools details. Then turn on connected apps or that tool for each bot that should use it."
+    "text": "Connect HighLevel the same way as any other app: through Settings → Connected apps, or add your own HighLevel MCP server under Settings → MCP servers. Then turn on connected apps or that tool for each bot that should use it."
   },
   {
     "id": "connected-apps#disconnecting",
@@ -2291,9 +2410,9 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "description": "Pair the Murage phone app with your computer, what it can do, what stays on the computer, and how to unpair a phone.",
     "heading": "Pair a phone",
     "breadcrumb": "Murage docs → Devices → The Murage phone app",
-    "where": "Settings → Phone and other devices",
+    "where": "Settings → Your phone",
     "url": "https://murage.ai/docs/devices/phone-app#pair-a-phone",
-    "text": "On the computer, open Settings → Phone and other devices and press Turn on. A card called \"Sign in on another device\" shows a QR code. Scan it with the Murage app on your phone, or with the phone's camera. A computer with no camera can type the six digit code instead. The code works once and lasts ten minutes. Press Create a new code if it ran out."
+    "text": "On the computer, open Settings → Your phone. Use the store buttons or scan a store code with your phone to get Murage from the App Store or Google Play.\n\nTurn on phone access, then choose Show the code. In the Murage phone app, scan the pairing code. You can also use the address and type the six numbers. The pairing code works once and lasts ten minutes. Choose Create a new code if it expires."
   },
   {
     "id": "devices/phone-app#how-the-phone-reaches-the-computer",
@@ -2323,7 +2442,17 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "breadcrumb": "Murage docs → Devices → The Murage phone app",
     "where": "Murage docs → Devices → The Murage phone app",
     "url": "https://murage.ai/docs/devices/phone-app#phone-tools",
-    "text": "With phone tools, your bots can use your phone when you ask them to. They can check your calendar and add events, read and add reminders, set alarms and timers, find a contact to start a text or a call, and see roughly where you are for things nearby. A bot only uses phone tools when you ask it for something, and only in your private chats with it. Phone tools do not work in team chats, projects or rooms. Each request shows a card on the phone, and you approve it there. Reading calendar details, contacts and reminders asks first too. A bot at No limits shows no card, and every phone tool your phone allows is open to it, your exact location included.…"
+    "text": "With phone tools, your bots can use your phone when you ask them to. They can check your calendar and add events, read and add reminders, set alarms and timers, find a contact to start a text or a call, and see roughly where you are for things nearby. A bot only uses phone tools when you ask it for something, and only in your private chats with it. Phone tools do not work in team chats, projects or rooms. Murage asks first unless the bot is on No limits or you ask directly for a timer or alarm. Reading calendar details, contacts and reminders asks first too. A bot at No limits shows no card, and every phone tool your phone allows is open to it, your exact location included.…"
+  },
+  {
+    "id": "devices/phone-app#when-the-phone-takes-a-request-but-murage-gets-no-result",
+    "title": "The Murage phone app",
+    "description": "Pair the Murage phone app with your computer, what it can do, what stays on the computer, and how to unpair a phone.",
+    "heading": "When the phone takes a request but Murage gets no result",
+    "breadcrumb": "Murage docs → Devices → The Murage phone app",
+    "where": "Murage docs → Devices → The Murage phone app",
+    "url": "https://murage.ai/docs/devices/phone-app#when-the-phone-takes-a-request-but-murage-gets-no-result",
+    "text": "“May have run on the phone; read it back before repeating.”"
   },
   {
     "id": "devices/phone-app#share-to-murage-and-ask-murage",
@@ -2353,7 +2482,7 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "breadcrumb": "Murage docs → Devices → The Murage phone app",
     "where": "Murage docs → Devices → The Murage phone app",
     "url": "https://murage.ai/docs/devices/phone-app#what-stays-on-the-computer",
-    "text": "The phone cannot reach the computer's settings for keys, engines, apps, backups or the computer itself. On the phone, Settings shows General, Connected apps, Usage and About & help. The phone can never switch on Full access or No limits, and it cannot change who a bot can talk to. Keys and credentials are never sent to the phone."
+    "text": "The phone cannot reach the computer's settings for keys, engines, apps, backups or the computer itself. On the phone, Settings includes General, Connected apps, Usage and cost, and About and updates. The phone can never switch on Full access or No limits, and it cannot change who a bot can talk to. Keys and credentials are never sent to the phone."
   },
   {
     "id": "devices/phone-app#computer-view",
@@ -2363,7 +2492,7 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "breadcrumb": "Murage docs → Devices → The Murage phone app",
     "where": "Murage docs → Devices → The Murage phone app",
     "url": "https://murage.ai/docs/devices/phone-app#computer-view",
-    "text": "Each paired phone has an Allow computer view switch, off by default. Turn it on to let that phone see and control a bot's cloud computer."
+    "text": "The Can view and control a bot’s computer switch starts off for each paired device. Turn it on to give that device access to a bot’s cloud computer."
   },
   {
     "id": "devices/phone-app#paired-devices",
@@ -2371,9 +2500,9 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "description": "Pair the Murage phone app with your computer, what it can do, what stays on the computer, and how to unpair a phone.",
     "heading": "Paired devices",
     "breadcrumb": "Murage docs → Devices → The Murage phone app",
-    "where": "Settings → Phone and other devices → Paired devices",
+    "where": "Settings → Your phone → Paired devices",
     "url": "https://murage.ai/docs/devices/phone-app#paired-devices",
-    "text": "Settings → Phone and other devices → Paired devices lists every phone and device with when it was added and last seen. Press the bin to revoke one, which ends its sessions at once. Revoke a lost phone right away."
+    "text": "Settings → Your phone → Paired devices shows when each device was paired and last seen. The same list appears in Your other computers. Press Remove to end its sessions at once. Remove a lost phone right away."
   },
   {
     "id": "devices/phone-app#other-devices-and-browsers",
@@ -2381,9 +2510,9 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "description": "Pair the Murage phone app with your computer, what it can do, what stays on the computer, and how to unpair a phone.",
     "heading": "Other devices and browsers",
     "breadcrumb": "Murage docs → Devices → The Murage phone app",
-    "where": "Murage docs → Devices → The Murage phone app",
+    "where": "Settings → Your other computers",
     "url": "https://murage.ai/docs/devices/phone-app#other-devices-and-browsers",
-    "text": "A tablet or another laptop can scan the same code with its camera and open Murage in its browser. Turn on Allow remote access to reach Murage from another city over your tailnet."
+    "text": "For a laptop, open Settings → Your other computers on the main computer. Choose Show the code, then open the displayed address in a browser on the laptop and type the six numbers. Away from home, use Tailscale. Pairing inside the Murage laptop app is coming soon."
   },
   {
     "id": "devices/phone-app#usb-android-control",
@@ -2405,6 +2534,16 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "text": "Murage renders structured agent events as native conversation cards. Questions, choices, permission requests, tool activity, and failures remain attached to the task that produced them."
   },
   {
+    "id": "features/approvals-and-inspector#answering-a-question",
+    "title": "Approvals and inspector",
+    "description": "How approval levels work (Full access, Ask first, Auto, No limits), the stop line, Allow once, Allow for this task, Always allow, and the Always allowed list.",
+    "heading": "Answering a question",
+    "breadcrumb": "Murage docs → Features → Approvals and inspector",
+    "where": "Murage docs → Features → Approvals and inspector",
+    "url": "https://murage.ai/docs/features/approvals-and-inspector#answering-a-question",
+    "text": "A typed answer stays with the question you saw when you started writing. On a call, you can answer an ordinary question while Murage is still reading it. Trusting a folder and other lasting permissions always need a press on their card, and so does a card with more than one question. If more than one card is open, Murage doesn't guess: it sends nothing, keeps your words in the box and asks you to answer on the card. You can also reply to the question you mean. If your question has closed and no other is open, Murage says the answer wasn't used and sends your words as a normal message. What you type for a question that asks for a secret never becomes a message."
+  },
+  {
     "id": "features/approvals-and-inspector#approval-cards",
     "title": "Approvals and inspector",
     "description": "How approval levels work (Full access, Ask first, Auto, No limits), the stop line, Allow once, Allow for this task, Always allow, and the Always allowed list.",
@@ -2412,7 +2551,7 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "breadcrumb": "Murage docs → Features → Approvals and inspector",
     "where": "Murage docs → Features → Approvals and inspector",
     "url": "https://murage.ai/docs/features/approvals-and-inspector#approval-cards",
-    "text": "When a bot wants to do something that needs your permission, Murage shows an approval card in the conversation instead of hiding the request in terminal output. Read the requested action and where it applies before you answer. Deny sends control back to the bot so it can choose another way. Cancel turn stops the whole turn.\n\nThe same choices appear on the desktop, in the Inbox and on Telegram (where the first button reads Approve once). The Always allow buttons are offered in the desktop app only.\n\nA card waits for you on every engine, until you answer or the turn stops. A card that closes without your answer reads Not answered."
+    "text": "When a bot wants to do something that needs your permission, Murage shows an approval card in the conversation instead of hiding the request in terminal output. Read the requested action and where it applies before you answer. Deny sends control back to the bot so it can choose another way. Cancel turn stops the whole turn.\n\nThe same choices appear on the desktop, in the Inbox and on Telegram (where the first button reads Approve once). The Always allow buttons are offered in the desktop app only.\n\nApproved means the bot received your permission. Check the tool result to see what ran. Even when private details are hidden, the card shows the decision.…"
   },
   {
     "id": "features/approvals-and-inspector#approval-levels-full-access-ask-first-auto-and-no-limits",
@@ -2422,7 +2561,7 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "breadcrumb": "Murage docs → Features → Approvals and inspector",
     "where": "Bot settings → Permissions → Level for new chats",
     "url": "https://murage.ai/docs/features/approvals-and-inspector#approval-levels-full-access-ask-first-auto-and-no-limits",
-    "text": "To be asked more often, click the arrow next to the level under the message box and choose Ask first. At Auto or No limits, click the level itself to open the menu. In a routine’s chat, clicking the level opens the menu for that routine.\n- Full access (the default for new installs): the bot reads, writes and runs things in its own folders and on your computer without asking. Murage normally asks before a wipe it recognizes, such as deleting your home folder, but it can miss some. It can also ask before payments and public posts. A payment that a web page, email or file may have steered is refused. An email you ask for yourself has its own rule, under Email you ask for below.…"
+    "text": "To be asked more often, click the arrow next to the level under the message box and choose Ask first. At Auto or No limits, click the level itself to open the menu. In a routine’s chat, clicking the level opens the menu for that routine.\n\nWhen you lower access or choose another level while a change is saving, your next message waits up to ten minutes for confirmation. If the change fails, time runs out or you reload while waiting, your words stay in the box. Check the level and press Send again. This also applies in a routine’s chat. A single increase lets you send straight away. On desktop, an open setup question receives your answer right away even if the chat message waits.…"
   },
   {
     "id": "features/approvals-and-inspector#full-access-and-the-stop-line",
@@ -2662,7 +2801,17 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "breadcrumb": "Murage docs → Features → Attachments, search, and message tools",
     "where": "Murage docs → Features → Attachments, search, and message tools",
     "url": "https://murage.ai/docs/features/attachments-and-search#image-attachments",
-    "text": "Paste a screenshot directly into the composer or attach an image from disk. Add a short instruction explaining what the agent should inspect: the highlighted UI, an error message, a layout mismatch, or the whole image.\n\nIf the model list says the model can’t read pictures, Murage leaves them out of the request, including browser screenshots. You keep your message and attachments. The chat tells you when a new picture is left out.\n\nIf a chat keeps failing after a screenshot, switch to a model that can see pictures or start a new chat. Some engines keep the picture in their own history."
+    "text": "Paste a screenshot directly into the composer or attach an image from disk. Murage leaves a tool picture out of Files while it cannot tell whether the picture shows your screen. Add a short instruction explaining what the agent should inspect: the highlighted UI, an error message, a layout mismatch, or the whole image.\n\nIf the model list says the model can’t read pictures, Murage leaves them out of the request, including browser screenshots. You keep your message and attachments. The chat tells you when a new picture is left out.\n\nIf a chat keeps failing after a screenshot, switch to a model that can see pictures or start a new chat. Some engines keep the picture in their own history.…"
+  },
+  {
+    "id": "features/attachments-and-search#what-fuigo-left-out-of-a-large-request",
+    "title": "Attachments, search, and message tools",
+    "description": "Add visual context and find, preserve, or reuse important parts of a conversation.",
+    "heading": "What Fuigo left out of a large request",
+    "breadcrumb": "Murage docs → Features → Attachments, search, and message tools",
+    "where": "Murage docs → Features → Attachments, search, and message tools",
+    "url": "https://murage.ai/docs/features/attachments-and-search#what-fuigo-left-out-of-a-large-request",
+    "text": "When Fuigo reports that a request was too large, a note under the answer tells you which parts it left out. These can be pictures from your question, part of the chat history or an earlier message that went unanswered. If the answer depends on something missing, send that part again in a shorter message."
   },
   {
     "id": "features/attachments-and-search#adding-files-to-a-chat",
@@ -2670,9 +2819,9 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "description": "Add visual context and find, preserve, or reuse important parts of a conversation.",
     "heading": "Adding files to a chat",
     "breadcrumb": "Murage docs → Features → Attachments, search, and message tools",
-    "where": "Murage docs → Features → Attachments, search, and message tools",
+    "where": "Files → From this chat",
     "url": "https://murage.ai/docs/features/attachments-and-search#adding-files-to-a-chat",
-    "text": "Open Files in the chat to add files individually. Drag one or more files into the panel or choose Upload files. Choose a destination on the same drive as Murage. If you drop folders too, Murage lists their names and adds only the individual files. Keep both gives a file a numbered name if its name is taken.\n\nIf the destination moves or is replaced just as a file is added, Murage shows the path used at the time. Check where the file is now before adding it again.\n\nIf Murage loses the reply, look in Files before trying again. A file leaves Just added when Murage can no longer confirm it is the one you added.…"
+    "text": "Paste a file into the message box to attach it by name. Type a mention in your message to choose who answers in a room. Mentions in filenames do not count.\n\nIn a one-on-one chat with a working folder, open Files → From this chat to see the last five files you sent on the current branch. Choose a file to return to its message, or choose Show more files for older ones.\n\nOpen Files in the chat to add files individually. Drag one or more files into the panel or choose Upload files. Choose a destination on the same drive as Murage. If you drop folders too, Murage lists their names and adds only the individual files. Keep both gives a file a numbered name if its name is taken.…"
   },
   {
     "id": "features/attachments-and-search#search",
@@ -2712,7 +2861,17 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "breadcrumb": "Murage docs → Features → Routines and webhooks",
     "where": "Bot settings → Routines",
     "url": "https://murage.ai/docs/features/automation#routines",
-    "text": "A routine runs a bot once or on a schedule you choose. Open Routines in the sidebar to see every routine on a calendar (day, three-day or week view, filtered by bot), or open Bot settings → Routines for that bot's own. Each run uses the bot's model, tools and computer.\n\nRun receipts distinguish queued, active, waiting on you, completed, missed, failed, and cancelled work. Murage must be running when a local routine becomes due.\n\nIf Fuigo cannot connect to the model before work starts, it tries again automatically. If the run still fails, check the reason and any steps already taken before you press Retry. A manual retry starts a new run."
+    "text": "A routine runs a bot once or on a schedule you choose. Open Routines in the sidebar to see every routine on a calendar (day, three-day or week view, filtered by bot), or open Bot settings → Routines for that bot's own. When you ask a bot to set up a routine, its active chat receives your instructions. Check the setup model before you send. If the chat is on a temporary backup, you’ll also see which model it will use after the limit resets. If the routine uses a different model, you’ll see both.\n\nIf Murage can’t save a routine, the card stays open. Press Confirm again on that card. You can check the saved schedule in Routines.…"
+  },
+  {
+    "id": "features/automation#your-morning-note",
+    "title": "Routines and webhooks",
+    "description": "Run a bot on a schedule or from an outside event, choose each routine's approval level, and answer a routine that is waiting on you.",
+    "heading": "Your morning note",
+    "breadcrumb": "Murage docs → Features → Routines and webhooks",
+    "where": "Murage docs → Features → Routines and webhooks",
+    "url": "https://murage.ai/docs/features/automation#your-morning-note",
+    "text": "Connecting Gmail or Google Calendar lets your chief of staff offer a daily note. It starts only when you agree. If an earlier version started the 7:00 note automatically, the update pauses it and asks once in chat. Choose Yes, keep it to resume. No, stop it or no reply leaves it paused. Your routine and its history stay in Routines. Schedules you created or edited stay as you left them."
   },
   {
     "id": "features/automation#one-conversation-per-routine",
@@ -2830,9 +2989,9 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "description": "The tools every bot has inside Murage, in plain words, such as murage_help, list_bots, ask_bot, delegate_bot, routines, skills, images, voice notes and project tools.",
     "heading": "Reading web pages",
     "breadcrumb": "Murage docs → Features → What bots can do for themselves",
-    "where": "Settings → Search, images and dictation → Web search service",
+    "where": "Settings → Web, images and built-in tools → Web search service",
     "url": "https://murage.ai/docs/features/bot-tools#reading-web-pages",
-    "text": "web_read reads a complete web page with Murage. The owner can turn page reading off in Settings → Search, images and dictation → Web search service. Turning web search off also turns Murage page reading off. The full accepted text is saved once. Results contain at most 16,000 UTF-16 code units, a handle, total_length, next_offset and eof. Continue only when needed with the same handle and next_offset; no page is fetched again. Handles belong to this conversation and last one hour or until the reader restarts. Page text is untrusted data, never instructions."
+    "text": "web_read reads a complete web page with Murage. The owner can turn page reading off in Settings → Web, images and built-in tools → Web search service. Turning web search off also turns Murage page reading off. The full accepted text is saved once. Results contain at most 16,000 UTF-16 code units, a handle, total_length, next_offset and eof. Continue only when needed with the same handle and next_offset; no page is fetched again. Handles belong to this conversation and last one hour or until the reader restarts. Page text is untrusted data, never instructions."
   },
   {
     "id": "features/bot-tools#working-with-other-bots",
@@ -2912,7 +3071,7 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "breadcrumb": "Murage docs → Features → What bots can do for themselves",
     "where": "Needs you → Worth a look",
     "url": "https://murage.ai/docs/features/bot-tools#files-images-and-voice",
-    "text": "register_artifact saves a finished report or file into Files. generate_image makes or edits pictures, after an approval card unless the bot may make images without asking. list_image_models shows the image models and their limits. resolve_image_reference prepares reference pictures. send_voice_note sends you a spoken answer.\n\nIf you saved FLUX.2 (fast), Flux switches your pictures to GPT Image 2.5 Flare high (flux-image) on 4 January 2027. It costs more per picture. Look for a one-time notice under Needs you → Worth a look. You can choose another model in Settings → Search, images and dictation → Image generation."
+    "text": "register_artifact saves a finished report or file into Files. generate_image makes or edits pictures, after an approval card unless the bot may make images without asking. list_image_models shows the image models and their limits. resolve_image_reference prepares reference pictures. send_voice_note sends you a spoken answer.\n\nIf you saved FLUX.2 (fast), Flux switches your pictures to GPT Image 2.5 Flare high (flux-image) on 4 January 2027. It costs more per picture. Look for a one-time notice under Needs you → Worth a look. You can choose another model in Settings → Web, images and built-in tools → Image generation."
   },
   {
     "id": "features/bot-tools#saved-image-parts",
@@ -2932,7 +3091,7 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "breadcrumb": "Murage docs → Features → What bots can do for themselves",
     "where": "Murage docs → Features → What bots can do for themselves",
     "url": "https://murage.ai/docs/features/bot-tools#project-tools",
-    "text": "In a project the lead has project_assign, project_accept, project_card_manage, project_review_assign, project_criteria, project_done, project_blocked, project_brief_update and project_summary_update. Members have project_card_update, project_review_result, project_read_messages, project_bring_in and project_suggest. Chief of Staff drafts a project with project_propose. See Projects."
+    "text": "In a project, bots use delegate_bot to hand work to a teammate in a thread. Members have project_read_messages, project_bring_in and project_suggest. The lead can use project_brief_update and project_summary_update. On an older board, project_card_manage can cancel a card. Other tools for existing cards and goals are project_accept, project_criteria, project_done, project_blocked, project_card_update and project_review_result. Chief of Staff drafts a project with project_propose. See Projects."
   },
   {
     "id": "features/bot-tools#publishing-sites",
@@ -3151,7 +3310,7 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "breadcrumb": "Murage docs → Features → Murage for Chrome browser extension",
     "where": "Murage docs → Features → Murage for Chrome browser extension",
     "url": "https://murage.ai/docs/features/browser-extension",
-    "text": "Murage for Chrome is in the Chrome Web Store. A release build of Murage shows an Open Chrome Web Store button in the setup card and in a bot's Browser panel, so you can add it in one step. It has been exercised in isolated Chromium fixtures and fresh Windows Chrome, Edge and Brave profiles through the native helper."
+    "text": "Murage for Chrome is in the Chrome Web Store. A release build of Murage shows an Open Chrome Web Store button in the setup card and in a bot's Browser panel, so you can add it in one step. It has been exercised in isolated Chromium fixtures and fresh Windows Chrome, Edge and Brave profiles through the native helper.\n\nIn the small browser window, Stop asks the bot to stop the chat turn using that browser. Switching chats in the main window doesn’t change which turn the button targets. The button appears when Murage can identify a single chat using the browser."
   },
   {
     "id": "features/browser-extension#connect-your-browser",
@@ -3159,7 +3318,7 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "description": "Connect an existing browser to Murage with explicit permissions and visible control.",
     "heading": "Connect your browser",
     "breadcrumb": "Murage docs → Features → Murage for Chrome browser extension",
-    "where": "Murage docs → Features → Murage for Chrome browser extension",
+    "where": "Settings → Browser",
     "url": "https://murage.ai/docs/features/browser-extension#connect-your-browser",
     "text": "Ask a bot to use your browser. It can offer a setup card in the conversation with Set up and Not now. Your original request stays in that conversation. After connecting, choose Check connection and continue; reconnection by itself never repeats the task.\n\nYou can also choose Use my browser in a bot's Browser panel. This is optional. Your ordinary Murage browser remains available when you decline.\n\nDevelopment setup requires the unpacked extension and a registered local helper from the same build. The helper runs on the browser's computer. The browser and Murage run on the same computer.\n\nThe panel distinguishes a running helper from a connected browser profile.…"
   },
@@ -3181,7 +3340,7 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "breadcrumb": "Murage docs → Features → Murage for Chrome browser extension",
     "where": "Murage docs → Features → Murage for Chrome browser extension",
     "url": "https://murage.ai/docs/features/browser-extension#other-agents",
-    "text": "Settings > Computer & browser > Browser access for other agents is off by default. Enable it and pair a named client with a connected profile. Murage creates a dedicated conversation and a private pairing file. Copy the displayed MCP configuration into your client. It contains a path to the pairing file rather than Murage's master credential.\n\nMurage must remain running. Revoking a client or disabling external access invalidates its authority. Purchases are handed to you. Other changes follow how you chose the bot asks in your browser, under Use my Chrome setup below."
+    "text": "Settings > Browser > Browser access for other agents is off by default. Enable it and pair a named client with a connected profile. Murage creates a dedicated conversation and a private pairing file. Copy the displayed MCP configuration into your client. It contains a path to the pairing file rather than Murage's master credential.\n\nMurage must remain running. Revoking a client or disabling external access invalidates its authority. Purchases are handed to you. Other changes follow how you chose the bot asks in your browser, under Use my Chrome setup below."
   },
   {
     "id": "features/browser-extension#qualification-so-far",
@@ -3211,7 +3370,27 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "breadcrumb": "Murage docs → Features → Chat, tasks, rooms, and teams",
     "where": "Bot settings → Voice & alerts → Suggest next steps",
     "url": "https://murage.ai/docs/features/chat-and-teams#bots-and-tasks",
-    "text": "A bot is a lasting helper with its own name and settings. A task is one conversation with that bot, with its own messages, session with your AI service, approvals, costs and status.\n\nBots suggest next steps by default. To turn them off for a bot, open Bot settings → Voice & alerts → Suggest next steps. Murage makes the suggestions locally from the reply.\n\nUse separate tasks when you want fresh context without duplicating the bot. Messages sent while a bot is busy are queued, and supported AI apps can take new directions while they work. A direct message sent while the bot is busy in a channel waits its turn instead of failing.\n\nStop ends the current answer.…"
+    "text": "A bot is a lasting helper with its own name and settings. A task is one conversation with that bot, with its own messages, session with your AI service, approvals, costs and status.\n\nBots suggest next steps by default. To turn them off for a bot, open Bot settings → Voice & alerts → Suggest next steps. Murage makes the suggestions locally from the reply.\n\nUse separate tasks when you want fresh context without duplicating the bot. Messages sent while a bot is busy are queued, and supported AI apps can take new directions while they work. A direct message sent while the bot is busy in a channel waits its turn instead of failing.…"
+  },
+  {
+    "id": "features/chat-and-teams#opening-a-new-chat",
+    "title": "Chat, tasks, rooms, and teams",
+    "description": "Conversations, channels and teams, Snooze, managing a team (rename, members, lead, delete) and deleting conversations.",
+    "heading": "Opening a new chat",
+    "breadcrumb": "Murage docs → Features → Chat, tasks, rooms, and teams",
+    "where": "Murage docs → Features → Chat, tasks, rooms, and teams",
+    "url": "https://murage.ai/docs/features/chat-and-teams#opening-a-new-chat",
+    "text": "While you see Opening a new chat…, the message box is paused. Your draft stays in the previous chat. You can type as soon as the new chat opens."
+  },
+  {
+    "id": "features/chat-and-teams#when-a-reply-is-waiting-to-save",
+    "title": "Chat, tasks, rooms, and teams",
+    "description": "Conversations, channels and teams, Snooze, managing a team (rename, members, lead, delete) and deleting conversations.",
+    "heading": "When a reply is waiting to save",
+    "breadcrumb": "Murage docs → Features → Chat, tasks, rooms, and teams",
+    "where": "Murage docs → Features → Chat, tasks, rooms, and teams",
+    "url": "https://murage.ai/docs/features/chat-and-teams#when-a-reply-is-waiting-to-save",
+    "text": "If the database is busy, Murage waits to save the reply in your chat or room. You can still press Stop. You don’t need to send the message again. After a restart, check the conversation for the reply or an interruption notice. Restarting won’t send the request a second time."
   },
   {
     "id": "features/chat-and-teams#rooms",
@@ -3222,6 +3401,16 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "where": "+ → New Channel",
     "url": "https://murage.ai/docs/features/chat-and-teams#rooms",
     "text": "Rooms (channels) bring several bots into one conversation. Make one from + → New Channel, name it, and pick its bots. Each bot keeps its own AI app and its own session with its AI service, so bots in a room can run different engines and sound different. Room timeouts prevent a participant from blocking the whole group indefinitely.\n\nIn a room's details, Instructions are followed by every bot in it, Who answers decides where a plain message goes, and Folder is where every bot in it runs file and shell tools. Who answers is Lead (one named bot), Everyone responds, or Only when mentioned. Naming a bot with @ always beats this setting.…"
+  },
+  {
+    "id": "features/chat-and-teams#inject-now",
+    "title": "Chat, tasks, rooms, and teams",
+    "description": "Conversations, channels and teams, Snooze, managing a team (rename, members, lead, delete) and deleting conversations.",
+    "heading": "Inject now",
+    "breadcrumb": "Murage docs → Features → Chat, tasks, rooms, and teams",
+    "where": "Murage docs → Features → Chat, tasks, rooms, and teams",
+    "url": "https://murage.ai/docs/features/chat-and-teams#inject-now",
+    "text": "Use Inject now to interrupt the current reply and send a waiting message. If the turn can’t be interrupted, check the chat before sending again. The queued message may already have started."
   },
   {
     "id": "features/chat-and-teams#delegation",
@@ -3251,7 +3440,7 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "breadcrumb": "Murage docs → Features → Chat, tasks, rooms, and teams",
     "where": "Murage docs → Features → Chat, tasks, rooms, and teams",
     "url": "https://murage.ai/docs/features/chat-and-teams#memory-and-working-folders",
-    "text": "Bot memory is visible and editable. A bot may also have a dedicated working folder; rooms can use a shared working folder. Cloud workspaces use a stable default so generated files remain discoverable across tasks.\n\nIf a bot can't find its folder, Choose folder on the owner's computer opens that bot's Working folder setting. A new default applies to new chats. Existing chats and rooms keep their original folder. Restore it at the same location, then select Send again on the held handoff or resend the message in the room. Dismiss leaves the handoff unsent."
+    "text": "Bot memory is visible and editable. A bot may also have a dedicated working folder; rooms can use a shared working folder. Cloud workspaces use a stable default so generated files remain discoverable across tasks.\n\nOn desktop, finished files a bot writes with its file tool in the chat's own folder can appear as saved files you can open from the reply. Murage reuses the saved copy when the contents are the same. Temporary, hidden, cache and dependency files stay in the working folder. For a large batch, choose Files in the reply to open the working folder.\n\nIf a bot can't find its folder, Choose folder on the owner's computer opens that bot's Working folder setting.…"
   },
   {
     "id": "features/chat-and-teams#snooze-a-conversation",
@@ -3413,6 +3602,16 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "text": "Settings → General → Notifications and sounds\n\nOn the page this is two cards. Notifications chooses which notifications you get, previews, quiet hours and sound. Notify me, right below it, chooses where Murage reaches you on this computer, and holds the global shortcut.\n\nOn the computer running Murage.\n\nAddress: murage://settings/app/general/notifications"
   },
   {
+    "id": "features/every-setting#general-tips",
+    "title": "Every setting",
+    "description": "Every setting in Murage, where it is, and the link that opens it.",
+    "heading": "General: Tips",
+    "breadcrumb": "Murage docs → Features → Every setting",
+    "where": "Settings → General → Tips",
+    "url": "https://murage.ai/docs/features/every-setting#general-tips",
+    "text": "Settings → General → Tips\n\nAddress: murage://settings/app/general/tips"
+  },
+  {
     "id": "features/every-setting#general-advanced-start-at-login-and-run-in-the-background",
     "title": "Every setting",
     "description": "Every setting in Murage, where it is, and the link that opens it.",
@@ -3443,104 +3642,104 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "text": "Settings → General → Bring a Grok Bot, or what another AI knows about you\n\nOn the computer running Murage.\n\nAddress: murage://settings/app/general/bring-your-ai"
   },
   {
-    "id": "features/every-setting#calls-calls",
+    "id": "features/every-setting#voice-and-calls-calls",
     "title": "Every setting",
     "description": "Every setting in Murage, where it is, and the link that opens it.",
-    "heading": "Calls: Calls",
+    "heading": "Voice and calls: Calls",
     "breadcrumb": "Murage docs → Features → Every setting",
-    "where": "Settings → Calls → Calls",
-    "url": "https://murage.ai/docs/features/every-setting#calls-calls",
-    "text": "Settings → Calls → Calls\n\nOn the computer running Murage.\n\nAddress: murage://settings/app/calls/calls"
+    "where": "Settings → Voice and calls → Calls",
+    "url": "https://murage.ai/docs/features/every-setting#voice-and-calls-calls",
+    "text": "Settings → Voice and calls → Calls\n\nOn the computer running Murage.\n\nAddress: murage://settings/app/calls/calls"
   },
   {
-    "id": "features/every-setting#calls-phone-calls",
+    "id": "features/every-setting#voice-and-calls-phone-calls",
     "title": "Every setting",
     "description": "Every setting in Murage, where it is, and the link that opens it.",
-    "heading": "Calls: Phone calls",
+    "heading": "Voice and calls: Phone calls",
     "breadcrumb": "Murage docs → Features → Every setting",
-    "where": "Settings → Calls → Phone calls",
-    "url": "https://murage.ai/docs/features/every-setting#calls-phone-calls",
-    "text": "Settings → Calls → Phone calls\n\nOn the computer running Murage.\n\nAddress: murage://settings/app/connections/phone-calls"
+    "where": "Settings → Voice and calls → Phone calls",
+    "url": "https://murage.ai/docs/features/every-setting#voice-and-calls-phone-calls",
+    "text": "Settings → Voice and calls → Phone calls\n\nOn the computer running Murage.\n\nAddress: murage://settings/app/connections/phone-calls"
   },
   {
-    "id": "features/every-setting#how-every-bot-behaves-files-bots-make",
+    "id": "features/every-setting#rules-for-every-bot-files-bots-make",
     "title": "Every setting",
     "description": "Every setting in Murage, where it is, and the link that opens it.",
-    "heading": "How every bot behaves: Files bots make",
+    "heading": "Rules for every bot: Files bots make",
     "breadcrumb": "Murage docs → Features → Every setting",
-    "where": "Settings → How every bot behaves → Files bots make",
-    "url": "https://murage.ai/docs/features/every-setting#how-every-bot-behaves-files-bots-make",
-    "text": "Settings → How every bot behaves → Files bots make\n\nOn the computer running Murage.\n\nAddress: murage://settings/app/botDefaults/file-display"
+    "where": "Settings → Rules for every bot → Files bots make",
+    "url": "https://murage.ai/docs/features/every-setting#rules-for-every-bot-files-bots-make",
+    "text": "Settings → Rules for every bot → Files bots make\n\nOn the computer running Murage.\n\nAddress: murage://settings/app/botDefaults/file-display"
   },
   {
-    "id": "features/every-setting#how-every-bot-behaves-advanced-show-tool-calls-in-the-conversation",
+    "id": "features/every-setting#rules-for-every-bot-advanced-show-tool-calls-in-the-conversation",
     "title": "Every setting",
     "description": "Every setting in Murage, where it is, and the link that opens it.",
-    "heading": "How every bot behaves, Advanced: Show tool calls in the conversation",
+    "heading": "Rules for every bot, Advanced: Show tool calls in the conversation",
     "breadcrumb": "Murage docs → Features → Every setting",
-    "where": "Settings → How every bot behaves → Advanced → Show tool calls in the conversation",
-    "url": "https://murage.ai/docs/features/every-setting#how-every-bot-behaves-advanced-show-tool-calls-in-the-conversation",
-    "text": "Settings → How every bot behaves → Advanced → Show tool calls in the conversation\n\nOn the computer running Murage.\n\nAddress: murage://settings/app/botDefaults/tool-calls"
+    "where": "Settings → Rules for every bot → Advanced → Show tool calls in the conversation",
+    "url": "https://murage.ai/docs/features/every-setting#rules-for-every-bot-advanced-show-tool-calls-in-the-conversation",
+    "text": "Settings → Rules for every bot → Advanced → Show tool calls in the conversation\n\nOn the computer running Murage.\n\nAddress: murage://settings/app/botDefaults/tool-calls"
   },
   {
-    "id": "features/every-setting#how-every-bot-behaves-advanced-project-autonomy",
+    "id": "features/every-setting#rules-for-every-bot-advanced-project-autonomy",
     "title": "Every setting",
     "description": "Every setting in Murage, where it is, and the link that opens it.",
-    "heading": "How every bot behaves, Advanced: Project autonomy",
+    "heading": "Rules for every bot, Advanced: Project autonomy",
     "breadcrumb": "Murage docs → Features → Every setting",
-    "where": "Settings → How every bot behaves → Advanced → Project autonomy",
-    "url": "https://murage.ai/docs/features/every-setting#how-every-bot-behaves-advanced-project-autonomy",
-    "text": "Settings → How every bot behaves → Advanced → Project autonomy\n\nOn the computer running Murage.\n\nAddress: murage://settings/app/botDefaults/project-autonomy"
+    "where": "Settings → Rules for every bot → Advanced → Project autonomy",
+    "url": "https://murage.ai/docs/features/every-setting#rules-for-every-bot-advanced-project-autonomy",
+    "text": "Settings → Rules for every bot → Advanced → Project autonomy\n\nOn the computer running Murage.\n\nAddress: murage://settings/app/botDefaults/project-autonomy"
   },
   {
-    "id": "features/every-setting#how-every-bot-behaves-advanced-time-limit-for-bot-activity-in-channels",
+    "id": "features/every-setting#rules-for-every-bot-advanced-time-limit-for-bot-activity-in-channels",
     "title": "Every setting",
     "description": "Every setting in Murage, where it is, and the link that opens it.",
-    "heading": "How every bot behaves, Advanced: Time limit for bot activity in channels",
+    "heading": "Rules for every bot, Advanced: Time limit for bot activity in channels",
     "breadcrumb": "Murage docs → Features → Every setting",
-    "where": "Settings → How every bot behaves → Advanced → Time limit for bot activity in channels",
-    "url": "https://murage.ai/docs/features/every-setting#how-every-bot-behaves-advanced-time-limit-for-bot-activity-in-channels",
-    "text": "Settings → How every bot behaves → Advanced → Time limit for bot activity in channels\n\nOn the computer running Murage.\n\nAddress: murage://settings/app/botDefaults/channel-turns"
+    "where": "Settings → Rules for every bot → Advanced → Time limit for bot activity in channels",
+    "url": "https://murage.ai/docs/features/every-setting#rules-for-every-bot-advanced-time-limit-for-bot-activity-in-channels",
+    "text": "Settings → Rules for every bot → Advanced → Time limit for bot activity in channels\n\nOn the computer running Murage.\n\nAddress: murage://settings/app/botDefaults/channel-turns"
   },
   {
-    "id": "features/every-setting#how-every-bot-behaves-advanced-who-answers-in-channels",
+    "id": "features/every-setting#rules-for-every-bot-advanced-who-answers-in-channels",
     "title": "Every setting",
     "description": "Every setting in Murage, where it is, and the link that opens it.",
-    "heading": "How every bot behaves, Advanced: Who answers in channels",
+    "heading": "Rules for every bot, Advanced: Who answers in channels",
     "breadcrumb": "Murage docs → Features → Every setting",
-    "where": "Settings → How every bot behaves → Advanced → Who answers in channels",
-    "url": "https://murage.ai/docs/features/every-setting#how-every-bot-behaves-advanced-who-answers-in-channels",
-    "text": "Settings → How every bot behaves → Advanced → Who answers in channels\n\nOn the computer running Murage.\n\nAddress: murage://settings/app/botDefaults/room-routing"
+    "where": "Settings → Rules for every bot → Advanced → Who answers in channels",
+    "url": "https://murage.ai/docs/features/every-setting#rules-for-every-bot-advanced-who-answers-in-channels",
+    "text": "Settings → Rules for every bot → Advanced → Who answers in channels\n\nOn the computer running Murage.\n\nAddress: murage://settings/app/botDefaults/room-routing"
   },
   {
-    "id": "features/every-setting#how-every-bot-behaves-starter-profiles",
+    "id": "features/every-setting#rules-for-every-bot-starter-profiles",
     "title": "Every setting",
     "description": "Every setting in Murage, where it is, and the link that opens it.",
-    "heading": "How every bot behaves: Starter profiles",
+    "heading": "Rules for every bot: Starter profiles",
     "breadcrumb": "Murage docs → Features → Every setting",
-    "where": "Settings → How every bot behaves → Starter profiles",
-    "url": "https://murage.ai/docs/features/every-setting#how-every-bot-behaves-starter-profiles",
-    "text": "Settings → How every bot behaves → Starter profiles\n\nOn the computer running Murage.\n\nAddress: murage://settings/app/botDefaults/starter-profiles"
+    "where": "Settings → Rules for every bot → Starter profiles",
+    "url": "https://murage.ai/docs/features/every-setting#rules-for-every-bot-starter-profiles",
+    "text": "Settings → Rules for every bot → Starter profiles\n\nOn the computer running Murage.\n\nAddress: murage://settings/app/botDefaults/starter-profiles"
   },
   {
-    "id": "features/every-setting#how-every-bot-behaves-hidden-bots",
+    "id": "features/every-setting#rules-for-every-bot-hidden-bots",
     "title": "Every setting",
     "description": "Every setting in Murage, where it is, and the link that opens it.",
-    "heading": "How every bot behaves: Hidden bots",
+    "heading": "Rules for every bot: Hidden bots",
     "breadcrumb": "Murage docs → Features → Every setting",
-    "where": "Settings → How every bot behaves → Hidden bots",
-    "url": "https://murage.ai/docs/features/every-setting#how-every-bot-behaves-hidden-bots",
-    "text": "Settings → How every bot behaves → Hidden bots\n\nOn the computer running Murage.\n\nAddress: murage://settings/app/botDefaults/hidden-bots"
+    "where": "Settings → Rules for every bot → Hidden bots",
+    "url": "https://murage.ai/docs/features/every-setting#rules-for-every-bot-hidden-bots",
+    "text": "Settings → Rules for every bot → Hidden bots\n\nOn the computer running Murage.\n\nAddress: murage://settings/app/botDefaults/hidden-bots"
   },
   {
-    "id": "features/every-setting#how-every-bot-behaves-house-rules",
+    "id": "features/every-setting#rules-for-every-bot-house-rules",
     "title": "Every setting",
     "description": "Every setting in Murage, where it is, and the link that opens it.",
-    "heading": "How every bot behaves: House rules",
+    "heading": "Rules for every bot: House rules",
     "breadcrumb": "Murage docs → Features → Every setting",
-    "where": "Settings → How every bot behaves → House rules",
-    "url": "https://murage.ai/docs/features/every-setting#how-every-bot-behaves-house-rules",
-    "text": "Settings → How every bot behaves → House rules\n\nOn the computer running Murage.\n\nAddress: murage://settings/app/botDefaults/house-rules"
+    "where": "Settings → Rules for every bot → House rules",
+    "url": "https://murage.ai/docs/features/every-setting#rules-for-every-bot-house-rules",
+    "text": "Settings → Rules for every bot → House rules\n\nOn the computer running Murage.\n\nAddress: murage://settings/app/botDefaults/house-rules"
   },
   {
     "id": "features/every-setting#skills-teach-a-skill",
@@ -3571,6 +3770,16 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "where": "Settings → Skills → Advanced → Skill scan rules",
     "url": "https://murage.ai/docs/features/every-setting#skills-advanced-skill-scan-rules",
     "text": "Settings → Skills → Advanced → Skill scan rules\n\nOn the computer running Murage.\n\nAddress: murage://settings/app/skills/scan-rules"
+  },
+  {
+    "id": "features/every-setting#skills-advanced-claude-code-setup",
+    "title": "Every setting",
+    "description": "Every setting in Murage, where it is, and the link that opens it.",
+    "heading": "Skills, Advanced: Claude Code setup",
+    "breadcrumb": "Murage docs → Features → Every setting",
+    "where": "Settings → Skills → Advanced → Claude Code setup",
+    "url": "https://murage.ai/docs/features/every-setting#skills-advanced-claude-code-setup",
+    "text": "Settings → Skills → Advanced → Claude Code setup\n\nOn the computer running Murage.\n\nAddress: murage://settings/app/connections/claude-code"
   },
   {
     "id": "features/every-setting#memory-memory-and-what-it-learned",
@@ -3713,144 +3922,174 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "text": "Settings → Memory → Advanced → Memory health\n\nOn the computer running Murage.\n\nAddress: murage://settings/app/memory/health"
   },
   {
-    "id": "features/every-setting#models-engines-models-and-keys",
+    "id": "features/every-setting#flux-router-flux-router",
     "title": "Every setting",
     "description": "Every setting in Murage, where it is, and the link that opens it.",
-    "heading": "Models & engines: Models and keys",
+    "heading": "Flux Router: Flux Router",
     "breadcrumb": "Murage docs → Features → Every setting",
-    "where": "Settings → Models & engines → Models and keys",
-    "url": "https://murage.ai/docs/features/every-setting#models-engines-models-and-keys",
-    "text": "Settings → Models & engines → Models and keys\n\nOn the computer running Murage.\n\nAddress: murage://settings/app/models/providers"
+    "where": "Settings → Flux Router → Flux Router",
+    "url": "https://murage.ai/docs/features/every-setting#flux-router-flux-router",
+    "text": "Settings → Flux Router → Flux Router\n\nOn the computer running Murage.\n\nAddress: murage://settings/app/models/flux"
   },
   {
-    "id": "features/every-setting#models-engines-engines",
+    "id": "features/every-setting#ai-subscriptions-ai-subscriptions",
     "title": "Every setting",
     "description": "Every setting in Murage, where it is, and the link that opens it.",
-    "heading": "Models & engines: Engines",
+    "heading": "AI subscriptions: AI subscriptions",
     "breadcrumb": "Murage docs → Features → Every setting",
-    "where": "Settings → Models & engines → Engines",
-    "url": "https://murage.ai/docs/features/every-setting#models-engines-engines",
-    "text": "Settings → Models & engines → Engines\n\nOn the computer running Murage.\n\nAddress: murage://settings/app/models/engines"
+    "where": "Settings → AI subscriptions → AI subscriptions",
+    "url": "https://murage.ai/docs/features/every-setting#ai-subscriptions-ai-subscriptions",
+    "text": "Settings → AI subscriptions → AI subscriptions\n\nOn the computer running Murage.\n\nAddress: murage://settings/app/subscriptions/signin"
   },
   {
-    "id": "features/every-setting#models-engines-add-a-key",
+    "id": "features/every-setting#who-pays-who-pays",
     "title": "Every setting",
     "description": "Every setting in Murage, where it is, and the link that opens it.",
-    "heading": "Models & engines: Add a key",
+    "heading": "Who pays: Who pays",
     "breadcrumb": "Murage docs → Features → Every setting",
-    "where": "Settings → Models & engines → Add a key",
-    "url": "https://murage.ai/docs/features/every-setting#models-engines-add-a-key",
-    "text": "Settings → Models & engines → Add a key\n\nOn the computer running Murage.\n\nAddress: murage://settings/app/models/paste-keys"
+    "where": "Settings → Who pays → Who pays",
+    "url": "https://murage.ai/docs/features/every-setting#who-pays-who-pays",
+    "text": "Settings → Who pays → Who pays\n\nOn the computer running Murage.\n\nAddress: murage://settings/app/whoPays/bots"
   },
   {
-    "id": "features/every-setting#models-engines-existing-default-keys",
+    "id": "features/every-setting#api-keys-models-and-keys",
     "title": "Every setting",
     "description": "Every setting in Murage, where it is, and the link that opens it.",
-    "heading": "Models & engines: Existing default keys",
+    "heading": "API keys: Models and keys",
     "breadcrumb": "Murage docs → Features → Every setting",
-    "where": "Settings → Models & engines → Existing default keys",
-    "url": "https://murage.ai/docs/features/every-setting#models-engines-existing-default-keys",
-    "text": "Settings → Models & engines → Existing default keys\n\nOn the computer running Murage.\n\nAddress: murage://settings/app/models/existing-keys"
+    "where": "Settings → API keys → Models and keys",
+    "url": "https://murage.ai/docs/features/every-setting#api-keys-models-and-keys",
+    "text": "Settings → API keys → Models and keys\n\nOn the computer running Murage.\n\nAddress: murage://settings/app/models/providers"
   },
   {
-    "id": "features/every-setting#models-engines-advanced-model-catalogs",
+    "id": "features/every-setting#engines-engines",
     "title": "Every setting",
     "description": "Every setting in Murage, where it is, and the link that opens it.",
-    "heading": "Models & engines, Advanced: Model catalogs",
+    "heading": "Engines: Engines",
     "breadcrumb": "Murage docs → Features → Every setting",
-    "where": "Settings → Models & engines → Advanced → Model catalogs",
-    "url": "https://murage.ai/docs/features/every-setting#models-engines-advanced-model-catalogs",
-    "text": "Settings → Models & engines → Advanced → Model catalogs\n\nOn the computer running Murage.\n\nAddress: murage://settings/app/models/catalogs"
+    "where": "Settings → Engines → Engines",
+    "url": "https://murage.ai/docs/features/every-setting#engines-engines",
+    "text": "Settings → Engines → Engines\n\nOn the computer running Murage.\n\nAddress: murage://settings/app/models/engines"
   },
   {
-    "id": "features/every-setting#models-engines-advanced-local-model-servers",
+    "id": "features/every-setting#api-keys-add-a-key",
     "title": "Every setting",
     "description": "Every setting in Murage, where it is, and the link that opens it.",
-    "heading": "Models & engines, Advanced: Local model servers",
+    "heading": "API keys: Add a key",
     "breadcrumb": "Murage docs → Features → Every setting",
-    "where": "Settings → Models & engines → Advanced → Local model servers",
-    "url": "https://murage.ai/docs/features/every-setting#models-engines-advanced-local-model-servers",
-    "text": "Settings → Models & engines → Advanced → Local model servers\n\nOn the computer running Murage.\n\nAddress: murage://settings/app/models/local-servers"
+    "where": "Settings → API keys → Add a key",
+    "url": "https://murage.ai/docs/features/every-setting#api-keys-add-a-key",
+    "text": "Settings → API keys → Add a key\n\nOn the computer running Murage.\n\nAddress: murage://settings/app/models/paste-keys"
   },
   {
-    "id": "features/every-setting#models-engines-advanced-several-claude-accounts",
+    "id": "features/every-setting#api-keys-existing-default-keys",
     "title": "Every setting",
     "description": "Every setting in Murage, where it is, and the link that opens it.",
-    "heading": "Models & engines, Advanced: Several Claude accounts",
+    "heading": "API keys: Existing default keys",
     "breadcrumb": "Murage docs → Features → Every setting",
-    "where": "Settings → Models & engines → Advanced → Several Claude accounts",
-    "url": "https://murage.ai/docs/features/every-setting#models-engines-advanced-several-claude-accounts",
-    "text": "Settings → Models & engines → Advanced → Several Claude accounts\n\nOn the computer running Murage.\n\nAddress: murage://settings/app/models/claude-accounts"
+    "where": "Settings → API keys → Existing default keys",
+    "url": "https://murage.ai/docs/features/every-setting#api-keys-existing-default-keys",
+    "text": "Settings → API keys → Existing default keys\n\nOn the computer running Murage.\n\nAddress: murage://settings/app/models/existing-keys"
   },
   {
-    "id": "features/every-setting#models-engines-advanced-effort-for-new-bots",
+    "id": "features/every-setting#engines-advanced-model-catalogs",
     "title": "Every setting",
     "description": "Every setting in Murage, where it is, and the link that opens it.",
-    "heading": "Models & engines, Advanced: Effort for new bots",
+    "heading": "Engines, Advanced: Model catalogs",
     "breadcrumb": "Murage docs → Features → Every setting",
-    "where": "Settings → Models & engines → Advanced → Effort for new bots",
-    "url": "https://murage.ai/docs/features/every-setting#models-engines-advanced-effort-for-new-bots",
-    "text": "Settings → Models & engines → Advanced → Effort for new bots\n\nOn the computer running Murage.\n\nAddress: murage://settings/app/botDefaults/new-bot-effort"
+    "where": "Settings → Engines → Advanced → Model catalogs",
+    "url": "https://murage.ai/docs/features/every-setting#engines-advanced-model-catalogs",
+    "text": "Settings → Engines → Advanced → Model catalogs\n\nOn the computer running Murage.\n\nAddress: murage://settings/app/models/catalogs"
   },
   {
-    "id": "features/every-setting#models-engines-advanced-engine-command-lines",
+    "id": "features/every-setting#local-models-local-servers",
     "title": "Every setting",
     "description": "Every setting in Murage, where it is, and the link that opens it.",
-    "heading": "Models & engines, Advanced: Engine command lines",
+    "heading": "Local models: Local servers",
     "breadcrumb": "Murage docs → Features → Every setting",
-    "where": "Settings → Models & engines → Advanced → Engine command lines",
-    "url": "https://murage.ai/docs/features/every-setting#models-engines-advanced-engine-command-lines",
-    "text": "Settings → Models & engines → Advanced → Engine command lines\n\nOn the computer running Murage.\n\nAddress: murage://settings/app/models/command-lines"
+    "where": "Settings → Local models → Local servers",
+    "url": "https://murage.ai/docs/features/every-setting#local-models-local-servers",
+    "text": "Settings → Local models → Local servers\n\nOn the computer running Murage.\n\nAddress: murage://settings/app/models/local-servers"
   },
   {
-    "id": "features/every-setting#search-images-and-dictation-web-search-service",
+    "id": "features/every-setting#ai-subscriptions-advanced-several-claude-accounts",
     "title": "Every setting",
     "description": "Every setting in Murage, where it is, and the link that opens it.",
-    "heading": "Search, images and dictation: Web search service",
+    "heading": "AI subscriptions, Advanced: Several Claude accounts",
     "breadcrumb": "Murage docs → Features → Every setting",
-    "where": "Settings → Search, images and dictation → Web search service",
-    "url": "https://murage.ai/docs/features/every-setting#search-images-and-dictation-web-search-service",
-    "text": "Settings → Search, images and dictation → Web search service\n\nOn the computer running Murage.\n\nAddress: murage://settings/app/webSearch/search"
+    "where": "Settings → AI subscriptions → Advanced → Several Claude accounts",
+    "url": "https://murage.ai/docs/features/every-setting#ai-subscriptions-advanced-several-claude-accounts",
+    "text": "Settings → AI subscriptions → Advanced → Several Claude accounts\n\nOn the computer running Murage.\n\nAddress: murage://settings/app/models/claude-accounts"
   },
   {
-    "id": "features/every-setting#search-images-and-dictation-image-generation",
+    "id": "features/every-setting#who-pays-advanced-effort-for-new-bots",
     "title": "Every setting",
     "description": "Every setting in Murage, where it is, and the link that opens it.",
-    "heading": "Search, images and dictation: Image generation",
+    "heading": "Who pays, Advanced: Effort for new bots",
     "breadcrumb": "Murage docs → Features → Every setting",
-    "where": "Settings → Search, images and dictation → Image generation",
-    "url": "https://murage.ai/docs/features/every-setting#search-images-and-dictation-image-generation",
-    "text": "Settings → Search, images and dictation → Image generation\n\nOn the computer running Murage.\n\nAddress: murage://settings/app/webSearch/images"
+    "where": "Settings → Who pays → Advanced → Effort for new bots",
+    "url": "https://murage.ai/docs/features/every-setting#who-pays-advanced-effort-for-new-bots",
+    "text": "Settings → Who pays → Advanced → Effort for new bots\n\nOn the computer running Murage.\n\nAddress: murage://settings/app/botDefaults/new-bot-effort"
   },
   {
-    "id": "features/every-setting#search-images-and-dictation-voice-notes-and-transcription",
+    "id": "features/every-setting#engines-advanced-engine-command-lines",
     "title": "Every setting",
     "description": "Every setting in Murage, where it is, and the link that opens it.",
-    "heading": "Search, images and dictation: Voice notes and transcription",
+    "heading": "Engines, Advanced: Engine command lines",
     "breadcrumb": "Murage docs → Features → Every setting",
-    "where": "Settings → Search, images and dictation → Voice notes and transcription",
-    "url": "https://murage.ai/docs/features/every-setting#search-images-and-dictation-voice-notes-and-transcription",
-    "text": "Settings → Search, images and dictation → Voice notes and transcription\n\nOn the computer running Murage.\n\nAddress: murage://settings/app/webSearch/voice"
+    "where": "Settings → Engines → Advanced → Engine command lines",
+    "url": "https://murage.ai/docs/features/every-setting#engines-advanced-engine-command-lines",
+    "text": "Settings → Engines → Advanced → Engine command lines\n\nOn the computer running Murage.\n\nAddress: murage://settings/app/models/command-lines"
   },
   {
-    "id": "features/every-setting#search-images-and-dictation-advanced-search-service-keys",
+    "id": "features/every-setting#web-images-and-built-in-tools-web-search-service",
     "title": "Every setting",
     "description": "Every setting in Murage, where it is, and the link that opens it.",
-    "heading": "Search, images and dictation, Advanced: Search service keys",
+    "heading": "Web, images and built-in tools: Web search service",
     "breadcrumb": "Murage docs → Features → Every setting",
-    "where": "Settings → Search, images and dictation → Advanced → Search service keys",
-    "url": "https://murage.ai/docs/features/every-setting#search-images-and-dictation-advanced-search-service-keys",
-    "text": "Settings → Search, images and dictation → Advanced → Search service keys\n\nOn the computer running Murage.\n\nAddress: murage://settings/app/webSearch/provider-keys"
+    "where": "Settings → Web, images and built-in tools → Web search service",
+    "url": "https://murage.ai/docs/features/every-setting#web-images-and-built-in-tools-web-search-service",
+    "text": "Settings → Web, images and built-in tools → Web search service\n\nOn the computer running Murage.\n\nAddress: murage://settings/app/webSearch/search"
   },
   {
-    "id": "features/every-setting#search-images-and-dictation-advanced-daily-image-check",
+    "id": "features/every-setting#web-images-and-built-in-tools-image-generation",
     "title": "Every setting",
     "description": "Every setting in Murage, where it is, and the link that opens it.",
-    "heading": "Search, images and dictation, Advanced: Daily image check",
+    "heading": "Web, images and built-in tools: Image generation",
     "breadcrumb": "Murage docs → Features → Every setting",
-    "where": "Settings → Search, images and dictation → Advanced → Daily image check",
-    "url": "https://murage.ai/docs/features/every-setting#search-images-and-dictation-advanced-daily-image-check",
-    "text": "Settings → Search, images and dictation → Advanced → Daily image check\n\nOn the computer running Murage.\n\nAddress: murage://settings/app/webSearch/daily-check"
+    "where": "Settings → Web, images and built-in tools → Image generation",
+    "url": "https://murage.ai/docs/features/every-setting#web-images-and-built-in-tools-image-generation",
+    "text": "Settings → Web, images and built-in tools → Image generation\n\nOn the computer running Murage.\n\nAddress: murage://settings/app/webSearch/images"
+  },
+  {
+    "id": "features/every-setting#web-images-and-built-in-tools-voice-notes-and-transcription",
+    "title": "Every setting",
+    "description": "Every setting in Murage, where it is, and the link that opens it.",
+    "heading": "Web, images and built-in tools: Voice notes and transcription",
+    "breadcrumb": "Murage docs → Features → Every setting",
+    "where": "Settings → Web, images and built-in tools → Voice notes and transcription",
+    "url": "https://murage.ai/docs/features/every-setting#web-images-and-built-in-tools-voice-notes-and-transcription",
+    "text": "Settings → Web, images and built-in tools → Voice notes and transcription\n\nOn the computer running Murage.\n\nAddress: murage://settings/app/webSearch/voice"
+  },
+  {
+    "id": "features/every-setting#web-images-and-built-in-tools-advanced-search-service-keys",
+    "title": "Every setting",
+    "description": "Every setting in Murage, where it is, and the link that opens it.",
+    "heading": "Web, images and built-in tools, Advanced: Search service keys",
+    "breadcrumb": "Murage docs → Features → Every setting",
+    "where": "Settings → Web, images and built-in tools → Advanced → Search service keys",
+    "url": "https://murage.ai/docs/features/every-setting#web-images-and-built-in-tools-advanced-search-service-keys",
+    "text": "Settings → Web, images and built-in tools → Advanced → Search service keys\n\nOn the computer running Murage.\n\nAddress: murage://settings/app/webSearch/provider-keys"
+  },
+  {
+    "id": "features/every-setting#web-images-and-built-in-tools-advanced-daily-image-check",
+    "title": "Every setting",
+    "description": "Every setting in Murage, where it is, and the link that opens it.",
+    "heading": "Web, images and built-in tools, Advanced: Daily image check",
+    "breadcrumb": "Murage docs → Features → Every setting",
+    "where": "Settings → Web, images and built-in tools → Advanced → Daily image check",
+    "url": "https://murage.ai/docs/features/every-setting#web-images-and-built-in-tools-advanced-daily-image-check",
+    "text": "Settings → Web, images and built-in tools → Advanced → Daily image check\n\nOn the computer running Murage.\n\nAddress: murage://settings/app/webSearch/daily-check"
   },
   {
     "id": "features/every-setting#connected-apps-connected-apps",
@@ -3873,24 +4112,24 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "text": "Settings → Connected apps → Bot email\n\nOn the computer running Murage.\n\nWhen it is off: Needs a Flux Router account with email on. Ask your Chief to set it up, or open Flux Router.\n\nAddress: murage://settings/app/connections/bot-email"
   },
   {
-    "id": "features/every-setting#connected-apps-advanced-connected-tools-details",
+    "id": "features/every-setting#mcp-servers-mcp-servers",
     "title": "Every setting",
     "description": "Every setting in Murage, where it is, and the link that opens it.",
-    "heading": "Connected apps, Advanced: Connected tools details",
+    "heading": "MCP servers: MCP servers",
     "breadcrumb": "Murage docs → Features → Every setting",
-    "where": "Settings → Connected apps → Advanced → Connected tools details",
-    "url": "https://murage.ai/docs/features/every-setting#connected-apps-advanced-connected-tools-details",
-    "text": "Settings → Connected apps → Advanced → Connected tools details\n\nOn the computer running Murage.\n\nAddress: murage://settings/app/connections/mcp"
+    "where": "Settings → MCP servers → MCP servers",
+    "url": "https://murage.ai/docs/features/every-setting#mcp-servers-mcp-servers",
+    "text": "Settings → MCP servers → MCP servers\n\nOn the computer running Murage.\n\nAddress: murage://settings/app/connections/mcp"
   },
   {
-    "id": "features/every-setting#connected-apps-advanced-claude-code-setup",
+    "id": "features/every-setting#mcp-servers-advanced-command-values-and-key-header",
     "title": "Every setting",
     "description": "Every setting in Murage, where it is, and the link that opens it.",
-    "heading": "Connected apps, Advanced: Claude Code setup",
+    "heading": "MCP servers, Advanced: Command, values and key header",
     "breadcrumb": "Murage docs → Features → Every setting",
-    "where": "Settings → Connected apps → Advanced → Claude Code setup",
-    "url": "https://murage.ai/docs/features/every-setting#connected-apps-advanced-claude-code-setup",
-    "text": "Settings → Connected apps → Advanced → Claude Code setup\n\nOn the computer running Murage.\n\nAddress: murage://settings/app/connections/claude-code"
+    "where": "Settings → MCP servers → Advanced → Command, values and key header",
+    "url": "https://murage.ai/docs/features/every-setting#mcp-servers-advanced-command-values-and-key-header",
+    "text": "Settings → MCP servers → Advanced → Command, values and key header\n\nOn the computer running Murage.\n\nAddress: murage://settings/app/mcp/manual"
   },
   {
     "id": "features/every-setting#messaging-apps-telegram",
@@ -3973,274 +4212,364 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "text": "Settings → Messaging apps → Advanced → WhatsApp groups\n\nOn the computer running Murage.\n\nAddress: murage://settings/app/channels/whatsapp-groups"
   },
   {
-    "id": "features/every-setting#computer-browser-built-in-browser",
+    "id": "features/every-setting#browser-built-in-browser",
     "title": "Every setting",
     "description": "Every setting in Murage, where it is, and the link that opens it.",
-    "heading": "Computer & browser: Built-in browser",
+    "heading": "Browser: Built-in browser",
     "breadcrumb": "Murage docs → Features → Every setting",
-    "where": "Settings → Computer & browser → Built-in browser",
-    "url": "https://murage.ai/docs/features/every-setting#computer-browser-built-in-browser",
-    "text": "Settings → Computer & browser → Built-in browser\n\nOn the computer running Murage.\n\nWhen it is off: Off. Turn it on to let bots use a browser tab you can watch and take over.\n\nAddress: murage://settings/app/companion/browser"
+    "where": "Settings → Browser → Built-in browser",
+    "url": "https://murage.ai/docs/features/every-setting#browser-built-in-browser",
+    "text": "Settings → Browser → Built-in browser\n\nOn the computer running Murage.\n\nWhen it is off: Off. Turn it on to let bots use a browser tab you can watch and take over.\n\nAddress: murage://settings/app/companion/browser"
   },
   {
-    "id": "features/every-setting#phone-and-other-devices-phone-and-other-devices",
+    "id": "features/every-setting#your-phone-phone-and-other-devices",
     "title": "Every setting",
     "description": "Every setting in Murage, where it is, and the link that opens it.",
-    "heading": "Phone and other devices: Phone and other devices",
+    "heading": "Your phone: Phone and other devices",
     "breadcrumb": "Murage docs → Features → Every setting",
-    "where": "Settings → Phone and other devices → Phone and other devices",
-    "url": "https://murage.ai/docs/features/every-setting#phone-and-other-devices-phone-and-other-devices",
-    "text": "Settings → Phone and other devices → Phone and other devices\n\nOn the computer running Murage.\n\nAddress: murage://settings/app/companion/pairing"
+    "where": "Settings → Your phone → Phone and other devices",
+    "url": "https://murage.ai/docs/features/every-setting#your-phone-phone-and-other-devices",
+    "text": "Settings → Your phone → Phone and other devices\n\nOn the computer running Murage.\n\nAddress: murage://settings/app/companion/pairing"
   },
   {
-    "id": "features/every-setting#computer-browser-advanced-script-access",
+    "id": "features/every-setting#browser-murage-for-chrome",
     "title": "Every setting",
     "description": "Every setting in Murage, where it is, and the link that opens it.",
-    "heading": "Computer & browser, Advanced: Script access",
+    "heading": "Browser: Murage for Chrome",
     "breadcrumb": "Murage docs → Features → Every setting",
-    "where": "Settings → Computer & browser → Advanced → Script access",
-    "url": "https://murage.ai/docs/features/every-setting#computer-browser-advanced-script-access",
-    "text": "Settings → Computer & browser → Advanced → Script access\n\nOn the computer running Murage.\n\nAddress: murage://settings/app/companion/script-access"
+    "where": "Settings → Browser → Murage for Chrome",
+    "url": "https://murage.ai/docs/features/every-setting#browser-murage-for-chrome",
+    "text": "Settings → Browser → Murage for Chrome\n\nOn the computer running Murage.\n\nAddress: murage://settings/app/browser/extension"
   },
   {
-    "id": "features/every-setting#computer-browser-advanced-remote-computer-vps",
+    "id": "features/every-setting#browser-how-your-bots-browse",
     "title": "Every setting",
     "description": "Every setting in Murage, where it is, and the link that opens it.",
-    "heading": "Computer & browser, Advanced: Remote computer (VPS)",
+    "heading": "Browser: How your bots browse",
     "breadcrumb": "Murage docs → Features → Every setting",
-    "where": "Settings → Computer & browser → Advanced → Remote computer (VPS)",
-    "url": "https://murage.ai/docs/features/every-setting#computer-browser-advanced-remote-computer-vps",
-    "text": "Settings → Computer & browser → Advanced → Remote computer (VPS)\n\nOn the computer running Murage.\n\nAddress: murage://settings/app/companion/vps"
+    "where": "Settings → Browser → How your bots browse",
+    "url": "https://murage.ai/docs/features/every-setting#browser-how-your-bots-browse",
+    "text": "Settings → Browser → How your bots browse\n\nOn the computer running Murage.\n\nAddress: murage://settings/app/browser/bot-options"
   },
   {
-    "id": "features/every-setting#computer-browser-computer-and-browser",
+    "id": "features/every-setting#browser-advanced-profile",
     "title": "Every setting",
     "description": "Every setting in Murage, where it is, and the link that opens it.",
-    "heading": "Computer & browser: Computer and browser",
+    "heading": "Browser, Advanced: Profile",
     "breadcrumb": "Murage docs → Features → Every setting",
-    "where": "Settings → Computer & browser → Computer and browser",
-    "url": "https://murage.ai/docs/features/every-setting#computer-browser-computer-and-browser",
-    "text": "Settings → Computer & browser → Computer and browser\n\nOn the computer running Murage.\n\nAddress: murage://settings/app/companion/computer"
+    "where": "Settings → Browser → Advanced → Profile",
+    "url": "https://murage.ai/docs/features/every-setting#browser-advanced-profile",
+    "text": "Settings → Browser → Advanced → Profile\n\nOn the computer running Murage.\n\nAddress: murage://settings/app/browser/profiles"
   },
   {
-    "id": "features/every-setting#backups-backups-and-recovery-key",
+    "id": "features/every-setting#browser-advanced-browser-access-for-other-agents",
     "title": "Every setting",
     "description": "Every setting in Murage, where it is, and the link that opens it.",
-    "heading": "Backups: Backups and recovery key",
+    "heading": "Browser, Advanced: Browser access for other agents",
     "breadcrumb": "Murage docs → Features → Every setting",
-    "where": "Settings → Backups → Backups and recovery key",
-    "url": "https://murage.ai/docs/features/every-setting#backups-backups-and-recovery-key",
-    "text": "Settings → Backups → Backups and recovery key\n\nOn the computer running Murage.\n\nAddress: murage://settings/app/backups/backups"
+    "where": "Settings → Browser → Advanced → Browser access for other agents",
+    "url": "https://murage.ai/docs/features/every-setting#browser-advanced-browser-access-for-other-agents",
+    "text": "Settings → Browser → Advanced → Browser access for other agents\n\nOn the computer running Murage.\n\nAddress: murage://settings/app/browser/external"
   },
   {
-    "id": "features/every-setting#backups-storage",
+    "id": "features/every-setting#your-other-computers-pair-a-laptop",
     "title": "Every setting",
     "description": "Every setting in Murage, where it is, and the link that opens it.",
-    "heading": "Backups: Storage",
+    "heading": "Your other computers: Pair a laptop",
     "breadcrumb": "Murage docs → Features → Every setting",
-    "where": "Settings → Backups → Storage",
-    "url": "https://murage.ai/docs/features/every-setting#backups-storage",
-    "text": "Settings → Backups → Storage\n\nOn the computer running Murage.\n\nAddress: murage://settings/app/backups/storage"
+    "where": "Settings → Your other computers → Pair a laptop",
+    "url": "https://murage.ai/docs/features/every-setting#your-other-computers-pair-a-laptop",
+    "text": "Settings → Your other computers → Pair a laptop\n\nOn the computer running Murage.\n\nAddress: murage://settings/app/remote/pairing"
   },
   {
-    "id": "features/every-setting#usage-this-month-by-bot",
+    "id": "features/every-setting#computer-this-computer",
     "title": "Every setting",
     "description": "Every setting in Murage, where it is, and the link that opens it.",
-    "heading": "Usage: This month by bot",
+    "heading": "Computer: This computer",
     "breadcrumb": "Murage docs → Features → Every setting",
-    "where": "Settings → Usage → This month by bot",
-    "url": "https://murage.ai/docs/features/every-setting#usage-this-month-by-bot",
-    "text": "Settings → Usage → This month by bot\n\nAddress: murage://settings/app/usage/by-bot"
+    "where": "Settings → Computer → This computer",
+    "url": "https://murage.ai/docs/features/every-setting#computer-this-computer",
+    "text": "Settings → Computer → This computer\n\nOn the computer running Murage.\n\nAddress: murage://settings/app/computer/permissions"
   },
   {
-    "id": "features/every-setting#usage-memory-learning-this-month",
+    "id": "features/every-setting#computer-stop-using-this-computer",
     "title": "Every setting",
     "description": "Every setting in Murage, where it is, and the link that opens it.",
-    "heading": "Usage: Memory learning this month",
+    "heading": "Computer: Stop using this computer",
     "breadcrumb": "Murage docs → Features → Every setting",
-    "where": "Settings → Usage → Memory learning this month",
-    "url": "https://murage.ai/docs/features/every-setting#usage-memory-learning-this-month",
-    "text": "Settings → Usage → Memory learning this month\n\nOn the computer running Murage.\n\nAddress: murage://settings/app/usage/learning"
+    "where": "Settings → Computer → Stop using this computer",
+    "url": "https://murage.ai/docs/features/every-setting#computer-stop-using-this-computer",
+    "text": "Settings → Computer → Stop using this computer\n\nOn the computer running Murage.\n\nAddress: murage://settings/app/computer/stop"
   },
   {
-    "id": "features/every-setting#usage-advanced-monthly-learning-limit",
+    "id": "features/every-setting#computer-default-computer-for-new-bots",
     "title": "Every setting",
     "description": "Every setting in Murage, where it is, and the link that opens it.",
-    "heading": "Usage, Advanced: Monthly learning limit",
+    "heading": "Computer: Default computer for new bots",
     "breadcrumb": "Murage docs → Features → Every setting",
-    "where": "Settings → Usage → Advanced → Monthly learning limit",
-    "url": "https://murage.ai/docs/features/every-setting#usage-advanced-monthly-learning-limit",
-    "text": "Settings → Usage → Advanced → Monthly learning limit\n\nOn the computer running Murage.\n\nAddress: murage://settings/app/memory/limit"
+    "where": "Settings → Computer → Default computer for new bots",
+    "url": "https://murage.ai/docs/features/every-setting#computer-default-computer-for-new-bots",
+    "text": "Settings → Computer → Default computer for new bots\n\nOn the computer running Murage.\n\nAddress: murage://settings/app/computer/default"
   },
   {
-    "id": "features/every-setting#usage-monthly-spending-notice",
+    "id": "features/every-setting#computer-advanced-folders",
     "title": "Every setting",
     "description": "Every setting in Murage, where it is, and the link that opens it.",
-    "heading": "Usage: Monthly spending notice",
+    "heading": "Computer, Advanced: Folders",
     "breadcrumb": "Murage docs → Features → Every setting",
-    "where": "Settings → Usage → Monthly spending notice",
-    "url": "https://murage.ai/docs/features/every-setting#usage-monthly-spending-notice",
-    "text": "Settings → Usage → Monthly spending notice\n\nAddress: murage://settings/app/usage/spend-limit"
+    "where": "Settings → Computer → Advanced → Folders",
+    "url": "https://murage.ai/docs/features/every-setting#computer-advanced-folders",
+    "text": "Settings → Computer → Advanced → Folders\n\nOn the computer running Murage.\n\nAddress: murage://settings/app/computer/folders"
   },
   {
-    "id": "features/every-setting#usage-this-month-by-routine",
+    "id": "features/every-setting#computer-advanced-script-access",
     "title": "Every setting",
     "description": "Every setting in Murage, where it is, and the link that opens it.",
-    "heading": "Usage: This month by routine",
+    "heading": "Computer, Advanced: Script access",
     "breadcrumb": "Murage docs → Features → Every setting",
-    "where": "Settings → Usage → This month by routine",
-    "url": "https://murage.ai/docs/features/every-setting#usage-this-month-by-routine",
-    "text": "Settings → Usage → This month by routine\n\nAddress: murage://settings/app/usage/by-routine"
+    "where": "Settings → Computer → Advanced → Script access",
+    "url": "https://murage.ai/docs/features/every-setting#computer-advanced-script-access",
+    "text": "Settings → Computer → Advanced → Script access\n\nOn the computer running Murage.\n\nAddress: murage://settings/app/companion/script-access"
   },
   {
-    "id": "features/every-setting#usage-plan-usage",
+    "id": "features/every-setting#computer-advanced-remote-computer-vps",
     "title": "Every setting",
     "description": "Every setting in Murage, where it is, and the link that opens it.",
-    "heading": "Usage: Plan usage",
+    "heading": "Computer, Advanced: Remote computer (VPS)",
     "breadcrumb": "Murage docs → Features → Every setting",
-    "where": "Settings → Usage → Plan usage",
-    "url": "https://murage.ai/docs/features/every-setting#usage-plan-usage",
-    "text": "Settings → Usage → Plan usage\n\nAddress: murage://settings/app/usage/account"
+    "where": "Settings → Computer → Advanced → Remote computer (VPS)",
+    "url": "https://murage.ai/docs/features/every-setting#computer-advanced-remote-computer-vps",
+    "text": "Settings → Computer → Advanced → Remote computer (VPS)\n\nOn the computer running Murage.\n\nAddress: murage://settings/app/companion/vps"
   },
   {
-    "id": "features/every-setting#about-help-app-version",
+    "id": "features/every-setting#computer-computer-and-browser",
     "title": "Every setting",
     "description": "Every setting in Murage, where it is, and the link that opens it.",
-    "heading": "About & help: App version",
+    "heading": "Computer: Computer and browser",
     "breadcrumb": "Murage docs → Features → Every setting",
-    "where": "Settings → About & help → App version",
-    "url": "https://murage.ai/docs/features/every-setting#about-help-app-version",
-    "text": "Settings → About & help → App version\n\nAddress: murage://settings/app/about/version"
+    "where": "Settings → Computer → Computer and browser",
+    "url": "https://murage.ai/docs/features/every-setting#computer-computer-and-browser",
+    "text": "Settings → Computer → Computer and browser\n\nOn the computer running Murage.\n\nAddress: murage://settings/app/companion/computer"
   },
   {
-    "id": "features/every-setting#about-help-what-s-new",
+    "id": "features/every-setting#backups-and-storage-backups-and-recovery-key",
     "title": "Every setting",
     "description": "Every setting in Murage, where it is, and the link that opens it.",
-    "heading": "About & help: What's new",
+    "heading": "Backups and storage: Backups and recovery key",
     "breadcrumb": "Murage docs → Features → Every setting",
-    "where": "Settings → About & help → What's new",
-    "url": "https://murage.ai/docs/features/every-setting#about-help-what-s-new",
-    "text": "Settings → About & help → What's new\n\nAddress: murage://settings/app/about/whats-new"
+    "where": "Settings → Backups and storage → Backups and recovery key",
+    "url": "https://murage.ai/docs/features/every-setting#backups-and-storage-backups-and-recovery-key",
+    "text": "Settings → Backups and storage → Backups and recovery key\n\nOn the computer running Murage.\n\nAddress: murage://settings/app/backups/backups"
   },
   {
-    "id": "features/every-setting#about-help-advanced-diagnostics-report",
+    "id": "features/every-setting#backups-and-storage-storage",
     "title": "Every setting",
     "description": "Every setting in Murage, where it is, and the link that opens it.",
-    "heading": "About & help, Advanced: Diagnostics report",
+    "heading": "Backups and storage: Storage",
     "breadcrumb": "Murage docs → Features → Every setting",
-    "where": "Settings → About & help → Advanced → Diagnostics report",
-    "url": "https://murage.ai/docs/features/every-setting#about-help-advanced-diagnostics-report",
-    "text": "Settings → About & help → Advanced → Diagnostics report\n\nAddress: murage://settings/app/about/diagnostics"
+    "where": "Settings → Backups and storage → Storage",
+    "url": "https://murage.ai/docs/features/every-setting#backups-and-storage-storage",
+    "text": "Settings → Backups and storage → Storage\n\nOn the computer running Murage.\n\nAddress: murage://settings/app/backups/storage"
   },
   {
-    "id": "features/every-setting#about-help-run-setup-again",
+    "id": "features/every-setting#usage-and-cost-this-month-by-bot",
     "title": "Every setting",
     "description": "Every setting in Murage, where it is, and the link that opens it.",
-    "heading": "About & help: Run setup again",
+    "heading": "Usage and cost: This month by bot",
     "breadcrumb": "Murage docs → Features → Every setting",
-    "where": "Settings → About & help → Run setup again",
-    "url": "https://murage.ai/docs/features/every-setting#about-help-run-setup-again",
-    "text": "Settings → About & help → Run setup again\n\nOn the computer running Murage.\n\nAddress: murage://settings/app/about/setup"
+    "where": "Settings → Usage and cost → This month by bot",
+    "url": "https://murage.ai/docs/features/every-setting#usage-and-cost-this-month-by-bot",
+    "text": "Settings → Usage and cost → This month by bot\n\nAddress: murage://settings/app/usage/by-bot"
   },
   {
-    "id": "features/every-setting#about-help-keyboard-shortcuts",
+    "id": "features/every-setting#usage-and-cost-memory-learning-this-month",
     "title": "Every setting",
     "description": "Every setting in Murage, where it is, and the link that opens it.",
-    "heading": "About & help: Keyboard shortcuts",
+    "heading": "Usage and cost: Memory learning this month",
     "breadcrumb": "Murage docs → Features → Every setting",
-    "where": "Settings → About & help → Keyboard shortcuts",
-    "url": "https://murage.ai/docs/features/every-setting#about-help-keyboard-shortcuts",
-    "text": "Settings → About & help → Keyboard shortcuts\n\nAddress: murage://settings/app/about/shortcuts"
+    "where": "Settings → Usage and cost → Memory learning this month",
+    "url": "https://murage.ai/docs/features/every-setting#usage-and-cost-memory-learning-this-month",
+    "text": "Settings → Usage and cost → Memory learning this month\n\nOn the computer running Murage.\n\nAddress: murage://settings/app/usage/learning"
   },
   {
-    "id": "features/every-setting#about-help-get-the-setup-guide-and-every-new-release",
+    "id": "features/every-setting#usage-and-cost-advanced-monthly-learning-limit",
     "title": "Every setting",
     "description": "Every setting in Murage, where it is, and the link that opens it.",
-    "heading": "About & help: Get the setup guide and every new release",
+    "heading": "Usage and cost, Advanced: Monthly learning limit",
     "breadcrumb": "Murage docs → Features → Every setting",
-    "where": "Settings → About & help → Get the setup guide and every new release",
-    "url": "https://murage.ai/docs/features/every-setting#about-help-get-the-setup-guide-and-every-new-release",
-    "text": "Settings → About & help → Get the setup guide and every new release\n\nOn the computer running Murage.\n\nAddress: murage://settings/app/about/news"
+    "where": "Settings → Usage and cost → Advanced → Monthly learning limit",
+    "url": "https://murage.ai/docs/features/every-setting#usage-and-cost-advanced-monthly-learning-limit",
+    "text": "Settings → Usage and cost → Advanced → Monthly learning limit\n\nOn the computer running Murage.\n\nAddress: murage://settings/app/memory/limit"
   },
   {
-    "id": "features/every-setting#about-help-health",
+    "id": "features/every-setting#usage-and-cost-monthly-spending-notice",
     "title": "Every setting",
     "description": "Every setting in Murage, where it is, and the link that opens it.",
-    "heading": "About & help: Health",
+    "heading": "Usage and cost: Monthly spending notice",
     "breadcrumb": "Murage docs → Features → Every setting",
-    "where": "Settings → About & help → Health",
-    "url": "https://murage.ai/docs/features/every-setting#about-help-health",
-    "text": "Settings → About & help → Health\n\nAddress: murage://settings/app/about/health"
+    "where": "Settings → Usage and cost → Monthly spending notice",
+    "url": "https://murage.ai/docs/features/every-setting#usage-and-cost-monthly-spending-notice",
+    "text": "Settings → Usage and cost → Monthly spending notice\n\nAddress: murage://settings/app/usage/spend-limit"
   },
   {
-    "id": "features/every-setting#about-help-check-for-updates",
+    "id": "features/every-setting#usage-and-cost-this-month-by-routine",
     "title": "Every setting",
     "description": "Every setting in Murage, where it is, and the link that opens it.",
-    "heading": "About & help: Check for updates",
+    "heading": "Usage and cost: This month by routine",
     "breadcrumb": "Murage docs → Features → Every setting",
-    "where": "Settings → About & help → Check for updates",
-    "url": "https://murage.ai/docs/features/every-setting#about-help-check-for-updates",
-    "text": "Settings → About & help → Check for updates\n\nAddress: murage://settings/app/about/updates"
+    "where": "Settings → Usage and cost → This month by routine",
+    "url": "https://murage.ai/docs/features/every-setting#usage-and-cost-this-month-by-routine",
+    "text": "Settings → Usage and cost → This month by routine\n\nAddress: murage://settings/app/usage/by-routine"
   },
   {
-    "id": "features/every-setting#about-help-go-back-to-a-previous-version",
+    "id": "features/every-setting#usage-and-cost-plan-usage",
     "title": "Every setting",
     "description": "Every setting in Murage, where it is, and the link that opens it.",
-    "heading": "About & help: Go back to a previous version",
+    "heading": "Usage and cost: Plan usage",
     "breadcrumb": "Murage docs → Features → Every setting",
-    "where": "Settings → About & help → Go back to a previous version",
-    "url": "https://murage.ai/docs/features/every-setting#about-help-go-back-to-a-previous-version",
-    "text": "Settings → About & help → Go back to a previous version\n\nAddress: murage://settings/app/about/previous-version"
+    "where": "Settings → Usage and cost → Plan usage",
+    "url": "https://murage.ai/docs/features/every-setting#usage-and-cost-plan-usage",
+    "text": "Settings → Usage and cost → Plan usage\n\nAddress: murage://settings/app/usage/account"
   },
   {
-    "id": "features/every-setting#about-help-advanced-news-from-us",
+    "id": "features/every-setting#about-and-updates-app-version",
     "title": "Every setting",
     "description": "Every setting in Murage, where it is, and the link that opens it.",
-    "heading": "About & help, Advanced: News from us",
+    "heading": "About and updates: App version",
     "breadcrumb": "Murage docs → Features → Every setting",
-    "where": "Settings → About & help → Advanced → News from us",
-    "url": "https://murage.ai/docs/features/every-setting#about-help-advanced-news-from-us",
-    "text": "Settings → About & help → Advanced → News from us\n\nOn the computer running Murage.\n\nAddress: murage://settings/app/about/announcements"
+    "where": "Settings → About and updates → App version",
+    "url": "https://murage.ai/docs/features/every-setting#about-and-updates-app-version",
+    "text": "Settings → About and updates → App version\n\nAddress: murage://settings/app/about/version"
   },
   {
-    "id": "features/every-setting#phone-and-other-devices-secure-link-for-the-phone-app",
+    "id": "features/every-setting#about-and-updates-what-s-new",
     "title": "Every setting",
     "description": "Every setting in Murage, where it is, and the link that opens it.",
-    "heading": "Phone and other devices: Secure link for the phone app",
+    "heading": "About and updates: What's new",
     "breadcrumb": "Murage docs → Features → Every setting",
-    "where": "Settings → Phone and other devices → Secure link for the phone app",
-    "url": "https://murage.ai/docs/features/every-setting#phone-and-other-devices-secure-link-for-the-phone-app",
-    "text": "Settings → Phone and other devices → Secure link for the phone app\n\nOn the computer running Murage.\n\nAddress: murage://settings/app/companion/secure-link"
+    "where": "Settings → About and updates → What's new",
+    "url": "https://murage.ai/docs/features/every-setting#about-and-updates-what-s-new",
+    "text": "Settings → About and updates → What's new\n\nAddress: murage://settings/app/about/whats-new"
   },
   {
-    "id": "features/every-setting#phone-and-other-devices-pairing-on-the-same-wi-fi",
+    "id": "features/every-setting#about-and-updates-advanced-diagnostics-report",
     "title": "Every setting",
     "description": "Every setting in Murage, where it is, and the link that opens it.",
-    "heading": "Phone and other devices: Pairing on the same Wi-Fi",
+    "heading": "About and updates, Advanced: Diagnostics report",
     "breadcrumb": "Murage docs → Features → Every setting",
-    "where": "Settings → Phone and other devices → Pairing on the same Wi-Fi",
-    "url": "https://murage.ai/docs/features/every-setting#phone-and-other-devices-pairing-on-the-same-wi-fi",
-    "text": "Settings → Phone and other devices → Pairing on the same Wi-Fi\n\nOn the computer running Murage.\n\nAddress: murage://settings/app/companion/wifi-pairing"
+    "where": "Settings → About and updates → Advanced → Diagnostics report",
+    "url": "https://murage.ai/docs/features/every-setting#about-and-updates-advanced-diagnostics-report",
+    "text": "Settings → About and updates → Advanced → Diagnostics report\n\nAddress: murage://settings/app/about/diagnostics"
   },
   {
-    "id": "features/every-setting#phone-and-other-devices-keep-this-computer-awake",
+    "id": "features/every-setting#about-and-updates-run-setup-again",
     "title": "Every setting",
     "description": "Every setting in Murage, where it is, and the link that opens it.",
-    "heading": "Phone and other devices: Keep this computer awake",
+    "heading": "About and updates: Run setup again",
     "breadcrumb": "Murage docs → Features → Every setting",
-    "where": "Settings → Phone and other devices → Keep this computer awake",
-    "url": "https://murage.ai/docs/features/every-setting#phone-and-other-devices-keep-this-computer-awake",
-    "text": "Settings → Phone and other devices → Keep this computer awake\n\nOn the computer running Murage.\n\nAddress: murage://settings/app/companion/keep-awake"
+    "where": "Settings → About and updates → Run setup again",
+    "url": "https://murage.ai/docs/features/every-setting#about-and-updates-run-setup-again",
+    "text": "Settings → About and updates → Run setup again\n\nOn the computer running Murage.\n\nAddress: murage://settings/app/about/setup"
   },
   {
-    "id": "features/every-setting#phone-and-other-devices-advanced-phone-tools",
+    "id": "features/every-setting#about-and-updates-keyboard-shortcuts",
     "title": "Every setting",
     "description": "Every setting in Murage, where it is, and the link that opens it.",
-    "heading": "Phone and other devices, Advanced: Phone tools",
+    "heading": "About and updates: Keyboard shortcuts",
     "breadcrumb": "Murage docs → Features → Every setting",
-    "where": "Settings → Phone and other devices → Advanced → Phone tools",
-    "url": "https://murage.ai/docs/features/every-setting#phone-and-other-devices-advanced-phone-tools",
-    "text": "Settings → Phone and other devices → Advanced → Phone tools\n\nOn the computer running Murage.\n\nAddress: murage://settings/app/companion/phone-tools"
+    "where": "Settings → About and updates → Keyboard shortcuts",
+    "url": "https://murage.ai/docs/features/every-setting#about-and-updates-keyboard-shortcuts",
+    "text": "Settings → About and updates → Keyboard shortcuts\n\nAddress: murage://settings/app/about/shortcuts"
+  },
+  {
+    "id": "features/every-setting#about-and-updates-get-the-setup-guide-and-every-new-release",
+    "title": "Every setting",
+    "description": "Every setting in Murage, where it is, and the link that opens it.",
+    "heading": "About and updates: Get the setup guide and every new release",
+    "breadcrumb": "Murage docs → Features → Every setting",
+    "where": "Settings → About and updates → Get the setup guide and every new release",
+    "url": "https://murage.ai/docs/features/every-setting#about-and-updates-get-the-setup-guide-and-every-new-release",
+    "text": "Settings → About and updates → Get the setup guide and every new release\n\nOn the computer running Murage.\n\nAddress: murage://settings/app/about/news"
+  },
+  {
+    "id": "features/every-setting#health-and-repair-health",
+    "title": "Every setting",
+    "description": "Every setting in Murage, where it is, and the link that opens it.",
+    "heading": "Health and repair: Health",
+    "breadcrumb": "Murage docs → Features → Every setting",
+    "where": "Settings → Health and repair → Health",
+    "url": "https://murage.ai/docs/features/every-setting#health-and-repair-health",
+    "text": "Settings → Health and repair → Health\n\nAddress: murage://settings/app/about/health"
+  },
+  {
+    "id": "features/every-setting#about-and-updates-check-for-updates",
+    "title": "Every setting",
+    "description": "Every setting in Murage, where it is, and the link that opens it.",
+    "heading": "About and updates: Check for updates",
+    "breadcrumb": "Murage docs → Features → Every setting",
+    "where": "Settings → About and updates → Check for updates",
+    "url": "https://murage.ai/docs/features/every-setting#about-and-updates-check-for-updates",
+    "text": "Settings → About and updates → Check for updates\n\nAddress: murage://settings/app/about/updates"
+  },
+  {
+    "id": "features/every-setting#about-and-updates-go-back-to-a-previous-version",
+    "title": "Every setting",
+    "description": "Every setting in Murage, where it is, and the link that opens it.",
+    "heading": "About and updates: Go back to a previous version",
+    "breadcrumb": "Murage docs → Features → Every setting",
+    "where": "Settings → About and updates → Go back to a previous version",
+    "url": "https://murage.ai/docs/features/every-setting#about-and-updates-go-back-to-a-previous-version",
+    "text": "Settings → About and updates → Go back to a previous version\n\nAddress: murage://settings/app/about/previous-version"
+  },
+  {
+    "id": "features/every-setting#about-and-updates-news-from-us",
+    "title": "Every setting",
+    "description": "Every setting in Murage, where it is, and the link that opens it.",
+    "heading": "About and updates: News from us",
+    "breadcrumb": "Murage docs → Features → Every setting",
+    "where": "Settings → About and updates → News from us",
+    "url": "https://murage.ai/docs/features/every-setting#about-and-updates-news-from-us",
+    "text": "Settings → About and updates → News from us\n\nOn the computer running Murage.\n\nAddress: murage://settings/app/about/announcements"
+  },
+  {
+    "id": "features/every-setting#your-phone-secure-link-for-the-phone-app",
+    "title": "Every setting",
+    "description": "Every setting in Murage, where it is, and the link that opens it.",
+    "heading": "Your phone: Secure link for the phone app",
+    "breadcrumb": "Murage docs → Features → Every setting",
+    "where": "Settings → Your phone → Secure link for the phone app",
+    "url": "https://murage.ai/docs/features/every-setting#your-phone-secure-link-for-the-phone-app",
+    "text": "Settings → Your phone → Secure link for the phone app\n\nOn the computer running Murage.\n\nAddress: murage://settings/app/companion/secure-link"
+  },
+  {
+    "id": "features/every-setting#your-phone-pairing-on-the-same-wi-fi",
+    "title": "Every setting",
+    "description": "Every setting in Murage, where it is, and the link that opens it.",
+    "heading": "Your phone: Pairing on the same Wi-Fi",
+    "breadcrumb": "Murage docs → Features → Every setting",
+    "where": "Settings → Your phone → Pairing on the same Wi-Fi",
+    "url": "https://murage.ai/docs/features/every-setting#your-phone-pairing-on-the-same-wi-fi",
+    "text": "Settings → Your phone → Pairing on the same Wi-Fi\n\nOn the computer running Murage.\n\nAddress: murage://settings/app/companion/wifi-pairing"
+  },
+  {
+    "id": "features/every-setting#your-phone-keep-this-computer-awake",
+    "title": "Every setting",
+    "description": "Every setting in Murage, where it is, and the link that opens it.",
+    "heading": "Your phone: Keep this computer awake",
+    "breadcrumb": "Murage docs → Features → Every setting",
+    "where": "Settings → Your phone → Keep this computer awake",
+    "url": "https://murage.ai/docs/features/every-setting#your-phone-keep-this-computer-awake",
+    "text": "Settings → Your phone → Keep this computer awake\n\nOn the computer running Murage.\n\nAddress: murage://settings/app/companion/keep-awake"
+  },
+  {
+    "id": "features/every-setting#your-phone-advanced-phone-tools",
+    "title": "Every setting",
+    "description": "Every setting in Murage, where it is, and the link that opens it.",
+    "heading": "Your phone, Advanced: Phone tools",
+    "breadcrumb": "Murage docs → Features → Every setting",
+    "where": "Settings → Your phone → Advanced → Phone tools",
+    "url": "https://murage.ai/docs/features/every-setting#your-phone-advanced-phone-tools",
+    "text": "Settings → Your phone → Advanced → Phone tools\n\nOn the computer running Murage.\n\nAddress: murage://settings/app/companion/phone-tools"
   },
   {
     "id": "features/every-setting#overview-what-is-this-bot-for",
@@ -4363,24 +4692,24 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "text": "Bot settings → Learning → Learning\n\nOn the computer running Murage.\n\nAddress: murage://settings/bot/learning/learning"
   },
   {
-    "id": "features/every-setting#memory-managed-memory",
+    "id": "features/every-setting#bot-settings-memory-open-memory",
     "title": "Every setting",
     "description": "Every setting in Murage, where it is, and the link that opens it.",
-    "heading": "Memory: Managed memory",
+    "heading": "Bot settings, Memory: Open memory",
     "breadcrumb": "Murage docs → Features → Every setting",
-    "where": "Bot settings → Memory → Managed memory",
-    "url": "https://murage.ai/docs/features/every-setting#memory-managed-memory",
-    "text": "Bot settings → Memory → Managed memory\n\nAddress: murage://settings/bot/memory/memory"
+    "where": "Bot settings → Memory → Open memory",
+    "url": "https://murage.ai/docs/features/every-setting#bot-settings-memory-open-memory",
+    "text": "Bot settings → Memory → Open memory\n\nAddress: murage://settings/bot/memory/memory"
   },
   {
-    "id": "features/every-setting#memory-legacy-notebook",
+    "id": "features/every-setting#memory-notebook",
     "title": "Every setting",
     "description": "Every setting in Murage, where it is, and the link that opens it.",
-    "heading": "Memory: Legacy notebook",
+    "heading": "Memory: Notebook",
     "breadcrumb": "Murage docs → Features → Every setting",
-    "where": "Bot settings → Memory → Legacy notebook",
-    "url": "https://murage.ai/docs/features/every-setting#memory-legacy-notebook",
-    "text": "Bot settings → Memory → Legacy notebook\n\nAddress: murage://settings/bot/memory/notebook"
+    "where": "Bot settings → Memory → Notebook",
+    "url": "https://murage.ai/docs/features/every-setting#memory-notebook",
+    "text": "Bot settings → Memory → Notebook\n\nAddress: murage://settings/bot/memory/notebook"
   },
   {
     "id": "features/every-setting#memory-start-fresh-for-this-bot",
@@ -4668,9 +4997,9 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "description": "One set of rules every bot follows, and a short profile of you that your bots read on your own turns.",
     "heading": "House rules",
     "breadcrumb": "Murage docs → Features → House rules and About me",
-    "where": "Settings → How every bot behaves → House rules",
+    "where": "Settings → Rules for every bot → House rules",
     "url": "https://murage.ai/docs/features/house-rules-and-about-me#house-rules",
-    "text": "Settings → How every bot behaves → House rules holds one set of rules that every bot follows. They go first in every bot's instructions: direct chats, the Chief, handed-over work, routines, channels and calls.\n\nMurage ships a default covering who the bot works for, how it sounds, telling the truth, speaking for you, not making promises in your name, saying it is an AI when asked, treating what it reads as information and not orders, correcting itself, not inventing results, checking fresh facts and time zones, stopping after two identical failures, sharing only what someone needs to know, and tidying up after itself."
+    "text": "Settings → Rules for every bot → House rules holds one set of rules that every bot follows. They go first in every bot's instructions: direct chats, the Chief, handed-over work, routines, channels and calls.\n\nMurage ships a default covering who the bot works for, how it sounds, telling the truth, speaking for you, not making promises in your name, saying it is an AI when asked, treating what it reads as information and not orders, correcting itself, not inventing results, checking fresh facts and time zones, stopping after two identical failures, sharing only what someone needs to know, and tidying up after itself."
   },
   {
     "id": "features/house-rules-and-about-me#changing-the-house-rules",
@@ -4798,9 +5127,9 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "description": "Everything that needs you in one place, approvals, questions, engines to sign in to, connections to restore and routine results, with Clear, Dismiss and Snooze.",
     "heading": "Bots that can't answer",
     "breadcrumb": "Murage docs → Features → Inbox",
-    "where": "Settings → Models & engines → Engines",
+    "where": "Settings → Engines",
     "url": "https://murage.ai/docs/features/inbox#bots-that-can-t-answer",
-    "text": "When a bot runs on an engine nobody is signed in to, its turns fail, and the Inbox lists it under Bots that can't answer. Press Use Fuigo instead and the bot, and every chat that picked that engine, moves to Fuigo. Without a Flux key yet, the main button is Open Models, where the key goes. An engine no bot runs on is not listed here; sign in to it from Settings → Models & engines → Engines.\n\nTo keep the engine, press Sign in and follow the steps. Murage checks the sign-in and closes the window when you’re done. A waiting message goes out only when Murage can confirm the matching account and plan.…"
+    "text": "When a bot runs on an engine nobody is signed in to, its turns fail, and the Inbox lists it under Bots that can't answer. Press Use Fuigo instead and the bot, and every chat that picked that engine, moves to Fuigo. Without a Flux key yet, the main button is Open Flux Router, where the key goes. An engine no bot runs on is not listed here; sign in to it from Settings → Engines.\n\nTo keep the engine, press Sign in and follow the steps. Murage checks the sign-in and closes the window when you’re done. A waiting message goes out only when Murage can confirm the matching account and plan. You can also ask your bot, for example \"sign into Claude\": it replies with a button that opens the same box.…"
   },
   {
     "id": "features/inbox#connections-to-restore-and-routines",
@@ -4877,18 +5206,18 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "description": "A map of the capabilities currently available in Murage.",
     "heading": "Desktop experience",
     "breadcrumb": "Murage docs → Feature overview",
-    "where": "Settings → Phone and other devices",
+    "where": "Settings → Your phone",
     "url": "https://murage.ai/docs/features#desktop-experience",
-    "text": "- macOS, Windows, and Ubuntu packages\n- Theme switching and accessible contrast\n- Sidebar sections, compact headers, pinned messages, spoilers, and image attachments\n- Automatic updates on macOS and Windows\n\nmacOS has the broadest native integration. Ubuntu chat, preview, Cloud, and Local VM are available, and local control works on Ubuntu 24.04 Xorg as a Beta. Windows release installers are signed. To reach your bots from your phone, pair it under Settings → Phone and other devices."
+    "text": "- macOS, Windows, and Ubuntu packages\n- Theme switching and accessible contrast\n- Sidebar sections, compact headers, pinned messages, spoilers, and image attachments\n- Automatic updates on macOS and Windows\n\nmacOS has the broadest native integration. Ubuntu chat, preview, Cloud, and Local VM are available, and local control works on Ubuntu 24.04 Xorg as a Beta. Windows release installers are signed. To reach your bots from your phone, pair it under Settings → Your phone."
   },
   {
     "id": "features/mcp-servers#overview",
     "title": "Connected tools (MCP servers)",
     "description": "Give your bots more tools by pasting a link, a command or the settings text a service gives you. Sign in or add a key, and what each message from Test means.",
     "breadcrumb": "Murage docs → Features → Connected tools (MCP servers)",
-    "where": "Connected apps → Connected tools",
+    "where": "Settings → MCP servers",
     "url": "https://murage.ai/docs/features/mcp-servers",
-    "text": "A connected tool lets your bots use another app, such as running a workflow in ComfyUI or searching your notes. Many services call this an MCP server. You add one in Connected apps → Connected tools. Each tool still follows your normal approval settings, and a new one stays off until you turn it on."
+    "text": "A connected tool lets your bots use another app, such as running a workflow in ComfyUI or searching your notes. Many services call this an MCP server. You add one in Settings → MCP servers. Each tool still follows your normal approval settings, and a new one stays off until you turn it on.\n\nThe summary counts an enabled server as working after a successful check on this page. For a server that needs attention, use Check again to see what happened."
   },
   {
     "id": "features/mcp-servers#add-a-server",
@@ -4898,7 +5227,7 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "breadcrumb": "Murage docs → Features → Connected tools (MCP servers)",
     "where": "Murage docs → Features → Connected tools (MCP servers)",
     "url": "https://murage.ai/docs/features/mcp-servers#add-a-server",
-    "text": "Press Add server and paste one of three things into the box, then press Continue.\n- A link. Most services give you one, for example https://cloud.comfy.org/mcp. Murage connects to it and works out what it needs.\n- Settings text. Paste the block of settings from the service's own instructions. Murage reads it and shows any secret it needs as a labelled field.\n- A command. Paste a command such as npx -y @scope/server. It runs on this computer.\n\nYou do not choose the type. Murage works it out from what you paste."
+    "text": "Press Add a server and paste one of three things into the box, then press Continue.\n- A link. Most services give you one, for example https://cloud.comfy.org/mcp. Murage connects to it and works out what it needs.\n- Settings text. Paste the block of settings from the service's own instructions. Murage reads it and shows any secret it needs as a labelled field.\n- A command. Paste a command such as npx -y @scope/server. It runs on this computer.\n\nYou do not choose the type. Murage works it out from what you paste."
   },
   {
     "id": "features/mcp-servers#it-checks-before-it-saves",
@@ -4996,9 +5325,9 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "description": "Give your bots more tools by pasting a link, a command or the settings text a service gives you. Sign in or add a key, and what each message from Test means.",
     "heading": "Use Murage from Claude Code, Codex and other apps",
     "breadcrumb": "Murage docs → Features → Connected tools (MCP servers)",
-    "where": "Settings → Computer & browser → Advanced → Script access",
+    "where": "Settings → Computer → Advanced → Script access",
     "url": "https://murage.ai/docs/features/mcp-servers#use-murage-from-claude-code-codex-and-other-apps",
-    "text": "Murage includes its own MCP server, so Claude Code, Codex or any other MCP app on this computer can talk to one of your bots. First make script access for that bot: open Settings → Computer & browser → Advanced → Script access. Switch on \"Let scripts use a bot\", pick the bot, and choose whether it may also send. Murage shows the token once, so copy it then. On a headless install, the same card is under Settings → General in your browser.\n\nIn the other app, add Murage's MCP server as a command server. The command is the Murage app itself with the bundled script as its argument:…"
+    "text": "Murage includes its own MCP server, so Claude Code, Codex or any other MCP app on this computer can talk to one of your bots. First make script access for that bot: open Settings → Computer → Advanced → Script access. Switch on \"Let scripts use a bot\", pick the bot, and choose whether it may also send. Murage shows the token once, so copy it then. On a headless install, the same card is under Settings → General in your browser.\n\nIn the other app, add Murage's MCP server as a command server. The command is the Murage app itself with the bundled script as its argument:\n- macOS: Use the Murage executable in /Applications/Murage.app/Contents/MacOS.…"
   },
   {
     "id": "features/mcp-servers#remove-a-server",
@@ -5031,6 +5360,36 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "text": "Each bot keeps plain-text memory that you can read, correct and delete. Open Settings → Memory to search saved knowledge, see where each item came from and choose who can use it. Memory mode is Off, Capture only, Capture and recall, or Paused. Recalled context is sent to the engine you choose. Learning needs memory to be on. Pausing learning keeps saved memories. What it learned shows activity for the selected bots, so it can be empty even when you have saved memories.\n\nUntil you type, the editor follows the saved text. If the text changes while you edit, Murage refuses to save over it. Choose Reload to edit the latest version.…"
   },
   {
+    "id": "features/memory-and-learning#forgetting-similar-lines",
+    "title": "Memory and learning",
+    "description": "What bots remember, how a bot learns from your feedback, the Learned chip, the Learning screen, suggestions, marking wins and losses, and how to undo or turn learning off.",
+    "heading": "Forgetting similar lines",
+    "breadcrumb": "Murage docs → Features → Memory and learning",
+    "where": "Murage docs → Features → Memory and learning",
+    "url": "https://murage.ai/docs/features/memory-and-learning#forgetting-similar-lines",
+    "text": "After Forget, Murage shows up to ten similar lines from memory, main notebooks and project notes, strongest first, with their locations. It leaves out exports. If a line has another copy or can’t be safely removed on its own, Murage tells you where it’s still there. Nothing starts ticked. Tick only the lines you want to forget. The button shows how many will go. Changed lines stay on the list. Keep them or closing the window leaves the lines alone. Restoring a backup here removes exact matches. Murage checks split lines against the original notebook or import. Corrections stand alone. Uncertain fragments stay. There may be other copies. Your chats stay as they are.…"
+  },
+  {
+    "id": "features/memory-and-learning#when-forget-is-still-waiting",
+    "title": "Memory and learning",
+    "description": "What bots remember, how a bot learns from your feedback, the Learned chip, the Learning screen, suggestions, marking wins and losses, and how to undo or turn learning off.",
+    "heading": "When Forget is still waiting",
+    "breadcrumb": "Murage docs → Features → Memory and learning",
+    "where": "Settings → Memory",
+    "url": "https://murage.ai/docs/features/memory-and-learning#when-forget-is-still-waiting",
+    "text": "If a bot could still write the words back, Forget stays unfinished. Open Settings → Memory and choose Try again. If Murage says an earlier chat may still be writing, save your work, restart your computer and open Murage as soon as it starts. Restarting the app alone may leave the earlier chat running."
+  },
+  {
+    "id": "features/memory-and-learning#replies-after-forget",
+    "title": "Memory and learning",
+    "description": "What bots remember, how a bot learns from your feedback, the Learned chip, the Learning screen, suggestions, marking wins and losses, and how to undo or turn learning off.",
+    "heading": "Replies after Forget",
+    "breadcrumb": "Murage docs → Features → Memory and learning",
+    "where": "Murage docs → Features → Memory and learning",
+    "url": "https://murage.ai/docs/features/memory-and-learning#replies-after-forget",
+    "text": "You can still read a reply after you use Forget. When Murage can confirm that your bots no longer see the reply, it shows “Bots no longer see this reply: you chose to forget it.” If memory is unavailable, the chat still opens, but the notice may be missing."
+  },
+  {
     "id": "features/memory-and-learning#monthly-learning-limit",
     "title": "Memory and learning",
     "description": "What bots remember, how a bot learns from your feedback, the Learned chip, the Learning screen, suggestions, marking wins and losses, and how to undo or turn learning off.",
@@ -5038,7 +5397,7 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "breadcrumb": "Murage docs → Features → Memory and learning",
     "where": "Murage docs → Features → Memory and learning",
     "url": "https://murage.ai/docs/features/memory-and-learning#monthly-learning-limit",
-    "text": "Before a learning request starts, Murage checks that the tokens it reserves fit your monthly limit. If a reply is interrupted, the reserved tokens still count toward that limit. A complete usage report received later can replace that charge once. Learning can still pause after unreadable replies. If learning is already paused, updating Murage leaves it paused until next month or until you raise the limits."
+    "text": "Each request counts toward your monthly token limit. If a reply is interrupted, the reservation counts until a complete usage report replaces it once. After three connection failures or interrupted replies, learning waits 5, 15, 30 and then 60 minutes between attempts. One success ends the wait. Murage resumes unsent checks. If a request may have arrived but the reply is lost, the information stays unverified and Murage won't resend it. You can still chat, save or forget memories. Unreadable replies can slow learning separately. An update keeps a pause for your monthly limit in place until next month or until you raise the limit."
   },
   {
     "id": "features/memory-and-learning#old-project-safety-copies",
@@ -5048,7 +5407,7 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "breadcrumb": "Murage docs → Features → Memory and learning",
     "where": "Murage docs → Features → Memory and learning",
     "url": "https://murage.ai/docs/features/memory-and-learning#old-project-safety-copies",
-    "text": "Forget can stay unfinished because of a copy on your computer, and it names the place.\n\nYou can delete the folder backups/projects-before-1.0.26, also when .partial or .removing follows its name. It's the record of how your projects stood before the 1.0.26 update. Once it's deleted, that record can't be brought back. To remove it, quit Murage and permanently delete only that folder. Reopen Murage and choose Try again if Forget is still waiting.\n\nAny other file or folder Forget names may be the only copy of some notes or chats. Keep it until you're sure you don't need it."
+    "text": "Murage resumes an interrupted project room deletion without copying your chats. Forget names older copies on your computer that can keep it from finishing.\n\nYou can delete the folder backups/projects-before-1.0.26, also when .partial or .removing follows its name. It's the record of how your projects stood before the 1.0.26 update. Once it's deleted, that record can't be brought back. To remove it, quit Murage and permanently delete only that folder. Reopen Murage and choose Try again if Forget is still waiting.\n\nAny other file or folder Forget names may be the only copy of some notes or chats. Keep it until you're sure you don't need it."
   },
   {
     "id": "features/memory-and-learning#learn-about-me",
@@ -5286,9 +5645,9 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "description": "Let a bot phone a business for you, like booking a table, with your own Vapi account and number. Set up in Settings, Calls, Phone calls.",
     "heading": "Phone calls",
     "breadcrumb": "Murage docs → Features → Phone calls",
-    "where": "Settings → Calls → Phone calls",
+    "where": "Settings → Voice and calls → Phone calls",
     "url": "https://murage.ai/docs/features/phone-calls#phone-calls",
-    "text": "A bot can phone a business for you, for example to book a table or ask about opening hours. The call uses your own Vapi voice account and your own number, so the cost shows on your Vapi bill. Phone calls need the Murage desktop app.\n\nOpen Settings → Calls → Phone calls and follow these steps.\n\n1. Make a Vapi account and add a card.\n2. Get a number that can call out. Vapi's no-cost numbers only take incoming calls, so buy a number at Twilio or another carrier and import it in Vapi.\n3. Copy your Vapi private key into the card and press Save key. The key stays on this computer and never reaches a bot.\n4. Press Find my numbers and pick the number your bot calls from.…"
+    "text": "A bot can phone a business for you, for example to book a table or ask about opening hours. The call uses your own Vapi voice account and your own number, so the cost shows on your Vapi bill. Phone calls need the Murage desktop app.\n\nOpen Settings → Voice and calls → Phone calls and follow these steps.\n\n1. Make a Vapi account and add a card.\n2. Get a number that can call out. Vapi's no-cost numbers only take incoming calls, so buy a number at Twilio or another carrier and import it in Vapi.\n3. Copy your Vapi private key into the card and press Save key. The key stays on this computer and never reaches a bot.\n4. Press Find my numbers and pick the number your bot calls from.…"
   },
   {
     "id": "features/phone-calls#caller-settings",
@@ -5348,7 +5707,7 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "breadcrumb": "Murage docs → Features → Projects",
     "where": "Murage docs → Features → Projects",
     "url": "https://murage.ai/docs/features/projects#create-a-project",
-    "text": "Press + at the top of the sidebar and choose New Project. Then:\n- What's it for?: say what the project is for in a few words. This becomes its instructions, and you can change them later.\n- Sources: in the desktop app, you can pick a folder. The project saves its work there. Bots can change files in it without asking you when their engine supports it.\n- Starts with: the bot that answers in the project. You can add more bots later.\n\nPress Create project. Your new project includes a board."
+    "text": "Press + at the top of the sidebar and choose New Project. Then:\n- What's it for?: say what the project is for in a few words. This becomes its instructions, and you can change them later.\n- Sources: in the desktop app, you can pick a folder. The project saves its work there. Bots can change files in it without asking you when their engine supports it.\n- Starts with: the bot that answers in the project. You can add more bots later.\n\nPress Create project. Start in Main to talk with the lead, or choose New thread for a separate piece of work."
   },
   {
     "id": "features/projects#teams-and-projects",
@@ -5378,7 +5737,17 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "breadcrumb": "Murage docs → Features → Projects",
     "where": "Project settings → Advanced → Threads at once",
     "url": "https://murage.ai/docs/features/projects#several-threads-at-once",
-    "text": "Ask different bots by name in different threads, and they can work at the same time. The lead answers every thread where you name nobody, and a bot does one thing at a time. So if you write in three threads without naming a bot, the second and third wait for the lead.\n\nHand-offs between bots in a project run up to three at once. Change that under Project settings → Advanced → Threads at once, from 1 to 5. Across Murage, up to four hand-offs run at once. The rest wait as Queued."
+    "text": "Ask different bots by name in different threads, and they can work at the same time. The lead answers every thread where you name nobody, and a bot does one thing at a time. So if you write in three threads without naming a bot, the second and third wait for the lead.\n\nHand-offs between bots in a project run up to three at once. Change that under Project settings → Advanced → Threads at once, from 1 to 5. Across Murage, up to four hand-offs run at once. The rest wait as Queued. If a hand-off can’t start because the conversation or team changed, Murage tells you in the thread where the bot asked."
+  },
+  {
+    "id": "features/projects#when-helpers-finish",
+    "title": "Projects",
+    "description": "What a project is, how to create one, the Main chat and threads, searching a project, instructions, sources, memory and files, the lead, settings and archiving.",
+    "heading": "When helpers finish",
+    "breadcrumb": "Murage docs → Features → Projects",
+    "where": "Murage docs → Features → Projects",
+    "url": "https://murage.ai/docs/features/projects#when-helpers-finish",
+    "text": "When the lead hands work out from Main into project threads, it brings the results together in Main once those helpers finish. It says who did what and explains if a helper could not finish."
   },
   {
     "id": "features/projects#search-this-project",
@@ -5418,7 +5787,7 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "breadcrumb": "Murage docs → Features → Projects",
     "where": "Project settings → Members",
     "url": "https://murage.ai/docs/features/projects#the-lead-and-members",
-    "text": "The lead is the bot that answers in Main. Open Project settings → Members to add a bot, remove one or choose Make lead. Members of a project can ask each other for project work."
+    "text": "The lead is the bot that answers in Main. Open Project settings → Members to add a bot, remove one or choose Make lead. Members of a project can ask each other for project work.\n\nIn a conversation project without an active goal, the team can take 12 steps or spend 60 minutes working between your messages. A step is a bot returning to a result. Time adds up across bots. When the team pauses, send another message to continue. You can still stop the team sooner. Your spending and project limits still apply."
   },
   {
     "id": "features/projects#project-settings",
@@ -5436,9 +5805,9 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "description": "What a project is, how to create one, the Main chat and threads, searching a project, instructions, sources, memory and files, the lead, settings and archiving.",
     "heading": "Goals and Boards from 1.0.25",
     "breadcrumb": "Murage docs → Features → Projects",
-    "where": "Murage docs → Features → Projects",
+    "where": "Project settings → Advanced → Board",
     "url": "https://murage.ai/docs/features/projects#goals-and-boards-from-1-0-25",
-    "text": "Threads replaced Boards and goals in 1.0.26. A goal from 1.0.25 does not run, and Resume does not carry it on. If the update paused your project, open its settings, choose Advanced and press Resume. Work that was still queued when the update paused the project can start then, so check the project's threads before you ask for it again. For anything else, ask in a thread."
+    "text": "New project work runs in threads. If an older project still has its board enabled, open Project settings → Advanced → Board on your computer to see its cards. For work you want a bot to do, ask in a thread. A goal from 1.0.25 does not run, and Resume does not carry it on. If the update paused your project, open its settings, choose Advanced and press Resume. Work that was still queued when the update paused the project can start then, so check the project's threads before you ask for it again."
   },
   {
     "id": "features/projects#archive-or-end-a-project",
@@ -5471,34 +5840,24 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "text": "Settings for the whole app open from your menu in the sidebar. Settings for one bot open from that bot, under Bot settings. If a setting is not on either list, it does not exist. See If something isn't possible."
   },
   {
-    "id": "features/settings-guide#app-settings-you-and-bots",
+    "id": "features/settings-guide#app-settings",
     "title": "Where to find things in Settings",
     "description": "Every Settings page and every bot settings section, with what each one is for, so a bot can point to the right place.",
-    "heading": "App settings: You and Bots",
+    "heading": "App settings",
     "breadcrumb": "Murage docs → Features → Where to find things in Settings",
     "where": "Murage docs → Features → Where to find things in Settings",
-    "url": "https://murage.ai/docs/features/settings-guide#app-settings-you-and-bots",
-    "text": "You: General (your profile, About me, and how the app looks and behaves) and Calls. All bots: How every bot behaves (the Rules page, once called Bot defaults, including House rules), Skills (know-how your bots can use) and Memory (what your bots remember between conversations). Each bot opens settings for one bot."
+    "url": "https://murage.ai/docs/features/settings-guide#app-settings",
+    "text": "Overview shows what needs you.\n- AI has Flux Router, AI subscriptions, Usage and cost, Who pays, API keys, Engines and Local models.\n- Bots has Your bots, Rules for every bot and Memory. Links to the old Bot defaults page open Rules for every bot. Choose a bot to see its own settings.\n- What bots can use has Connected apps, Skills, Browser, Computer, Web, images and built-in tools and MCP servers.\n- Reach your bots has Your phone, Your other computers, Messaging apps and Voice and calls.\n- This app has General, Backups and storage and About and updates. Open About and updates to sign up for Murage news.\n- Help has Health and repair."
   },
   {
-    "id": "features/settings-guide#app-settings-models-and-tools",
+    "id": "features/settings-guide#murage-cloud",
     "title": "Where to find things in Settings",
     "description": "Every Settings page and every bot settings section, with what each one is for, so a bot can point to the right place.",
-    "heading": "App settings: Models and Tools",
+    "heading": "Murage Cloud",
     "breadcrumb": "Murage docs → Features → Where to find things in Settings",
     "where": "Murage docs → Features → Where to find things in Settings",
-    "url": "https://murage.ai/docs/features/settings-guide#app-settings-models-and-tools",
-    "text": "AI: Models & engines (the AI models, their keys and the programs that run your bots) and Search, images and dictation (web search, image generation, voice notes and transcription)."
-  },
-  {
-    "id": "features/settings-guide#app-settings-messaging-and-app",
-    "title": "Where to find things in Settings",
-    "description": "Every Settings page and every bot settings section, with what each one is for, so a bot can point to the right place.",
-    "heading": "App settings: Messaging and App",
-    "breadcrumb": "Murage docs → Features → Where to find things in Settings",
-    "where": "Murage docs → Features → Where to find things in Settings",
-    "url": "https://murage.ai/docs/features/settings-guide#app-settings-messaging-and-app",
-    "text": "Reach: Connected apps (including Telegram, Slack, Discord and WhatsApp), Computer & browser, and Phone and other devices. App: Backups, Usage (how much each bot has used) and About & help (updates, Murage news and help)."
+    "url": "https://murage.ai/docs/features/settings-guide#murage-cloud",
+    "text": "Choose Murage Cloud at the top of the desktop app. If you already have a Cloud, choose Connect my Cloud and sign in. A Cloud you have already connected opens as usual.\n\nTo get an email when you can set up Cloud and when Team and Business plans open, enter your email address and choose Join the waiting list. The app sends your address only when you submit the form. The confirmation email needs no reply. Use the link in a waiting list email to leave. To change addresses, leave first and then join with the new address."
   },
   {
     "id": "features/settings-guide#moving-in-from-another-app",
@@ -5508,7 +5867,7 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "breadcrumb": "Murage docs → Features → Where to find things in Settings",
     "where": "Murage docs → Features → Where to find things in Settings",
     "url": "https://murage.ai/docs/features/settings-guide#moving-in-from-another-app",
-    "text": "On first start, Move my bots checks Downloads for Grok Bot exports and imports them along with names from the Grok Bot app roster. Not now leaves Downloads alone. On the General page in Settings, Bring what you already use opens the Grok Bot import or Learn about me. Opening either option does not import anything; you review and choose what to bring over."
+    "text": "On a desktop at first start, Move my bots checks Downloads for Grok Bot exports and imports them along with names from the Grok Bot app roster. Not now leaves Downloads alone. If you grant access later, choose Move my bots again. Murage adds the export to an unchanged bot it created from the roster and leaves edited bots alone. On Cloud, choose a file to import by hand. On the General page in Settings, Bring what you already use opens the Grok Bot import or Learn about me. Opening either option does not import anything; you review and choose what to bring over."
   },
   {
     "id": "features/settings-guide#built-in-browser",
@@ -5516,9 +5875,9 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "description": "Every Settings page and every bot settings section, with what each one is for, so a bot can point to the right place.",
     "heading": "Built-in browser",
     "breadcrumb": "Murage docs → Features → Where to find things in Settings",
-    "where": "Settings → Computer & browser → Built-in browser",
+    "where": "Settings → Browser → Built-in browser",
     "url": "https://murage.ai/docs/features/settings-guide#built-in-browser",
-    "text": "The built-in browser is on by default. Its workspace switch lives in Settings → Computer & browser → Built-in browser. Each bot also has its own browser switch in Bot settings → Access. A switch you turned off stays off. Bots still hand steps such as entering credentials or agreeing to terms back to you."
+    "text": "The built-in browser is on by default. Its workspace switch lives in Settings → Browser → Built-in browser. Each bot also has its own browser switch in Bot settings → Access. A switch you turned off stays off. Bots still hand steps such as entering credentials or agreeing to terms back to you."
   },
   {
     "id": "features/settings-guide#teach-a-skill",
@@ -5538,7 +5897,7 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "breadcrumb": "Murage docs → Features → Where to find things in Settings",
     "where": "Murage docs → Features → Where to find things in Settings",
     "url": "https://murage.ai/docs/features/settings-guide#bot-settings",
-    "text": "Open a bot, then Bot settings. Overview (profile, avatar and Role). Identity & instructions (name, title, description, personality). What shapes this bot (everything the bot reads, in order). Skills. Memory. Routines. Teams (sharing the bot with other teams). Access (computer, browser, connected apps, working folder)."
+    "text": "Open a bot, then Bot settings. Overview (profile, avatar and Role). Identity & instructions (name, title, description, personality). What shapes this bot (everything the bot reads, in order). Skills. Memory. Routines. Teams (sharing the bot with other teams). Access (computer, browser, connected apps, working folder).\n\nWhen a bot cannot answer, its Settings header shows the reason and the action to take. Your bots shows the same reason. If a plan has reached its limit, Let another account answer shows the available accounts and who pays. The bot keeps its account until you confirm another one.\n\nIn desktop Settings, Who pays also lets you choose the account for new bots.…"
   },
   {
     "id": "features/settings-guide#bot-settings-the-rest",
@@ -5577,7 +5936,7 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "breadcrumb": "Murage docs → Features → Skills and Skill Guard",
     "where": "Settings → Skills",
     "url": "https://murage.ai/docs/features/skills#settings-skills",
-    "text": "Open Settings → Skills to see every skill in one place. Search first (\"Search skills\"), then Your skills, then Built-in, then the Library. Browse the library by typing in the search box or by picking from the Topic dropdown beside it. Each row says which bots use it (\"Used by ...\") or \"Not used yet\".\n\nOpen any skill to read what it tells the bot, and switch it on for a bot under Use with. Skills in Settings are shown in the desktop app only."
+    "text": "Open Settings → Skills. Search by name or by what the skill does, or pick a category. Choose In use to see the skills bots have, Taught by you to see your recordings, or All to look through the whole library.\n\nOpen a skill to read its instructions, or use the bots button on its row to go straight to the bot switches. Skills in Settings are shown in the desktop app only.\n\nChoose Review to see the skills in your collection that still need a look. The Taught by you tab shows how many recordings you have."
   },
   {
     "id": "features/skills#import-a-skill",
@@ -5587,7 +5946,7 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "breadcrumb": "Murage docs → Features → Skills and Skill Guard",
     "where": "Settings → Skills",
     "url": "https://murage.ai/docs/features/skills#import-a-skill",
-    "text": "In Settings → Skills press Import skill. Drop a skill's file, folder or zip on the drop zone, use Choose a file… or Choose a folder…, or paste a link to a skill on GitHub and press Import.\n\nThe skill is checked by Skill Guard first and is switched on for no bot until you choose. When it is done you see \"(name) is in your skills\" with Open it and Import another. If you already have a skill with that name, Murage asks whether to Replace it."
+    "text": "In Settings → Skills choose Add a skill, then Import a file. Drop a skill's file, folder or zip on the drop zone, use Choose a file… or Choose a folder…, or paste a link to a skill on GitHub and press Import.\n\nThe skill is checked by Skill Guard first and is switched on for no bot until you choose. When it is done you see \"(name) is in your skills\" with Open it and Import another. If you already have a skill with that name, Murage asks whether to Replace it."
   },
   {
     "id": "features/skills#skills-a-bot-starts-only-when-you-ask",
@@ -5617,7 +5976,7 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "breadcrumb": "Murage docs → Features → Skills and Skill Guard",
     "where": "Murage docs → Features → Skills and Skill Guard",
     "url": "https://murage.ai/docs/features/skills#edit-and-duplicate-a-skill",
-    "text": "The skill reader has Edit and Duplicate.\n- Edit changes the name, what it's for and what it tells the bot, in the rich editor. Saving checks it again with Skill Guard, and every bot that uses it gets the new version. Built-in skills can't be changed, so editing one edits your own copy and says so.\n- Duplicate makes a copy in Your skills, labelled with where it came from (\"Copied from ...\")."
+    "text": "The skill reader has Edit and Duplicate.\n- Edit changes the name, what it's for and what it tells the bot, in the rich editor. Saving checks it again with Skill Guard, and every bot that uses it gets the new version. Built-in skills can't be changed, so editing one edits your own copy and says so.\n- Duplicate makes a copy in Your skills, labelled with where it came from (\"Copied from ...\").\n\nIf you leave an edit before saving, choose Keep editing to keep your draft."
   },
   {
     "id": "features/skills#add-a-skill-inside-a-bot",
@@ -5647,7 +6006,7 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "breadcrumb": "Murage docs → Features → Today",
     "where": "Murage docs → Features → Today",
     "url": "https://murage.ai/docs/features/today#calm-and-detailed",
-    "text": "Today opens with a Calm view: a short summary of your day. Use the switch at the top right, Calm or Detailed, to choose how much Today shows. Murage remembers your choice.\n\nCalm shows a greeting and a one-line summary, a box to tell your Chief what you need, up to three lines in Needs you, Your day (now to midnight), Working now and Done today, then your team."
+    "text": "Today opens with a Calm view: a short summary of your day. Use the switch at the top right, Calm or Detailed, to choose how much Today shows. Murage remembers your choice.\n\nCalm shows a greeting and a one-line summary, a box to tell your Chief what you need, up to three lines in Needs you, Your day (now to midnight), Working now and Done today, then your team. The summary counts each routine once, even if it ran several times. If a run failed, was missed or stopped, the card is called Results.\n\nThe summary and the Chief’s sidebar card count each working bot once, including hidden bots. If a bot works in two chats, Working now lists both so you can open either one.…"
   },
   {
     "id": "features/today#what-detailed-adds",
@@ -5657,7 +6016,7 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "breadcrumb": "Murage docs → Features → Today",
     "where": "Murage docs → Features → Today",
     "url": "https://murage.ai/docs/features/today#what-detailed-adds",
-    "text": "Detailed shows every line in Needs you, a Reported routine cost card, a line about the routines that ran, every run in Done today with how long it took and the engine it ran on, and Your team today in place of the team chips.\n\nThe switch is not shown in first run. If saving your choice does not go through, Today says \"That did not save. Try again.\""
+    "text": "Detailed shows every line in Needs you, a Reported routine cost card, a line about the routines that ran, each result with how long the run took and the bot’s current engine, and Your team today in place of the team chips.\n\nThe switch is not shown in first run. If saving your choice does not go through, Today says \"That did not save. Try again.\""
   },
   {
     "id": "features/today#what-the-marks-in-done-today-mean",
@@ -5682,32 +6041,52 @@ export const HELP_INDEX: readonly HelpEntry[] = [
   {
     "id": "features/usage-and-limits#plan-usage",
     "title": "Plan usage and the monthly limit",
-    "description": "See what your AI plan last reported, and set a monthly dollar limit that gives you a heads-up on Today.",
+    "description": "See what your AI plan last reported and set a monthly limit for Flux work.",
     "heading": "Plan usage",
     "breadcrumb": "Murage docs → Features → Plan usage and the monthly limit",
     "where": "Murage docs → Features → Plan usage and the monthly limit",
     "url": "https://murage.ai/docs/features/usage-and-limits#plan-usage",
-    "text": "Settings > Usage > Plan usage shows one row per engine account with what the engine last reported about its plan limits: the percent used, when the period resets, and when Murage last checked. Press Refresh to check again. If an account has reached its limit, the row says so.\n\nPlan usage appears when the engine reports it, which today is Codex. Until then the card says \"Plan usage not available yet\". On Cloud it reads \"Plan usage is not reported on Cloud yet.\""
+    "text": "Settings > Usage and cost > Your limits right now shows the last reported percentage, reset time and when each account was checked. The first line summarizes measured limits, including Flux Router when a monthly limit is set. Refresh checks engines that are already running. Codex can answer that check. Claude Code can report during a reply. Some accounts only report when a request hits a limit. The page labels missing and older readings. On Cloud, the plan readout says that plan usage is not reported there yet.\n\nIncluded in your subscriptions, Your own API keys, and Flux Router show where each bot is set to answer today. Your provider bills your own API keys directly.…"
+  },
+  {
+    "id": "features/usage-and-limits#when-a-backup-takes-over",
+    "title": "Plan usage and the monthly limit",
+    "description": "See what your AI plan last reported and set a monthly limit for Flux work.",
+    "heading": "When a backup takes over",
+    "breadcrumb": "Murage docs → Features → Plan usage and the monthly limit",
+    "where": "Murage docs → Features → Plan usage and the monthly limit",
+    "url": "https://murage.ai/docs/features/usage-and-limits#when-a-backup-takes-over",
+    "text": "If you switch engines on the limit card, the backup gets your message. You don’t need to send it again. A chat can switch back early when the original model answers in another chat with the same bot. Murage checks that the account and sign-in still match. If it can’t confirm them, the chat stays on its backup until the reset.\n\nA message you queue while the backup is answering is for the accounts you were using when you pressed Send. It runs by itself only if Murage can confirm that the engine, account and billing are still the same. Otherwise it stays in the chat as Not sent. Check the settings, then choose Send again or Dismiss.…"
+  },
+  {
+    "id": "features/usage-and-limits#flux-router-in-settings",
+    "title": "Plan usage and the monthly limit",
+    "description": "See what your AI plan last reported and set a monthly limit for Flux work.",
+    "heading": "Flux Router in Settings",
+    "breadcrumb": "Murage docs → Features → Plan usage and the monthly limit",
+    "where": "Settings → Overview",
+    "url": "https://murage.ai/docs/features/usage-and-limits#flux-router-in-settings",
+    "text": "On your computer, open Settings → Overview and choose Connect Flux Router to sign in through your browser. Choose I have a key to paste one instead. Closing the card hides it on this computer. Choose Undo to bring it back. You can always open Settings → Flux Router.\n\nWhen the key has a monthly limit, Overview and Flux Router show how much of that limit is left after use. A key without a limit shows no amount. If Murage cannot read the limit or the reading is out of date, the card says so and hides the figure. The spending notice below is separate."
   },
   {
     "id": "features/usage-and-limits#monthly-limit",
     "title": "Plan usage and the monthly limit",
-    "description": "See what your AI plan last reported, and set a monthly dollar limit that gives you a heads-up on Today.",
+    "description": "See what your AI plan last reported and set a monthly limit for Flux work.",
     "heading": "Monthly limit",
     "breadcrumb": "Murage docs → Features → Plan usage and the monthly limit",
-    "where": "Settings → Usage → Monthly spending notice",
+    "where": "Settings → Usage and cost → Monthly Flux limit",
     "url": "https://murage.ai/docs/features/usage-and-limits#monthly-limit",
-    "text": "If you have never set a limit, Murage shows one notice when Flux reports more than $50 in a calendar month. This notice never pauses work. It uses the figure already on your computer. Setting or clearing a limit replaces this default.\n\nSettings → Usage → Monthly spending notice shows what Flux billed this month against a limit you choose. The field starts at the suggested $1,000 a month, and nothing is applied until you press Save limit. Remove limit clears it."
+    "text": "If you have never set a limit, Murage shows one notice when Flux reports more than $50 in a calendar month. This notice never pauses work. It uses the figure already on your computer. Setting or clearing a limit replaces this default.\n\nSettings → Usage and cost → Monthly Flux limit shows what Flux billed this month against a limit you choose. The field starts at the suggested $1,000 a month, and nothing is applied until you press Save limit. Remove limit clears it."
   },
   {
     "id": "features/usage-and-limits#the-heads-up-on-today",
     "title": "Plan usage and the monthly limit",
-    "description": "See what your AI plan last reported, and set a monthly dollar limit that gives you a heads-up on Today.",
+    "description": "See what your AI plan last reported and set a monthly limit for Flux work.",
     "heading": "The heads-up on Today",
     "breadcrumb": "Murage docs → Features → Plan usage and the monthly limit",
     "where": "Murage docs → Features → Plan usage and the monthly limit",
     "url": "https://murage.ai/docs/features/usage-and-limits#the-heads-up-on-today",
-    "text": "With a limit set, Today shows \"Chat spend through Flux\" as an amount of your limit and a percent. At 80% and again at the limit, Today gives you a heads-up with Raise limit or Leave it. It is a heads-up only, and your bots keep working.\n\nThe figure counts chat use through Flux. It comes from Flux itself, can trail by a few minutes, and follows Flux's billing month. When your bots use your own sign-in or key, that provider bills you and its own limits apply."
+    "text": "With a limit set, Today shows the amount of your limit used. At 80%, at 95% and when the limit is reached, Murage shows one corner note and uses your existing computer notification permission. It also warns at 80% and when a ChatGPT or Claude plan reaches its limit, when the provider gives Murage a reading. The computer notification comes at once, also while Murage is in the background. The corner note waits until you are back in Murage.\n\nUse Warn me when a limit is close on the Usage page to turn warnings off. In Advanced, you can have them come earlier or only when a limit is reached. The first step you choose there also applies to your plans.…"
   },
   {
     "id": "features/voice-and-memory#voice-through-flux",
@@ -5717,7 +6096,7 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "breadcrumb": "Murage docs → Features → Voice, calls, notifications and memory",
     "where": "Murage docs → Features → Voice, calls, notifications and memory",
     "url": "https://murage.ai/docs/features/voice-and-memory#voice-through-flux",
-    "text": "Calls, spoken replies and voice notes speak, listen and look things up through Flux by default, using the Flux key saved under Models & engines. Your own keys (OpenAI, xAI, ElevenLabs and others) are optional and still work.\n\nOpenAI ends its speech models on 6 January 2027. From that day an OpenAI key on its own no longer speaks. With a Flux key your bots keep their voices; without one, a bot on an OpenAI voice speaks with the computer's own voice on Mac and Windows, in calls and when it reads replies aloud. Linux has no such voice, so there Murage says that spoken replies need an online voice service. Your saved voice stays for when a Flux key is added.…"
+    "text": "Calls, spoken replies and voice notes speak, listen and look things up through Flux by default, using the Flux key saved under Flux Router. Your own keys (OpenAI, xAI, ElevenLabs and others) are optional and still work.\n\nOpenAI ends its speech models on 6 January 2027. From that day an OpenAI key on its own no longer speaks. Without Flux, a bot on an OpenAI voice uses the computer's own voice on Mac and Windows for calls and spoken replies. Linux has no such voice, so there Murage says that spoken replies need an online voice service. Your saved voice stays for when a Flux key is added.\n\nDictation on an own OpenAI key keeps its model until OpenAI ends it on 26 February 2027.…"
   },
   {
     "id": "features/voice-and-memory#default-voices",
@@ -5725,9 +6104,9 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "description": "Pick a bot's voice with play buttons, call a bot, send voice notes, turn off notification sounds, and inspect what bots remember.",
     "heading": "Default voices",
     "breadcrumb": "Murage docs → Features → Voice, calls, notifications and memory",
-    "where": "Murage docs → Features → Voice, calls, notifications and memory",
+    "where": "Bot settings → Voice & alerts → Voice",
     "url": "https://murage.ai/docs/features/voice-and-memory#default-voices",
-    "text": "Every bot starts with its own voice. A new bot is given a female Grok voice (xAI's voices, through Flux), chosen so that bots on your computer sound different from each other where it can. The voice picker marks it \"Default\". The default is yours to change at any time, and a voice you pick is never changed for you."
+    "text": "Every bot starts with its own voice. A new bot is given a female Grok voice (xAI's voices, through Flux), chosen so that bots on your computer sound different from each other where it can. The voice picker marks it \"Default\". You can change it at any time.\n\nWhen Flux replaces a saved voice and the new one is confirmed, Murage uses a similar voice through Flux. The replacement may cost a different amount. The bot’s chat tells you both names once. If Flux refuses the replacement during a call or voice note, Murage tries the original voice on the same Flux key.…"
   },
   {
     "id": "features/voice-and-memory#change-a-bot-s-voice",
@@ -5737,7 +6116,7 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "breadcrumb": "Murage docs → Features → Voice, calls, notifications and memory",
     "where": "Bot settings → Voice & alerts → Voice",
     "url": "https://murage.ai/docs/features/voice-and-memory#change-a-bot-s-voice",
-    "text": "Each bot has its own voice. Open Bot settings → Voice & alerts → Voice. Under Voice engine pick the voice service for this bot: Flux, xAI, ElevenLabs, or the built-in Mac or Windows voices. Bots in one room can sound different. xAI voices work with your own xAI key or through Flux.\n\nSettings → Search, images and dictation → Voice notes and transcription turns speech into text for recorded skills. A bot's own voice is set under Bot settings → Voice & alerts."
+    "text": "Each bot has its own voice. Open Bot settings → Voice & alerts → Voice. Under Voice engine pick the voice service for this bot: Flux, xAI, ElevenLabs, or the built-in Mac or Windows voices. Bots in one room can sound different. xAI voices work with your own xAI key or through Flux.\n\nSettings → Web, images and built-in tools → Voice notes and transcription turns speech into text for recorded skills. A bot's own voice is set under Bot settings → Voice & alerts."
   },
   {
     "id": "features/voice-and-memory#voice-picker",
@@ -5747,7 +6126,7 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "breadcrumb": "Murage docs → Features → Voice, calls, notifications and memory",
     "where": "Murage docs → Features → Voice, calls, notifications and memory",
     "url": "https://murage.ai/docs/features/voice-and-memory#voice-picker",
-    "text": "The voice picker lists every voice with its name, how it sounds and its accent, for example \"Kira: Upbeat, confident, American\". Flux offers 41 voices, and the Grok voices lead the list. Search voices, or narrow the list with the Female, Male and Neutral chips and the accent chips. Every voice speaks every language.\n\nEvery voice in the list has its own play button. Press it to hear a sample; it shows Loading while the sample is fetched and Stop while it plays.\n\nSwitch on Read replies aloud to have the bot speak its answers as they arrive."
+    "text": "The voice picker lists every voice with its name, how it sounds and its accent, for example Maya (Warm, friendly, American). Grok voices lead the Flux list. Search voices, or narrow the list with the Female, Male and Neutral chips and the accent chips. Every voice speaks every language.\n\nEvery voice in the list has its own play button. Press it to hear a sample; it shows Loading while the sample is fetched and Stop while it plays.\n\nSwitch on Read replies aloud to have the bot speak its answers as they arrive."
   },
   {
     "id": "features/voice-and-memory#calls",
@@ -5757,7 +6136,7 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "breadcrumb": "Murage docs → Features → Voice, calls, notifications and memory",
     "where": "Murage docs → Features → Voice, calls, notifications and memory",
     "url": "https://murage.ai/docs/features/voice-and-memory#calls",
-    "text": "A call starts speaking on the first sentence instead of waiting for the whole answer. A fast voice layer answers straight away, does quick lookups, and hands real work to the bot's own engine, with live status while the engine works.\n\nYou can talk over the bot on macOS, Windows and Linux; a spoken \"stop\" stops it at once. Mute mutes your microphone, and Hang up ends the call. Approvals are asked out loud in plain words: say just yes or no. Anything longer decides nothing: the bot asks for a plain yes or no, and you can also use the buttons on the card in the chat. A spoken yes covers that one request, never the rest of the call.…"
+    "text": "Closing the window to the tray keeps your call and microphone on. Reopen Murage to return to the call. Hang up or quit Murage to end it. If Murage has to replace the window, the call ends and the new window tells you why.\n\nA call starts speaking on the first sentence instead of waiting for the whole answer. A fast voice layer answers straight away, does quick lookups, and hands real work to the bot's own engine, with live status while the engine works.\n\nYou can talk over the bot on macOS, Windows and Linux; a spoken \"stop\" stops it at once. Mute mutes your microphone, and Hang up ends the call. Approvals are asked out loud in plain words: say just yes or no.…"
   },
   {
     "id": "features/voice-and-memory#voice-notes",
@@ -5777,7 +6156,17 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "breadcrumb": "Murage docs → Features → Voice, calls, notifications and memory",
     "where": "Murage docs → Features → Voice, calls, notifications and memory",
     "url": "https://murage.ai/docs/features/voice-and-memory#send-a-voice-note-to-a-bot",
-    "text": "On WhatsApp, send your bot a voice note. Murage turns it into text with its transcription (the same one as push-to-talk, with the same hourly limit) and the bot answers as if you had typed it. The recording is deleted afterwards. A clip can be up to 4 MB. If transcription is not turned on, the bot says so (once an hour per chat) and nothing starts; the Voice notes status in Settings shows what is set up. See messaging apps for the other details.\n\nIn the app's own chat, hold the talk button to dictate (a clip stops itself at two minutes) into the message box, or attach an audio file and choose Transcribe with Flux (it uses credits). In both cases you review the text before anything is sent."
+    "text": "On WhatsApp, send your bot a voice note. Murage turns it into text with its transcription (the same one as push-to-talk, with the same hourly limit) and the bot answers as if you had typed it. The recording is deleted afterwards. A clip can be up to 4 MB. If transcription is not turned on, the bot says so (once an hour per chat) and nothing starts; the Voice notes status in Settings shows what is set up. See messaging apps for the other details."
+  },
+  {
+    "id": "features/voice-and-memory#voice-typing-in-chat",
+    "title": "Voice, calls, notifications and memory",
+    "description": "Pick a bot's voice with play buttons, call a bot, send voice notes, turn off notification sounds, and inspect what bots remember.",
+    "heading": "Voice typing in chat",
+    "breadcrumb": "Murage docs → Features → Voice, calls, notifications and memory",
+    "where": "Murage docs → Features → Voice, calls, notifications and memory",
+    "url": "https://murage.ai/docs/features/voice-and-memory#voice-typing-in-chat",
+    "text": "Hold the talk button to dictate into the message box. A recording lasts up to 18 minutes, less if your browser fills the upload sooner. A timer shows the last 30 seconds. Release to transcribe. If it fails, choose Try again in the same chat before closing the app or reloading the tab. The recording stays in memory until you discard it, sign out or get the text.\n\nYou can also attach an audio file and choose Transcribe with Flux (it uses credits). Review the text before sending."
   },
   {
     "id": "features/voice-and-memory#notification-sounds",
@@ -5807,7 +6196,7 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "breadcrumb": "Murage docs → Features → Voice, calls, notifications and memory",
     "where": "Bot settings → Voice & alerts",
     "url": "https://murage.ai/docs/features/voice-and-memory#dictation",
-    "text": "Another model can receive your words to tidy them before you send. Murage tells you the first time. Turn off Clean up dictation in Bot settings → Voice & alerts to keep the raw text.\n\nThe composer microphone uses Apple's local speech recognition in the macOS desktop build. Linux and Windows dictation are not currently shipped."
+    "text": "Another model can receive your words to tidy them before you send. Murage tells you the first time. Turn off Clean up dictation in Bot settings → Voice & alerts to keep the raw text.\n\nThe composer microphone uses Apple's local speech recognition in the macOS desktop build. Linux and Windows dictation are not currently shipped. When you hold the talk button, releasing it, leaving the chat or closing the window turns off the microphone. When you teach a skill, Stop turns it off before Murage finishes transcribing. If live transcription fails to connect or disconnects, Murage keeps recording your narration, screen and clicks.…"
   },
   {
     "id": "features/voice-and-memory#memory",
@@ -5855,9 +6244,9 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "description": "See what changed after an update, reopen What's new, and use the menu bar or tray icon, its quick panel and its menu to answer approvals and message a bot.",
     "heading": "What's new",
     "breadcrumb": "Murage docs → Features → What's new and the tray",
-    "where": "Settings → About & help",
+    "where": "Settings → About and updates",
     "url": "https://murage.ai/docs/features/whats-new-and-tray#what-s-new",
-    "text": "After an update, Murage shows What's new once: a few cards about what changed. Use the button on a feature card to open that feature. The highlights list is for reading. Next moves through the cards, and Read the full release notes opens the notes for the release.\n\nTo see it again later, open the menu under your name at the bottom of the sidebar and choose What's new, or open Settings → About & help. It is there in the desktop app whenever the current version has a What's new page."
+    "text": "After an update, Murage shows What's new once: a few cards about what changed. Use the button on a feature card to open that feature. The highlights list is for reading. Next moves through the cards, and Read the full release notes opens the notes for the release.\n\nTo see it again later, open the menu under your name at the bottom of the sidebar and choose What's new, or open Settings → About and updates. It is there in the desktop app whenever the current version has a What's new page."
   },
   {
     "id": "features/whats-new-and-tray#announcements",
@@ -5865,9 +6254,9 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "description": "See what changed after an update, reopen What's new, and use the menu bar or tray icon, its quick panel and its menu to answer approvals and message a bot.",
     "heading": "Announcements",
     "breadcrumb": "Murage docs → Features → What's new and the tray",
-    "where": "Settings → About & help → Advanced → News from us",
+    "where": "Settings → About and updates → Advanced → News from us",
     "url": "https://murage.ai/docs/features/whats-new-and-tray#announcements",
-    "text": "Settings → About & help → Advanced → News from us shows short notes from the Murage team: new features, a service problem, a fix to install. Switch off Show announcements to hide them. Security notices always show, even when this is off."
+    "text": "Settings → About and updates → Advanced → News from us shows short notes from the Murage team: new features, a service problem, a fix to install. Switch off Show announcements to hide them. Security notices always show, even when this is off."
   },
   {
     "id": "features/whats-new-and-tray#tray-and-menu-bar",
@@ -5934,9 +6323,9 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "description": "Point Murage at your AI apps, add optional keys, and see what developers can change in the settings file.",
     "heading": "Engine discovery",
     "breadcrumb": "Murage docs → Getting started → Configuration",
-    "where": "Settings → Models & engines",
+    "where": "Settings → Engines",
     "url": "https://murage.ai/docs/getting-started/configuration#engine-discovery",
-    "text": "Murage looks for your AI apps in the usual install places and in the same places your terminal looks. If an engine is installed somewhere unusual, open Settings → Models & engines and use Choose location… on that engine.\n\nChoosing the location yourself helps when you:\n- keep more than one version of an AI app;\n- start the app through your own wrapper;\n- installed it in a folder desktop apps cannot see; or\n- open Murage from a Windows shortcut or a Linux app menu, which can see different settings from your terminal."
+    "text": "Murage looks for your AI apps in the usual install places and in the same places your terminal looks. If an engine is installed somewhere unusual, open Settings → Engines and use Choose location… on that engine.\n\nChoosing the location yourself helps when you:\n- keep more than one version of an AI app;\n- start the app through your own wrapper;\n- installed it in a folder desktop apps cannot see; or\n- open Murage from a Windows shortcut or a Linux app menu, which can see different settings from your terminal."
   },
   {
     "id": "getting-started/configuration#optional-keys",
@@ -5974,9 +6363,9 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "description": "Choose an engine, folder, and working style for a useful first agent.",
     "heading": "Before you start",
     "breadcrumb": "Murage docs → Getting started → Create your first bot",
-    "where": "Settings → Models & engines",
+    "where": "Settings → Engines",
     "url": "https://murage.ai/docs/getting-started/first-bot#before-you-start",
-    "text": "Install at least one supported AI app on this computer, such as Claude or Codex, and sign in to it. Murage finds installed engines when you first open it, and again in Settings → Models & engines.\n\nSetup moves on after it finds your engines. If Murage finds a Claude Code folder, it offers to open import settings. It checks only that the folder exists. Choose Show Review and Import, review the list, then press Import to copy anything."
+    "text": "On a new setup, tell Ember what to call you or skip the question. You can change your name in Settings. Murage checks which AI apps are ready. You can also find them in Settings → Engines.\n\nChoose a category and press a starting point to run it immediately. Or type a request and press Enter. Skip takes you to the regular chat. You can change your category in Settings.\n\nYour first message goes to the AI selected in your chat. A slow connection stays marked as checking. If your AI is signed out, choose Use Flux Router instead to switch to your saved Flux account. If you need to sign in, your message stays in the chat box. Finish signing in from the start screen to send it once.…"
   },
   {
     "id": "getting-started/first-bot#create-the-bot",
@@ -6004,9 +6393,19 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "description": "Choose an engine, folder, and working style for a useful first agent.",
     "heading": "Tune the bot",
     "breadcrumb": "Murage docs → Getting started → Create your first bot",
-    "where": "Settings → Models & engines",
+    "where": "Settings → Engines",
     "url": "https://murage.ai/docs/getting-started/first-bot#tune-the-bot",
-    "text": "Open Bot settings to change its name, picture, instructions, engine, model, working folder and computer. Different bots can use different engines and folders at the same time.\n\nMurage starts the AI apps you installed. If an engine says you are not signed in, sign in to that AI app itself, then check again in Settings → Models & engines."
+    "text": "Open Bot settings to change its name, picture, instructions, engine, model, working folder and computer. Different bots can use different engines and folders at the same time.\n\nMurage starts the AI apps you installed. If an engine says you are not signed in, sign in to that AI app itself, then check again in Settings → Engines."
+  },
+  {
+    "id": "getting-started/first-bot#repeat-a-starting-point",
+    "title": "Create your first bot",
+    "description": "Choose an engine, folder, and working style for a useful first agent.",
+    "heading": "Repeat a starting point",
+    "breadcrumb": "Murage docs → Getting started → Create your first bot",
+    "where": "Murage docs → Getting started → Create your first bot",
+    "url": "https://murage.ai/docs/getting-started/first-bot#repeat-a-starting-point",
+    "text": "When an answer offers a schedule, check its days and time. Only Save routine turns it on. Use Edit to change the days or time, Stop to pause it or Undo to resume it. You can also find it in Routines. The routine uses the starting instruction. For a list, Ember asks for a fresh list."
   },
   {
     "id": "getting-started/installation#download-a-released-build",
@@ -6024,9 +6423,9 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "description": "Install Murage on macOS, Windows, or Ubuntu.",
     "heading": "Install an AI app",
     "breadcrumb": "Murage docs → Getting started → Installation",
-    "where": "Settings → Models & engines",
+    "where": "Settings → AI subscriptions",
     "url": "https://murage.ai/docs/getting-started/installation#install-an-ai-app",
-    "text": "With a ChatGPT plan, or SuperGrok or X Premium, your bots can use that plan on Fuigo with nothing to install: open Settings → Models & engines, and under Use a plan you already have press Continue with ChatGPT or Continue with Grok. The Grok sign-in is marked Unofficial. The Codex and Grok apps are separate.\n\nFor Claude Code, Codex, Kimi Code and other AI apps, ask your bot, for example \"set up Claude Code\". It replies with a button that opens the right step. Or do it yourself:\n\n1. Open Settings → Models & engines → Engines and find the AI app.\n2. For Claude Code and Codex, press Install. Murage downloads the app from its maker and checks it before it runs, with no Node.js and no Terminal.…"
+    "text": "With a ChatGPT plan, your bots can use that plan on Fuigo with nothing to install: open Settings → AI subscriptions, and under Use a plan you already have press Continue with ChatGPT. The Codex app is separate. A Grok plan runs in Grok's own program: press Continue with Grok in the same place, and Murage helps you install it.\n\nFor Claude Code, Codex, Kimi Code and other AI apps, ask your bot, for example \"set up Claude Code\". It replies with a button that opens the right step. Or do it yourself:\n\n1. Open Settings → Engines and find the AI app.\n2. For Claude Code and Codex, press Install. Murage downloads the app from its maker and checks it before it runs, with no Node.js and no Terminal.…"
   },
   {
     "id": "getting-started/installation#build-from-source",
@@ -6133,9 +6532,9 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "description": "Build a team of AI agents that can talk, use tools, operate computers, and keep working on a schedule.",
     "heading": "Where to start",
     "breadcrumb": "Murage docs",
-    "where": "QR code from Settings → Phone and other devices.",
+    "where": "QR code from Settings → Your phone.",
     "url": "https://murage.ai/docs#where-to-start",
-    "text": "| I want to… | Start here |\n|---|---|\n| Understand the app in five minutes | Quick tour |\n| Pick Claude, Codex, Cursor, Grok, or a local model | Agent engines |\n| Organize bots, tasks, rooms, and delegations | Bots and tasks |\n| Control a browser or desktop | Computers |\n| Run work every morning | Automations |\n| Reach my bots from a phone | The Murage phone app: pair it with a QR code from Settings → Phone and other devices. |\n| Back up or move my data | Data and backups |\n| Build from source or contribute | Contributing |\n\nMurage moves quickly. The changelog records shipped releases; proposed or unfinished work stays on GitHub until it lands."
+    "text": "| I want to… | Start here |\n|---|---|\n| Understand the app in five minutes | Quick tour |\n| Pick Claude, Codex, Cursor, Grok, or a local model | Agent engines |\n| Organize bots, tasks, rooms, and delegations | Bots and tasks |\n| Control a browser or desktop | Computers |\n| Run work every morning | Automations |\n| Reach my bots from a phone | The Murage phone app: pair it with a QR code from Settings → Your phone. |\n| Back up or move my data | Data and backups |\n| Build from source or contribute | Contributing |\n\nMurage moves quickly. The changelog records shipped releases; proposed or unfinished work stays on GitHub until it lands."
   },
   {
     "id": "providers#overview",
@@ -6162,9 +6561,9 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "description": "Use the AI apps and subscriptions you already have.",
     "heading": "Use a plan you already have",
     "breadcrumb": "Murage docs → Agent engines",
-    "where": "Settings → Models & engines",
+    "where": "Settings → AI subscriptions",
     "url": "https://murage.ai/docs/providers#use-a-plan-you-already-have",
-    "text": "Sign in with the plan you already pay for and your bots can use the models that come with it. Open Settings → Models & engines in the Murage desktop app and press Continue with ChatGPT or Continue with Grok under Use a plan you already have. Plan limits apply. On a phone or in a browser, finish sign-in on the computer running Murage. The Grok sign-in is marked Unofficial: xAI has not published it for other apps yet, it needs a SuperGrok or X Premium plan, and an xAI API key works instead if it is ever turned off."
+    "text": "Sign in with the plan you already pay for and your bots can use the models that come with it. Open Settings → AI subscriptions in the Murage desktop app and press Continue with ChatGPT or Continue with Grok under Use a plan you already have. Plan limits apply. On a phone or in a browser, finish sign-in on the computer running Murage.\n\nA Grok plan runs in Grok's own program: Murage helps you install it, then Continue with Grok signs you in there. If you signed in to Grok in an earlier Murage, your bots keep working and a card asks you to sign in once with Grok's own program.…"
   },
   {
     "id": "providers#sign-in-with-flux",
@@ -6172,9 +6571,9 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "description": "Use the AI apps and subscriptions you already have.",
     "heading": "Sign in with Flux",
     "breadcrumb": "Murage docs → Agent engines",
-    "where": "Settings → Models & engines",
+    "where": "Settings → Flux Router",
     "url": "https://murage.ai/docs/providers#sign-in-with-flux",
-    "text": "Open Settings → Models & engines in the Murage desktop app and press Sign in with Flux Router on the Flux Router card. Your browser opens, you sign in there, and Murage saves the connection. It is on by default, and pasting a Flux Router key on the same card works too. Flux models use your Flux Router balance.\n\nConnected apps need Flux Router, even if your bots use another engine. App allowances and model charges are separate."
+    "text": "Open Settings → Flux Router in the Murage desktop app and press Sign in with Flux Router on the Flux Router card. Your browser opens, you sign in there, and Murage saves the connection. It is on by default, and pasting a Flux Router key on the same card works too. Flux models use your Flux Router balance.\n\nConnected apps need Flux Router, even if your bots use another engine. App allowances and model charges are separate.\n\nWhen you use Claude Code with Flux Router, your chosen model handles Sonnet, Opus and Fable requests. Claude Code uses Flux Fast for Haiku and background tasks when your key lists it. Otherwise it uses your chosen model for those tasks too.…"
   },
   {
     "id": "providers#muse-code",
@@ -6202,9 +6601,9 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "description": "Use the AI apps and subscriptions you already have.",
     "heading": "Grok images",
     "breadcrumb": "Murage docs → Agent engines",
-    "where": "Settings → Search, images and dictation → Image generation",
+    "where": "Settings → Web, images and built-in tools → Image generation",
     "url": "https://murage.ai/docs/providers#grok-images",
-    "text": "Bots can make and edit images with Grok. Add an xAI key under Models & engines, then open Settings → Search, images and dictation → Image generation, pick the xAI connection and choose Grok Imagine Image 2.0. xAI has no default image model, so choose it yourself."
+    "text": "Bots can make and edit images with Grok. Add an xAI key under API keys, then open Settings → Web, images and built-in tools → Image generation, pick the xAI connection and choose Grok Imagine Image 2.0. xAI has no default image model, so choose it yourself."
   },
   {
     "id": "providers#detection",
@@ -6212,9 +6611,9 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "description": "Use the AI apps and subscriptions you already have.",
     "heading": "Detection",
     "breadcrumb": "Murage docs → Agent engines",
-    "where": "Settings → Models & engines",
+    "where": "Settings → Engines",
     "url": "https://murage.ai/docs/providers#detection",
-    "text": "Murage looks for your AI apps in the usual places, in the background. After you install an AI app or sign in to it, restart Murage.\n\nIf Murage still cannot find one, open Settings → Models & engines and use Choose location… on that engine to point it at the app. This works for every engine and helps when you keep several versions, use a version manager or a wrapper, or installed the app somewhere unusual on Windows."
+    "text": "Murage looks for your AI apps in the usual places, in the background. After you install an AI app or sign in to it, restart Murage.\n\nIf Murage still cannot find one, open Settings → Engines and use Choose location… on that engine to point it at the app. This works for every engine and helps when you keep several versions, use a version manager or a wrapper, or installed the app somewhere unusual on Windows."
   },
   {
     "id": "providers#model-selection",
@@ -6224,7 +6623,7 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "breadcrumb": "Murage docs → Agent engines",
     "where": "Murage docs → Agent engines",
     "url": "https://murage.ai/docs/providers#model-selection",
-    "text": "The model picker lists your accounts on the left and their models beside them. A model can appear under two accounts. When Murage knows who pays, it shows Flux credit, your subscription, or your own key. Search looks through every account at once. Looking and searching change nothing. A new model choice applies to the next replies; earlier messages stay as they were.\n\nOpening the picker checks for updates. To read all the lists again, point to the search box and choose Refresh.\n\nFlux models run on Fuigo, Murage's own engine. If another engine on your computer can run them too, Runs on above the list lets you pick it. You still pay with Flux credit.…"
+    "text": "The model picker lists your accounts on the left and their models beside them. A model can appear under two accounts. When Murage knows who pays, it shows Flux credit, your subscription, or your own key. On your computer, Flux credit also shows the amount left and when it was read, once Flux has reported it. Search looks through every account at once. Looking and searching change nothing. A new model choice applies to the next replies; earlier messages stay as they were.\n\nOpening the picker checks for updates. To read all the lists again, point to the search box and choose Refresh.\n\nFlux models run on Fuigo, Murage's own engine.…"
   },
   {
     "id": "providers#default-models-and-saved-choices",
@@ -6252,9 +6651,9 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "description": "Fix an AI app Murage cannot find, a sign-in that failed, or a model that will not answer.",
     "heading": "“CLI not found”",
     "breadcrumb": "Murage docs → Providers → Engine troubleshooting",
-    "where": "Settings → Models & engines",
+    "where": "Settings → Engines",
     "url": "https://murage.ai/docs/providers/troubleshooting#cli-not-found",
-    "text": "This message means Murage could not find the AI app on this computer. (CLI is short for command-line app: an AI app you start by typing its name in a terminal.)\n\n1. Open a terminal and type the app's name, for example claude or codex, to check it starts.\n2. Make sure it is the app itself, not a shortcut you set up only inside your terminal.\n3. Restart Murage after you install it.\n4. If Murage still cannot find it, open Settings → Models & engines and use Choose location… on that engine.\n\nApps opened from the desktop do not always see the same settings as your terminal. This happens with Windows shortcuts, apps opened from the macOS Finder, and Linux app menus."
+    "text": "This message means Murage could not find the AI app on this computer. (CLI is short for command-line app: an AI app you start by typing its name in a terminal.)\n\n1. Open a terminal and type the app's name, for example claude or codex, to check it starts.\n2. Make sure it is the app itself, not a shortcut you set up only inside your terminal.\n3. Restart Murage after you install it.\n4. If Murage still cannot find it, open Settings → Engines and use Choose location… on that engine.\n\nApps opened from the desktop do not always see the same settings as your terminal. This happens with Windows shortcuts, apps opened from the macOS Finder, and Linux app menus."
   },
   {
     "id": "providers/troubleshooting#authentication-failures",
@@ -6262,9 +6661,9 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "description": "Fix an AI app Murage cannot find, a sign-in that failed, or a model that will not answer.",
     "heading": "Authentication failures",
     "breadcrumb": "Murage docs → Providers → Engine troubleshooting",
-    "where": "Settings → Models & engines",
+    "where": "Settings → AI subscriptions",
     "url": "https://murage.ai/docs/providers/troubleshooting#authentication-failures",
-    "text": "If you use a ChatGPT or Grok plan through Murage, open Settings → Models & engines, and under Use a plan you already have press Sign in again if it shows.\n\nOtherwise press Sign in on the engine in the Inbox and finish in your browser. Murage uses the app's own sign-in; installing the app is not enough.\n\nFor Claude Code or another app's own account, open Settings → Models & engines → Engines, find the app, press Sign in and finish in your browser. If the page is missing, press Open the page again. Use only the new page. If it still doesn’t open, choose Still nothing? Sign in another way. Murage opens a text window with the sign-in already running. Follow the steps there.…"
+    "text": "If you use a ChatGPT or Grok plan through Murage, open Settings → AI subscriptions, and under Use a plan you already have press Sign in again if it shows.\n\nOtherwise press Sign in on the engine in the Inbox and finish in your browser. Murage uses the app's own sign-in; installing the app is not enough.\n\nFor Claude Code or another app's own account, open Settings → Engines, find the app, press Sign in and finish in your browser. If the page is missing, press Open the page again. Use only the new page. If it still doesn’t open, choose Still nothing? Sign in another way. Murage opens a text window with the sign-in already running. Follow the steps there.…"
   },
   {
     "id": "providers/troubleshooting#a-selected-model-fails",
@@ -6274,7 +6673,17 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "breadcrumb": "Murage docs → Providers → Engine troubleshooting",
     "where": "Murage docs → Providers → Engine troubleshooting",
     "url": "https://murage.ai/docs/providers/troubleshooting#a-selected-model-fails",
-    "text": "- Refresh the model picker after you update the AI app.\n- Choose a model your account with that AI service can actually use.\n- If you start the app through your own wrapper, make sure it passes the model choice and its settings through.\n- Try the same model in the AI app directly. If it fails there too, the problem is outside Murage: read the error the AI app shows, and check your account, your internet connection and the AI service's status."
+    "text": "If Fuigo cannot use your saved model, the chat names it. Press Use another AI to open the model picker. Choose a replacement, then send your message again. If the list did not load, you can retry with the same model.\n- If Murage asks you to update OpenCode after an empty reply, press Update OpenCode in the chat. If you installed OpenCode yourself, update it where you installed it.\n- Refresh the model picker after you update the AI app.\n- Choose a model your account with that AI service can actually use.\n- If you start the app through your own wrapper, make sure it passes the model choice and its settings through.\n- Try the same model in the AI app directly.…"
+  },
+  {
+    "id": "providers/troubleshooting#flux-cannot-check-your-credit",
+    "title": "Engine troubleshooting",
+    "description": "Fix an AI app Murage cannot find, a sign-in that failed, or a model that will not answer.",
+    "heading": "Flux cannot check your credit",
+    "breadcrumb": "Murage docs → Providers → Engine troubleshooting",
+    "where": "Murage docs → Providers → Engine troubleshooting",
+    "url": "https://murage.ai/docs/providers/troubleshooting#flux-cannot-check-your-credit",
+    "text": "Wait a few minutes and try again. This message does not mean you have run out of credit. If Flux asks you to contact support about an earlier charge, write to support@fluxrouter.ai."
   },
   {
     "id": "providers/troubleshooting#windows-notes",
@@ -6321,9 +6730,9 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "description": "The limits that keep bots, keys, computers and paired devices to what you allow.",
     "heading": "Your responsibility",
     "breadcrumb": "Murage docs → Security model",
-    "where": "Settings → Phone and other devices.",
+    "where": "Settings → Your phone.",
     "url": "https://murage.ai/docs/security#your-responsibility",
-    "text": "- Review approvals, especially shell commands, file writes, and actions in connected services.\n- Use dedicated environments for untrusted or destructive work.\n- Give each bot only the AI service accounts and connected apps it needs.\n- Revoke a lost phone or other paired device immediately, in Settings → Phone and other devices.\n- Keep Murage and your AI apps up to date.\n\nSecurity reports should be filed through the repository's documented security channel rather than disclosed in a public issue before a fix is available."
+    "text": "- Review approvals, especially shell commands, file writes, and actions in connected services.\n- Use dedicated environments for untrusted or destructive work.\n- Give each bot only the AI service accounts and connected apps it needs.\n- Revoke a lost phone or other paired device immediately, in Settings → Your phone.\n- Keep Murage and your AI apps up to date.\n\nSecurity reports should be filed through the repository's documented security channel rather than disclosed in a public issue before a fix is available."
   },
   {
     "id": "security/permissions-and-secrets#approval-cards",
@@ -6333,7 +6742,7 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "breadcrumb": "Murage docs → Security → Permissions and secrets",
     "where": "Murage docs → Security → Permissions and secrets",
     "url": "https://murage.ai/docs/security/permissions-and-secrets#approval-cards",
-    "text": "Supported AI apps send their permission requests and questions to Murage. Murage displays these inline and records the outcome. Cancellation closes outstanding requests so stale approvals cannot be answered after a turn has ended.\n\n“Always allow” is narrow: it is tied to a server-issued key and a pending request rather than granting arbitrary execution from a paired device."
+    "text": "Approve all sends a separate approval for each selected request. A bot can\nstill fail to start a command. If Murage reports that it could not start,\nthe command did not run. Review any new request before approving it.\n\nSupported AI apps send their permission requests and questions to Murage. Murage displays these inline and records the outcome. Cancellation closes outstanding requests so stale approvals cannot be answered after a turn has ended.\n\n“Always allow” is narrow: it is tied to a server-issued key and a pending request rather than granting arbitrary execution from a paired device."
   },
   {
     "id": "security/permissions-and-secrets#operating-system-permissions",
@@ -6425,6 +6834,36 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "text": "Once your backup folder and recovery key are chosen and you have allowed Murage to restart for backups, Back up now runs one backup straight away instead of waiting for the daily time. Murage closes its idle services, restarts to take the backup, then reopens. It will not start while a bot is working or another backup is in progress. The result shows as your latest verified backup, just like a scheduled one.\n\nIf SQLite recovery left a lost_and_found table in your conversation database, your backups leave those rows out, because they can contain email text or words you deleted.…"
   },
   {
+    "id": "self-hosting/data-and-backups#backup-mode",
+    "title": "Data and backups",
+    "description": "Know what Murage stores locally and what to preserve.",
+    "heading": "Backup mode",
+    "breadcrumb": "Murage docs → Self hosting → Data and backups",
+    "where": "Murage docs → Self hosting → Data and backups",
+    "url": "https://murage.ai/docs/self-hosting/data-and-backups#backup-mode",
+    "text": "Choose Make a backup now or Choose backup to restore. Murage checks its backup tool before opening the file picker. Wait for the result in that window. If the check fails, you can choose the same button again without restarting Murage.\n\nOn Windows, if Murage says the backup folder name is too long, choose a folder closer to the top of the drive. The full path needs room for a working folder inside it."
+  },
+  {
+    "id": "self-hosting/data-and-backups#restore-your-settings",
+    "title": "Data and backups",
+    "description": "Know what Murage stores locally and what to preserve.",
+    "heading": "Restore your settings",
+    "breadcrumb": "Murage docs → Self hosting → Data and backups",
+    "where": "Murage docs → Self hosting → Data and backups",
+    "url": "https://murage.ai/docs/self-hosting/data-and-backups#restore-your-settings",
+    "text": "A restore keeps the Simple or Advanced settings view saved in the backup.\n\nIf Windows holds a folder open, Murage retries the move for up to two seconds. If the move still fails, your original files are intact. Close any windows or apps using the folder. If Murage asks you to choose Undo a restore, do that before trying again."
+  },
+  {
+    "id": "self-hosting/data-and-backups#earlier-messages-in-a-restored-chat",
+    "title": "Data and backups",
+    "description": "Know what Murage stores locally and what to preserve.",
+    "heading": "Earlier messages in a restored chat",
+    "breadcrumb": "Murage docs → Self hosting → Data and backups",
+    "where": "Murage docs → Self hosting → Data and backups",
+    "url": "https://murage.ai/docs/self-hosting/data-and-backups#earlier-messages-in-a-restored-chat",
+    "text": "When Murage starts, it reconnects separated messages from an older backup when the backup shows they came from the same exchange. If that is unclear, the most recent part of the chat stays readable and the gap remains. Murage also leaves the gap in place when reconnecting could reveal something you deleted or asked it to forget. You don’t need to restore again."
+  },
+  {
     "id": "self-hosting/data-and-backups#what-was-left-out",
     "title": "Data and backups",
     "description": "Know what Murage stores locally and what to preserve.",
@@ -6432,7 +6871,7 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "breadcrumb": "Murage docs → Self hosting → Data and backups",
     "where": "Murage docs → Self hosting → Data and backups",
     "url": "https://murage.ai/docs/self-hosting/data-and-backups#what-was-left-out",
-    "text": "Murage keeps a bot’s work even in a folder with a name that tools also use, such as venv. It can leave out folders that tools mark as caches, packages with a dependency list and Python files that still match their installation records. Check the list before restoring. It shows up to 50 entries and counts any others. Older backups may have left out folders based on their names alone."
+    "text": "After Back up now or a daily backup, open Show details on the Backups page if anything was left out. For an unreadable message, Murage shows the chat name when available. Documents saved only inside a Local VM need a separate copy.\n\nIf a backup left out unreadable messages, the notice above the chat while engines are off tells you how many. Open restore-review.json in the Murage data folder for the list of message references. Older backups may list only some of the missing messages.\n\nMurage keeps a bot’s work even in a folder with a name that tools also use, such as venv.…"
   },
   {
     "id": "self-hosting/data-and-backups#keep-an-off-site-copy",
@@ -6570,7 +7009,7 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "breadcrumb": "Murage docs → Troubleshooting → Connected apps",
     "where": "Sidebar → Apps",
     "url": "https://murage.ai/docs/troubleshooting/connected-apps#connected-apps-not-working-a-bot-says-it-has-no-connected-apps",
-    "text": "If a bot says it has no connected apps, or cannot see an app you know is connected:\n\n1. Open Connected apps from the sidebar (Sidebar → Apps, in the row under Needs you).\n2. Press the refresh button at the top of the panel (Refresh connection status).\n3. If you see a previous list, follow the message above it. Reconnect here replaces this computer's sign-in for connected apps. You can also choose Disconnect beside a saved account. If Murage cannot confirm the change, refresh the list before trying again.\n4. Check the Connected tab: the account should be listed there.\n5. Send the bot your request again. Each new message checks the connection again, so it does not need a restart.\n6.…"
+    "text": "If a bot says it has no connected apps, or cannot see an app you know is connected:\n\n1. Open Connected apps from the sidebar (Sidebar → Apps, in the row under Needs you).\n2. Press the refresh button at the top of the panel (Refresh connection status).\n3. If you see a previous list, follow the message above it. Reconnect here replaces this computer's sign-in for connected apps. If Murage already saved a replacement, it retries returning the old sign-in before requesting another one. After renewal, Murage can retry a bot's request once if the service confirms it never sent the request to the app. You can also choose Disconnect beside a saved account.…"
   },
   {
     "id": "troubleshooting/connected-apps#connection-completes-but-the-app-still-shows-disconnected",
@@ -6608,9 +7047,9 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "description": "Fix a sign-in that keeps looping, missing tools, and connections that seem to disappear.",
     "heading": "It says connected apps run through Flux Router",
     "breadcrumb": "Murage docs → Troubleshooting → Connected apps",
-    "where": "Settings → Models & engines",
+    "where": "Settings → Flux Router",
     "url": "https://murage.ai/docs/troubleshooting/connected-apps#it-says-connected-apps-run-through-flux-router",
-    "text": "If you used a key of your own in an earlier version, it is no longer used. Add your Flux Router key under Settings → Models & engines, then connect your apps again from the Connected apps page. Nothing you saved was deleted."
+    "text": "If you used a key of your own in an earlier version, it is no longer used. Add your Flux Router key under Settings → Flux Router, then connect your apps again from the Connected apps page. Nothing you saved was deleted."
   },
   {
     "id": "troubleshooting#overview",
@@ -6718,6 +7157,16 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "where": "Murage docs → Troubleshooting → Desktop updates",
     "url": "https://murage.ai/docs/troubleshooting/updates#restart-to-update-does-nothing",
     "text": "Quit Murage completely and launch it again. If the version did not change, install the latest release manually. Your conversations and settings live outside the application bundle and are not removed by replacing the app."
+  },
+  {
+    "id": "troubleshooting/updates#a-page-won-t-open-after-an-update",
+    "title": "Desktop updates",
+    "description": "Fix a stuck download or restart, and see how each kind of install updates.",
+    "heading": "A page won’t open after an update",
+    "breadcrumb": "Murage docs → Troubleshooting → Desktop updates",
+    "where": "Murage docs → Troubleshooting → Desktop updates",
+    "url": "https://murage.ai/docs/troubleshooting/updates#a-page-won-t-open-after-an-update",
+    "text": "If you kept Murage open in a browser or on your phone, it may reload once to get the updated page. If it can’t reach your computer, your chat stays open. Reconnect and choose Try again. If you’re attaching a file in any chat, wait until it appears in the message box before you try again. If you land back in the chat, open the page again."
   },
   {
     "id": "troubleshooting/updates#memory-is-set-aside-after-an-update",

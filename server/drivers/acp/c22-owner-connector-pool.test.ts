@@ -5,7 +5,7 @@
 // relay shim). The build (designs/C22-OWNER-PASS-THROUGH-1025.md phase 1, core.ts ownerConnectorPassThrough) turns them GREEN.
 import { fileURLToPath as fixtureFilePath } from "node:url";
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdtempSync, readFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -125,7 +125,7 @@ describe.skipIf(process.platform === "win32")("c22 owner connector turns pass th
     infoSpy = vi.spyOn(console, "info").mockImplementation((...args: unknown[]) => { infoLines.push(args.map(String).join(" ")); });
   });
   afterEach(async () => {
-    for (const name of ["FAKE_ACP_SPAWN_LOG", "FAKE_ACP_MCP_READY", "MURAGE_ACP_POOL", "FAKE_ACP_MCP_CONNECT", "FAKE_ACP_DUMP", "FAKE_ACP_MCP_READY_AFTER_LIST", "MURAGE_MCP_RECOVERY_MS", "FAKE_ACP_MCP_NO_REAP", "MURAGE_ACP_CROSS_THREAD_SPARE", "FAKE_ACP_NAMED_UPDATES"]) delete process.env[name];
+    for (const name of ["FAKE_ACP_SPAWN_LOG", "FAKE_ACP_MCP_READY", "MURAGE_ACP_POOL", "FAKE_ACP_MCP_CONNECT", "FAKE_ACP_DUMP", "FAKE_ACP_MCP_READY_AFTER_LIST", "MURAGE_MCP_RECOVERY_MS", "FAKE_ACP_MCP_NO_REAP", "MURAGE_ACP_CROSS_THREAD_SPARE", "FAKE_ACP_NAMED_UPDATES", "FAKE_ACP_REQUEST_GATE"]) delete process.env[name];
     infoSpy?.mockRestore();
     recorder?.stop();
     const pids = spawns();
@@ -144,6 +144,7 @@ describe.skipIf(process.platform === "win32")("c22 owner connector turns pass th
     const second = await turn({ text: "two", integrations: connector(), warmIdentity: owner, resumeCursor: SESSION });
     expect([first.ok, second.ok]).toEqual([true, true]);
     // the connector really ran (DROP: a build that pools the turn by leaving the connector out stays RED here)
+    await until(() => connectorStarts() >= 1, "the connector to start");
     expect(connectorStarts()).toBeGreaterThanOrEqual(1);
     // C22-W1-SPAWNS
     expect(spawns(), `dispatch: ${JSON.stringify(dispatchLines())}`).toHaveLength(1);
@@ -292,15 +293,20 @@ describe.skipIf(process.platform === "win32")("c22 owner connector turns pass th
   // C22-W3 (design s5, P4): a parked owner pass-through engine that asks for a permission while idle is refused and closed, and
   // takes its connector with it; the owner's next turn starts a fresh engine.
   it("C22-W3 an idle pass-through engine that asks for a permission is closed with its connector", async () => {
+    const requestGate = join(scratch, "idle-request");
+    process.env.FAKE_ACP_REQUEST_GATE = requestGate;
     await create();
     const first = await turn({ text: "__fixture_request_after_turn__", integrations: connector(), warmIdentity: owner });
     expect(first.ok).toBe(true);
     const [engine] = spawns();
     await until(() => connectorStarts() >= 1, "the connector to start");
     const connectorPid = (JSON.parse(readFileSync(join(scratch, "connector.jsonl"), "utf8").split("\n")[0]) as { pid: number }).pid;
+    expect([alive(engine!), alive(connectorPid)]).toEqual([true, true]);
+    writeFileSync(requestGate, "");
     await until(() => !alive(engine!), "the idle engine to be closed", 5_000).catch(() => undefined);
     // C22-W3-CLOSED
     expect(alive(engine!)).toBe(false);
+    expect(infoLines).toContain("acp close thread=t-c22 reason=post-turn-activity frame=session/request_permission");
     await until(() => !alive(connectorPid), "the connector to exit", 5_000).catch(() => undefined);
     expect(alive(connectorPid)).toBe(false);
   });

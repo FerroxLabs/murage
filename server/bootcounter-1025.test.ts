@@ -104,7 +104,7 @@ beforeAll(async () => {
   const first = start(home, port);
   expect(await health(port, 120_000, first.exited), first.out().slice(-4000)).toBe(true);
   await waitForExit(first.child, { signal: "SIGTERM" });
-  fixture = home;
+  fixture = data;
 }, 180_000);
 
 // waits for a lock the running server holds for a moment, as the app's own connections do
@@ -122,7 +122,7 @@ const outcome = (file: string, id: string) => sql(file, db => String((db.prepare
 /** One start with the lock landing on the boot send close. */
 async function run(name: string, minHold: number, opts: { mark?: string; env?: Record<string, string>; caller?: string; seed?: (file: string) => void; whileUp?: (file: string) => Promise<Record<string, string>> } = {}) {
   const home = mkdtempSync(join(tmpdir(), `bootcounter-${name}-`)); homes.push(home);
-  cpSync(fixture, home, { recursive: true });
+  cpSync(fixture, join(home, ".murage"), { recursive: true });
   const file = join(home, ".murage", "messages.db");
   addDispatched(file); opts.seed?.(file);
   const bootBefore = bootCount(file);

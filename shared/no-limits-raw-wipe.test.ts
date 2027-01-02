@@ -117,13 +117,15 @@ for(const command of ['2>&1 bash <(cat a)', '2>log <(cat a) bash', 'cat <(bash)'
 for(const command of ['cat python <(cat a)', 'cat <(cat a)', 'cat >(sort)', 'cat <<< hello', 'cat a || bash', 'cat a | base32 sh']){
  it(`N2 input controls and non-filter stage: ${command}`,()=>expect(rawPipedProgram(command)).toBe(command.endsWith('base32 sh')));
 }
-it('N2 10,000-character adversarial assignments classify in under 50 ms',()=>{
+it('N2 10,000-character adversarial assignments classify in under 50 ms of CPU time',()=>{
  const text='cat a | '+('A='.repeat(4995))+' x';
  expect(text).toHaveLength(10000);
- const start=performance.now();
- expect(rawPipedProgram(text)).toBe(false);
- expect(rawWipeEvidence(text)).toBe(false);
- expect(performance.now()-start).toBeLessThan(50);
+ const start=process.threadCpuUsage();
+ const piped=rawPipedProgram(text), wipe=rawWipeEvidence(text);
+ const used=process.threadCpuUsage(start);
+ expect(piped).toBe(false);
+ expect(wipe).toBe(false);
+ expect((used.user+used.system)/1000).toBeLessThan(50);
 });
 it('N2 reviews hold independently of every other raw finding',()=>{
  for(const command of [

@@ -1,4 +1,5 @@
 import "../../shared/win-hide-child-process.mjs";
+import { toolArgumentProblem } from "../mcp-tool-schema.ts";
 import { createMcpCatalogWriter, guardHandle, type McpRequest } from "../mcp-listed.ts";
 import { NotModelRequest } from "../../shared/engine-transport.ts";
 import { proxyTransportLost, collectProxyUpstream } from "../proxy-turn-release.ts";
@@ -75,8 +76,9 @@ export async function runPhoneJobsProxy(env: NodeJS.ProcessEnv = process.env): P
   const refusal = { isError: true, content: [{ type: "text", text: UNAVAILABLE }] };
   const call = async (rpc: { id: number | string; method?: string; params?: Record<string, unknown> }, withdrawn: AbortController, req: McpRequest) => {
     // MCP: a request the client cancelled gets no response, and its catalog entry ends with it.
-    if (withdrawn.signal.aborted) { req.cancel(); return; }
+    if (withdrawn.signal.aborted) return;
     await req.published;
+    if (withdrawn.signal.aborted) return;
     let result: unknown;
     try {
       if (rpc.method === "initialize") result = { protocolVersion: "2024-11-05", capabilities: { tools: {} }, serverInfo: { name: "murage-phone-jobs", version: "1" } };
@@ -85,7 +87,10 @@ export async function runPhoneJobsProxy(env: NodeJS.ProcessEnv = process.env): P
       else if (rpc.method === "tools/call") {
         const name = rpc.params?.name;
         // a name outside the launch's list never reaches the harness
-        if (typeof name !== "string" || !names.includes(name as PhoneToolName)) result = refusal;
+        const tool = tools.find(t => t.name === name);
+        const problem = toolArgumentProblem(rpc.params?.arguments, tool?.inputSchema);
+        if (!tool) result = refusal;
+        else if (problem) result = { isError: true, content: [{ type: "text", text: problem }] };
         else {
           const response = await post(url, turnSecret("MURAGE_CONTROL_TOKEN", env), JSON.stringify({ tool: name, args: rpc.params?.arguments ?? {} }), withdrawn.signal);
           const body = JSON.parse(response.body) as { ok?: unknown; text?: unknown };
@@ -100,7 +105,7 @@ export async function runPhoneJobsProxy(env: NodeJS.ProcessEnv = process.env): P
       }
     } catch { proxyTransportLost("phoneJobs"); return; }
     finally { if (withdrawable.get(key(rpc.id)) === withdrawn) withdrawable.delete(key(rpc.id)); }
-    if (withdrawn.signal.aborted) { req.cancel(); return; }
+    if (withdrawn.signal.aborted) return;
     await NotModelRequest("MCP tool/control traffic to the harness or tool server; this adapter does not submit model inference", req.respond({ jsonrpc: "2.0", id: rpc.id, result }));
   };
   let queue = Promise.resolve();
@@ -114,6 +119,10 @@ export async function runPhoneJobsProxy(env: NodeJS.ProcessEnv = process.env): P
     const withdrawn = new AbortController();
     withdrawable.set(key(rpc.id), withdrawn);
     const req = guardHandle(catalog.observeRequest(rpc), (error) => { NotModelRequest("Local phone jobs proxy diagnostic to stderr.", process.stderr.write(`phone-jobs proxy output failed: ${error instanceof Error ? error.message : String(error)}\n`)); process.exitCode = 1; });
+    withdrawn.signal.addEventListener("abort", () => {
+      if (withdrawable.get(key(rpc.id)) === withdrawn) withdrawable.delete(key(rpc.id));
+      req.cancel();
+    }, { once: true });
     const request = { ...rpc, id: rpc.id };
     queue = queue.then(() => call(request, withdrawn, req)).catch((error) => { NotModelRequest("Local phone jobs proxy diagnostic to stderr.", process.stderr.write(`phone-jobs proxy output failed: ${error instanceof Error ? error.message : String(error)}\n`)); process.exitCode = 1; });
   });

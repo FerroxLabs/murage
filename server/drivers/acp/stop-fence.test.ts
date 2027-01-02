@@ -1,4 +1,5 @@
 import { fileURLToPath } from "node:url";
+import type { ChildProcess } from "node:child_process";
 import { bindFixtureAdapter } from "../../testing/mcp-admission-fixture.ts";
 // STOP-FENCE (1.0.18) r3.2 tests. T27 is intentionally unused. Every driver test also asserts: no event after the final turn.completed, and a fresh send on
 // the thread then completes (`afterStop`). A "mutant" in a comment names the one change that turns the test red with all other code intact.
@@ -48,8 +49,12 @@ vi.mock("../../engine-env.ts", async (importOriginal) => {
 });
 const engines: FakeEngine[] = [];
 const instances: ProviderInstance[] = [];
-const engineOf = (...args: Parameters<typeof makeFakeEngine>) => { const e = makeFakeEngine(...args); engines.push(e); return e; };
-beforeEach(() => { spawnSpy.n = 0; spawnSpy.commands = []; });
+const engineOf = (...[hold, version, opts]: Parameters<typeof makeFakeEngine>) => {
+  const engine = makeFakeEngine(hold, version, { promptScope: process.platform === "win32", ...opts });
+  engines.push(engine);
+  return engine;
+};
+beforeEach(() => { spawnSpy.n = 0; spawnSpy.last = null; spawnSpy.commands = []; });
 afterEach(async () => {
   for (const instance of instances.splice(0)) await instance.dispose();
   for (const engine of engines.splice(0)) cleanupEngine(engine);
@@ -57,7 +62,9 @@ afterEach(async () => {
 type Ev = { type: string; stopReason?: string; ok?: boolean; message?: string; turnId?: string; threadId?: string };
 async function boot(engine: FakeEngine, extra: Parameters<typeof createFixture>[1] = {}) {
   ensureDirs();
-  const instance = await createFixture(engine, extra);
+  // Windows can park only a prompt-scoped Fuigo process.
+  const instance = await createFixture(engine, process.platform === "win32" && extra.pooledSessions
+    ? { driverKind: "fuigoAgent", ...extra } : extra);
   bindFixtureAdapter(instance.adapter);
   instances.push(instance);
   const events: Ev[] = [];
@@ -472,7 +479,7 @@ const POOL_ENV = ["MURAGE_ACP_POOL", "MURAGE_ACP_POOL_IDLE_MS", "MURAGE_WARM_ACT
 interface Holds { auth: Promise<boolean> | null; transformEnv: number; spawnArgs: number }
 /** A pooled driver whose parked process has closed again (one real turn, then the idle timer): its next prewarm starts cold. Counters are zeroed after the warm-up turn. */
 async function bootCold(engine: FakeEngine, extra: Parameters<typeof createFixture>[1] = {}, prewarmWaitMs = "100") {
-  process.env.MURAGE_ACP_POOL = "1"; process.env.MURAGE_ACP_POOL_IDLE_MS = "150"; process.env.MURAGE_WARM_ACTIVITY_WINDOW_MS = "250";
+  process.env.MURAGE_ACP_POOL = "1"; process.env.MURAGE_ACP_POOL_IDLE_MS = "150";
   process.env.MURAGE_PREWARM_WAIT_MS = prewarmWaitMs; process.env.MURAGE_PREWARM_TAKEOVER_MS = "3000";
   const holds: Holds = { auth: null, transformEnv: 0, spawnArgs: 0 };
   const base = await boot(engine, { pooledSessions: true, requireAuthenticationBeforeSpawn: true, mayRunUnauthenticated: () => false,
@@ -480,7 +487,8 @@ async function bootCold(engine: FakeEngine, extra: Parameters<typeof createFixtu
     transformEnv: () => { holds.transformEnv++; }, spawnArgs: () => { holds.spawnArgs++; return ["acp"]; }, ...extra });
   await send(base.instance);
   await waitFor(() => expect(completions(base.events).length).toBe(1));
-  await tick(700);
+  const first = spawnSpy.last as ChildProcess;
+  await waitFor(() => expect(first.exitCode !== null || first.signalCode !== null).toBe(true));
   expect(warmPool.idleCount()).toBe(0);
   process.env.MURAGE_ACP_POOL_IDLE_MS = "60000";
   spawnSpy.n = 0; holds.transformEnv = 0; holds.spawnArgs = 0; hooks.takeOvers = 0; hooks.routeCalls = 0;
@@ -832,7 +840,7 @@ describe("stop-fence D7: a reset, then a late child event", () => {
   // handler and its G15 guard (acp/core.ts), so a large frame has no terminal path left to fence. T29a keeps the reset-then-child-event row.
   it("T29c Fuigo, a reset after the prompt is written, the engine then stays silent: the watchdog still ends the turn once (one runtime.error, one completion), nothing after [mutant: turnHalted drops !state.promptSent]", async () => {
     vi.stubEnv("MURAGE_FUIGO_SILENT_MS", "400");
-    const engine = engineOf(["session/prompt"]);
+    const engine = engineOf(["session/prompt"], false, { promptScope: false });
     const { instance, events } = await boot(engine, { driverKind: "fuigoAgent" });
     const { turnId } = await send(instance);
     await waitFor(() => expect(engine.hold("session/prompt")).toBe(true));

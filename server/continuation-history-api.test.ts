@@ -77,10 +77,12 @@ ${countControlSource(`command=>{
  if(command.seed){const db=database();
  if(command.seed<=seededThrough || command.seed>scopesThrough || command.seed-seededThrough>500)throw Error('invalid seed chunk');
  db.exec('BEGIN');
- try {const first=seededThrough;
- const record=db.prepare("INSERT INTO memory_records VALUES(?,1,?,'fact','fixture','fixture','active',0,0,NULL,NULL,?)");
- const message=db.prepare("INSERT INTO messages(thread_id,id,at,role,kind,text,json) VALUES(?,?,1,'user','text','fixture',?)");
- for(let i=first;i<command.seed;i++){for(let j=0;j<25;j++){const id='eld-r'+i+'-'+j;record.run(id,'eld-s'+i,1700000000000+i*64+j);message.run('eld-t'+i,id,JSON.stringify({id,at:1,role:'user',kind:'text',text:'fixture'}));}}
+ try {
+ const rows = "WITH RECURSIVE scopes(i) AS (SELECT CAST(? AS INTEGER) UNION ALL SELECT i+1 FROM scopes WHERE i+1 < ?), ordinals(j) AS (SELECT 0 UNION ALL SELECT j+1 FROM ordinals WHERE j < 24), seed(i,j,id) AS (SELECT i,j,printf('eld-r%d-%d',i,j) FROM scopes CROSS JOIN ordinals) ";
+ const records = db.prepare(rows + "INSERT INTO memory_records SELECT id,1,'eld-s'||i,'fact','fixture','fixture','active',0,0,NULL,NULL,1700000000000+i*64+j FROM seed").run(seededThrough,command.seed);
+ const messages = db.prepare(rows + "INSERT INTO messages(thread_id,id,at,role,kind,text,json) SELECT 'eld-t'||i,id,1,'user','text','fixture',json_object('id',id,'at',1,'role','user','kind','text','text','fixture') FROM seed").run(seededThrough,command.seed);
+ const expected = (command.seed-seededThrough)*25;
+ if(records.changes!==expected || messages.changes!==expected)throw Error('seed page row count mismatch');
  db.exec('COMMIT');seededThrough=command.seed;}catch(e){db.exec('ROLLBACK');throw e;}
  // Keep the bulk fixture writes below WAL admission pressure before measuring real turns.
  db.exec('PRAGMA wal_checkpoint(PASSIVE)');

@@ -83,14 +83,15 @@ describe("q1024-gh52: the owner's own chat shows the bot's thinking, masking onl
   // masked where text leaves the owner"; r8 3455d903d9 W-CROSS owner live frames): these frames are the owner's own desktop window on his
   // own bot, so the thinking and the reply stream as written. Was: the key masked in place and over-long words masked whole. The stored
   // strict reply and every shared reader keep the mask (masked-values-1022 storedRows, redactbuild-1026 W-CROSS).
-  it("THINK the live thinking is the owner's own view: the plain words and the key as written, no marker", () => {
+  it("THINK the live thinking is the owner's own view: the plain words and a value with no credential shape as written; the one marker stands for the clear key", () => {
     expect(seen.shown).toContain(THINK_A + THINK_B);
-    expect(seen.shown).not.toContain("«redacted");
+    expect(seen.shown.match(/«redacted/g)).toHaveLength(1);
   });
 
-  it("SPLIT a key split over two thinking deltas, and a token longer than 256 characters split in two, stream whole as written", () => {
+  it("SPLIT a value split over two thinking deltas streams whole as written; a token longer than 256 characters split in two is masked in place", () => {
     expect(seen.shown).toContain(THINK_C1 + THINK_C2);
-    expect(seen.shown).toContain(THINK_D1 + THINK_D2);
+    // RE-PINNED 1.0.29 (MAIN r2304): the owner reads every word as written, and only a clear key is masked in place
+    expect(seen.shown).toContain(`A third: «redacted ${JWT_HEAD.length + 1 + JWT_REST.length} chars» is the last. `);
   });
 
   it("OVER a word longer than the old owner stream cap streams as written, never cut", () => {

@@ -21,6 +21,7 @@ import { engineHistoryTestHooks } from "./engine-history-offthread.ts";
 import { planEngineHistory, removeEngineHistoryFiles } from "./engine-history-run.ts";
 import { clearEdits, homeKey, isCleared, JSONL_FORMAT, type Step } from "./engine-plan-core.ts";
 import { decorateHoldInstance, InstanceHolds } from "./harness/instance-holds.ts";
+import { quietMachine } from "./testing/engine-exclusion-fake.ts";
 import { buildFixture, canaryHits, ENGINES, type Fixture, claudeProjectName } from "./testing/engine-history-fixtures.ts";
 import type { ProviderInstance, RuntimeEvent } from "./contracts.ts";
 import { removeTempDirSync } from "./testing/cleanup.ts";
@@ -334,6 +335,7 @@ describe("C: a changed input is stale, and nothing arriving later is deleted uns
   });
 
   it("an entry the plan did not list stays, and the folder is put back with it", () => {
+    quietMachine();
     const fx = buildFixture("fuigo", scratch);
     const h = fx.homes[0]!.home;
     const sessions = join(h, "sessions");

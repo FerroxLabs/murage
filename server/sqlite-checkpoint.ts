@@ -10,15 +10,15 @@ export const TRUNCATE_CHECKPOINT_SQL = "PRAGMA wal_checkpoint(TRUNCATE)";
 
 /** Folds and empties this file's log, waiting at most `waitMs` for whoever holds it. SQLite never waits (busy_timeout) for another
  * connection's running checkpoint, such as the maintenance worker's: it answers busy at once. So a busy answer is asked again within the
- * same time. False when the log was still held at the end. Blocks its thread: for a start, before any turn. */
+ * same time. False when the log was still held at the end. A zero budget tries once with no lock wait. */
 export function foldLogWithin(db: DatabaseSync, waitMs: number): boolean {
   const before = Number(db.prepare("PRAGMA busy_timeout").get()?.timeout ?? 0);
   const until = Date.now() + waitMs;
   try {
     for (;;) {
-      db.exec(`PRAGMA busy_timeout=${Math.max(1, until - Date.now())}`);
+      db.exec(`PRAGMA busy_timeout=${Math.max(0, until - Date.now())}`);
       if (Number((db.prepare(TRUNCATE_CHECKPOINT_SQL).get() as { busy?: number } | undefined)?.busy ?? 1) === 0) return true;
-      if (until - Date.now() <= 25) return false;
+      if (!waitMs || until - Date.now() <= 25) return false;
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25);
     }
   } finally { db.exec(`PRAGMA busy_timeout=${before}`); }

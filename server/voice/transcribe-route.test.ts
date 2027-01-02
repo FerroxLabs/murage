@@ -401,6 +401,11 @@ describe("refusals keep their meaning", () => {
     return { status: res.status, body: await bodyOf(res) };
   }
 
+  it("Flux credit transcription route carries only fixed words", async () => {
+    const result = await refuseWith("unresolved", "Top up at billing");
+    expect(result.body).toMatchObject({ reason: "unresolved", retryable: false, error: "Flux couldn't check your credit just now." });
+  });
+
   it("does not flatten a paid-plan refusal into a provider failure", async () => {
     // LIVE STATE, not a hypothetical: this workspace's key answers
     // 402 premium_locked for transcription right now.
@@ -674,11 +679,7 @@ describe("what stops a stolen pairing token from spending the voice account", ()
   });
 
   it("bounds one clip far below Flux's own 8MB, because 8MB is forty minutes", async () => {
-    // The client stops itself at two minutes (`PushToTalk.MAX_CLIP_MS`).
-    // MediaRecorder's most generous realistic audio bitrate is 128kbps, so
-    // the largest clip a real person can produce is ~1.9MB. This cap is more
-    // than double that — no normal user trips it — while cutting the
-    // worst-case billed audio in a single request by half.
+    // Keep room for older clients recording at 128 kbit/s too.
     expect(MAX_CLIP_BYTES).toBeLessThan(MAX_AUDIO_BYTES);
     const twoMinutesAt128kbps = (128_000 / 8) * 120;
     expect(MAX_CLIP_BYTES).toBeGreaterThan(twoMinutesAt128kbps * 2);

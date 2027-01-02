@@ -12,7 +12,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { DatabaseSync } from "node:sqlite";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { removeTempDirSync, waitForExit } from "./testing/cleanup.ts";
+import { removeTempDir, waitForExit } from "./testing/cleanup.ts";
 import { freePortBlock } from "./testing/ports.ts";
 
 const SERVER_DIR = dirname(fileURLToPath(import.meta.url));
@@ -21,11 +21,11 @@ const BUDGET_MS = 6_000;
 const OBSERVER = join(SERVER_DIR, "testing", "boot-busy-observer-preload.mjs");
 const CLEAN = /another Murage still holds the database|Murage could not open its data because another program is using it/;
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
-const homes: string[] = [];
+const scratch = mkdtempSync(join(tmpdir(), "boot-harness-"));
 const children: ChildProcess[] = [];
 afterAll(async () => {
-  for (const child of children) if (child.exitCode === null && child.signalCode === null) await waitForExit(child, { signal: "SIGKILL" });
-  for (const home of homes) removeTempDirSync(home);
+  await Promise.all(children.map(child => waitForExit(child, { signal: "SIGKILL" })));
+  await removeTempDir(scratch);
 });
 
 function start(home: string, port: number, budgetMs: number | undefined, busyLog?: string) {
@@ -38,7 +38,7 @@ function start(home: string, port: number, budgetMs: number | undefined, busyLog
   children.push(child);
   // stderr is kept apart for the raw check
   child.stdout!.on("data", c => { out += c; }); child.stderr!.on("data", c => { out += c; err += c; });
-  const exited = new Promise<number | null>(resolve => child.once("exit", code => resolve(code)));
+  const exited = new Promise<number | null>(resolve => child.once("close", code => resolve(code)));
   return { child, exited, out: () => out, err: () => err };
 }
 async function health(port: number, ms: number, exited: Promise<unknown>): Promise<boolean> {
@@ -60,7 +60,7 @@ process.stdout.write("LET " + Date.now() + "\\n"); nap(gap); } db.close();`;
 let fixture = ""; let launchMs = 0;
 beforeAll(async () => {
   // a data dir a first start made (messages.db in WAL, the real schema), N=10 owner messages; its own launch time is the noise floor
-  const home = mkdtempSync(join(tmpdir(), "boot-harness-fixture-")); homes.push(home);
+  const home = mkdtempSync(join(scratch, "fixture-"));
   const data = join(home, ".murage"); mkdirSync(data, { recursive: true });
   writeFileSync(join(data, "config.json"), JSON.stringify({ instances: {} }));
   const port = await freePortBlock([0, 1], 21_411, 200);
@@ -69,7 +69,7 @@ beforeAll(async () => {
   expect(await health(port, 120_000, first.exited), first.out().slice(-4000)).toBe(true);
   launchMs = Date.now() - t0;
   await waitForExit(first.child, { signal: "SIGTERM" });
-  fixture = home;
+  fixture = data;
 }, 180_000);
 
 type Plan = Array<[number, number]>;
@@ -90,8 +90,8 @@ function addMarker(file: string) {
   finally { db.close(); }
 }
 async function run(name: string, plan: Plan, opts: { budgetMs?: number; prepare?: (db: string) => void } = {}) {
-  const home = mkdtempSync(join(tmpdir(), `boot-harness-${name}-`)); homes.push(home);
-  cpSync(fixture, home, { recursive: true });
+  const home = mkdtempSync(join(scratch, `${name}-`));
+  cpSync(fixture, join(home, ".murage"), { recursive: true });
   const file = join(home, ".murage", "messages.db");
   opts.prepare?.(file);
   const port = await freePortBlock([0, 1], 21_511, 200);
@@ -121,13 +121,14 @@ async function run(name: string, plan: Plan, opts: { budgetMs?: number; prepare?
   // deadline, at most 1 s (r19, Astra pass 1: seed 4's 8779 ms = a swallowed floor + a floor the holder ended early + the terminal floor).
   const lines = existsSync(busyLog) ? readFileSync(busyLog, "utf8").split("\n") : [];
   const firstWaitAbs = Number(lines.find(l => l.startsWith("firstwait "))?.split(" ")[1]);
+  const childExitAt = Number(lines.find(l => l.startsWith("exit "))?.split(" ")[1]);
   const deadline = firstWaitAbs + (opts.budgetMs ?? BUDGET_MS);
   const busy = lines.filter(l => l.startsWith("busy ")).map(l => l.split(" ").slice(1).map(Number)).filter(([, end]) => end <= endAt).sort((a, b) => a[1] - b[1]);
   const terminal = !listened && code === 1 ? busy.at(-1) : undefined;
   const floors = busy.filter(c => c !== terminal && c[2] === 1_000 && c[1] - c[0] >= 900 && c[1] > deadline);
   const got = lines.filter(l => l.startsWith("wait ")).map(l => l.split(" ").slice(1).map(Number)).filter(([, end, wait]) => end <= endAt && wait === 1_000 && end > deadline);
   const swallowed = floors.length; const credit = [...floors, ...got].reduce((ms, c) => ms + Math.min(1_000, c[1] - Math.max(c[0], deadline)), 0);
-  // MAIN-RULING n4:15542: H1 bounds lock WAITING, not boot speed (G1 gates that). A run that ended on exit 1 is measured to its exit, unchanged; a
+  // MAIN-RULING n4:15542 and r2202: measure an exit 1 using the boot child's exit clock, before the parent sees the closed pipes; a
   // run that LISTENED is measured to the end of its last lock wait, or to its first boot wait when it never waited. A lock wait is a lock-busy
   // call, a BEGIN IMMEDIATE that waited and got the lock, or any other statement that got the lock after waiting: a "slow" call (50 ms or more,
   // no error) during which the other program let go of a hold (a LET inside the call; r20 seeds 9/12: a 1.3 s wait in a plain statement).
@@ -138,10 +139,11 @@ async function run(name: string, plan: Plan, opts: { budgetMs?: number; prepare?
   const lets = held.split("\n").filter(l => l.startsWith("LET ")).map(l => Number(l.split(" ")[1]));
   const lockWaits = [...lines.filter(l => l.startsWith("busy ") || l.startsWith("wait ")).map(l => l.split(" ").slice(1).map(Number)),
     ...lines.filter(l => l.startsWith("slow ")).map(l => l.split(" ").slice(1).map(Number)).filter(([at, end]) => lets.some(t => t >= at && t <= end))];
-  const measuredAt = listened ? Math.max(firstWaitAbs, ...lockWaits.filter(([, end]) => end <= endAt).map(c => c[1])) : endAt;
+  const measuredAt = listened ? Math.max(firstWaitAbs, ...lockWaits.filter(([, end]) => end <= endAt).map(c => c[1])) : childExitAt;
   const hidden = listened && endAt - measuredAt > launchMs ? endAt - measuredAt : 0;
   // every lock-busy call, as [start, end] ms from the deadline and its busy_timeout (the log only)
   const observed = { waited: measuredAt - firstWaitAbs, swallowed, got: got.length, credit, listenAfterWaits: listened ? endAt - measuredAt : null,
+    exitAfterFinalWait: terminal ? childExitAt - terminal[1] : null, parentObservedAfterExit: listened ? null : endAt - childExitAt,
     hidden, busy: busy.map(([at, end, wait]) => [at - deadline, end - deadline, wait]) };
   console.log(`[boot-harness ${name}] listened=${listened} code=${code} end=${endMs} ms launch=${launchMs} ms tail=${endMs - launchMs - (opts.budgetMs ?? BUDGET_MS)} ms clean=${clean} observed=${JSON.stringify(observed)}\n` +
     out.split("\n").filter(l => /startup|locked|SQLITE|open turns|Error/.test(l)).slice(0, 12).join("\n"));
@@ -162,7 +164,7 @@ function seeded(seed: number): Plan {
 }
 
 describe("one boot lock budget, one clean exit (DESIGN-BOOTWAIT-1025 rev2a)", () => {
-  it("H1: 20 seeded hold/release/retake schedules: every start listens or ends with exit 1 and the plain line, never a raw SQLite error", async () => {
+  async function checkSchedules(checkTiming: boolean) {
     const results: string[] = [];
     let worstTail = 0;
     // fixtures by seed: N=10 or N=1000 owner messages, with or without a restore marker
@@ -170,18 +172,27 @@ describe("one boot lock budget, one clean exit (DESIGN-BOOTWAIT-1025 rev2a)", ()
       const n = seed % 2 ? 10 : 1000; const marker = seed % 4 < 2;
       const r = await run(`h1-${seed}`, seeded(seed), { prepare: file => { addMessages(file, n); if (marker) addMarker(file); } });
       const { waited, swallowed, credit, hidden } = r.observed;
+      expect(Number.isFinite(waited), `seed ${seed}: boot wait observer receipt`).toBe(true);
+      for (const [, , requested] of r.observed.busy) {
+        expect(requested, `seed ${seed}: requested SQLite wait`).toBeGreaterThanOrEqual(0);
+        expect(requested, `seed ${seed}: requested SQLite wait`).toBeLessThanOrEqual(BUDGET_MS);
+      }
       worstTail = Math.max(worstTail, waited - BUDGET_MS);
       // MAIN-RULING n4:15381 option A, made proven by n4:15489: past the deadline each swallowing step may still wait its 1 s floor. Wall ms from the
       // first boot wait to the exit, or (n4:15542) for a start that listens to the end of its last lock wait, is held to budget + 1 s (the step that
       // ends the start) + what each swallowed floor wait the observer saw in THIS run waited past the deadline (<= 1 s each) + 300 ms slack; any
       // excess with no swallowed step is OVER. A run the observer did not date is OVER too. A lock wait after the measured end is HIDDEN.
-      const over = !Number.isFinite(waited) || waited > BUDGET_MS + 1_000 + credit + 300;
+      const over = waited > BUDGET_MS + 1_000 + credit + 300;
       results.push(`${seed}(N=${n}${marker ? ",marker" : ""}):${r.raw ? `RAW code=${r.code}` : r.listened ? "listen" : "exit1"} waited=${waited} swallowed=${swallowed} got=${r.observed.got}${over ? " OVER" : ""}${hidden ? ` HIDDEN=${hidden}` : ""}`);
     }
     console.log(`[boot-harness H1] ${results.join(" ")} largest tail past the budget=${worstTail} ms`);
-    expect(results.filter(r => r.includes("HIDDEN")), results.join(" ")).toEqual([]);
-    expect(results.filter(r => r.includes("RAW") || r.includes("OVER")), results.join(" ")).toEqual([]);
-  }, 1_800_000);
+    expect(results.filter(r => r.includes("RAW")), results.join(" ")).toEqual([]);
+    if (checkTiming) expect(results.filter(r => r.includes("OVER") || r.includes("HIDDEN")), results.join(" ")).toEqual([]);
+  }
+
+  it("H1: 20 seeded hold/release/retake schedules: every start listens or ends with exit 1 and the plain line, never a raw SQLite error",
+    { timeout: 1_800_000 }, () => checkSchedules(false));
+  it("H1: all 20 schedules stay within the boot lock budget", { tags: ["perf-budget"], timeout: 1_800_000 }, () => checkSchedules(true));
 
 
   it("H4: a slow healthy start (budget already spent) meets 300 ms holds at its writes: it waits each out (1 s floor) and listens", async () => {

@@ -1,130 +1,22 @@
-// H68 "Keep an eye on my day" (Sean 11-06): ON by default for the Chief once Gmail or Calendar is connected, after the
+// H68 "Keep an eye on my day" (Sean 11-06): offered to the Chief once Gmail or Calendar is connected, after the
 // first run is finished. Entry point: the real GET /api/connectors/connected on a booted server with a fake broker.
 // Owners: server/day-watch.ts + this file = q1026-small-firstrun; the onboarding flow it must not touch = its own lanes.
 import { childExit, selfKillExit } from "./testing/self-kill.ts";
-import { createServer } from "node:http";
+import { createHash } from "node:crypto";
 import { once } from "node:events";
-import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
-import { FAKE_ENGINE_NAME, launchVerificationServer } from "../scripts/control-murage.ts";
+import { FAKE_ENGINE_NAME } from "../scripts/control-murage.ts";
 import { SETUP_STEPS, emptySetupState } from "../shared/setup.ts";
 import { classifyRoutineOutbound } from "./routine-outbound.ts";
 import { validInstallationMessagePayload } from "./installation-message-validation.ts";
 import { activateInstallation, reviewInstallation } from "./installation-activation.ts";
 import { writeInstallationArchive } from "./installation-archive.ts";
 import { restoreInstallation } from "./installation-restore.ts";
-
-const PROOF = "ab".repeat(32);
-const OWNER = "a".repeat(16);
-const NAME = "Keep an eye on my day";
-const gmail = { gmail: { connected: true, status: "ACTIVE", accounts: [{ id: "acct-a1", alias: "alpha", status: "ACTIVE" }] } };
-const headers = { "x-murage-surface": "desktop", "x-murage-surface-secret": PROOF, "content-type": "application/json" };
-
-type Fixture = Awaited<ReturnType<typeof launchVerificationServer>>;
-interface BrokerOptions { legacyServices?: Record<string, unknown>; workerOnly?: boolean }
-interface Box extends BrokerOptions { fixture: Fixture; broker: ReturnType<typeof createServer>; services: Record<string, unknown>; complete?: boolean; unreadable?: boolean; held?: Array<() => void>; rejectToken?: boolean; fluxUnavailable?: boolean }
-
-async function boot(seedFiles?: Record<string, string>, extraInstrumentation = "", inventory?: Pick<Box, "services" | "complete"> & BrokerOptions): Promise<Box> {
-  const box = { services: {}, complete: true, ...inventory } as Box;
-  const inventoryBody = () => JSON.stringify({ services: box.services, complete: box.complete });
-  box.broker = createServer((req, res) => {
-    res.setHeader("content-type", "application/json");
-    if (req.url?.endsWith("/health")) return void res.end(JSON.stringify({ ready: true }));
-    if (box.workerOnly && req.url?.startsWith("/legacy/v1/connectors?")) {
-      res.statusCode = 410;
-      return void res.end(JSON.stringify({ code: "legacy_broker_retired" }));
-    }
-    if (req.url?.endsWith("/v1/connectors/connected")) {
-      if (req.url.startsWith("/legacy/")) return void res.end(JSON.stringify({ services: box.legacyServices, complete: true }));
-      if (box.fluxUnavailable) { res.statusCode = 404; return void res.end("{}"); }
-      if (box.rejectToken) { res.statusCode = 401; return void res.end("{}"); }
-      // Held: with nothing remembered the server stops waiting at 3 s and the route reads the list as unknown (null).
-      if (box.unreadable) return void (box.held ??= []).push(() => res.end(inventoryBody()));
-      return void res.end(inventoryBody());
-    }
-    res.statusCode = 404; res.end("{}");
-  });
-  await new Promise<void>(resolve => box.broker.listen(0, "127.0.0.1", resolve));
-  const port = (box.broker.address() as { port: number }).port;
-  const moduleUrl = new URL("./composio.ts", import.meta.url).href;
-  box.fixture = await launchVerificationServer(process.env, undefined, { seedFiles, env: { MURAGE_COMPANION_TOKEN: "c".repeat(64) }, instrumentationSource: `
-    ${extraInstrumentation /* first: counted-fs copies node:fs when composio.ts loads below */}
-    process.env.MURAGE_DEV_DESKTOP_SECRET = ${JSON.stringify(PROOF)};
-    process.env.MURAGE_MCP_COMMIT_TOKEN = ${JSON.stringify(PROOF)};
-    const { primeBrokerReadiness, noteConnectorUse } = await import(${JSON.stringify(moduleUrl)});
-    ${box.workerOnly ? "" : `
-      process.env.MURAGE_FLUX_COMPOSIO_BROKER_URL = "http://127.0.0.1:${port}/composio";
-      process.env.MURAGE_FLUX_COMPOSIO_BROKER_TOKEN = ${JSON.stringify("c".repeat(64))};
-      process.env.MURAGE_FLUX_COMPOSIO_OWNER = ${JSON.stringify(OWNER)};
-    `}
-    ${box.legacyServices === undefined ? "" : `
-      process.env.MURAGE_COMPOSIO_BROKER_URL = "http://127.0.0.1:${port}/legacy";
-      process.env.MURAGE_COMPOSIO_BROKER_TOKEN = ${JSON.stringify("d".repeat(64))};
-      process.env.MURAGE_COMPOSIO_LEGACY_CLAIM = '{"state":"${box.workerOnly ? "none" : "conflict"}"}';
-    `}
-    await primeBrokerReadiness();
-    noteConnectorUse();
-  ` });
-  return box;
-}
-
-async function close(box: Box | undefined) {
-  await box?.fixture?.close();
-  await new Promise<void>(resolve => box?.broker ? box.broker.close(() => resolve()) : resolve());
-}
-
-async function api(box: Box, method: string, path: string, body?: unknown) {
-  const response = await fetch(`${box.fixture.info.url}${path}`, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
-  return { status: response.status, body: await response.json().catch(() => ({})) as Record<string, any> };
-}
-
-/** The route the app calls at every start (src/App.tsx preloadConnectedApps), until the broker's list is known. */
-async function readConnected(box: Box, settled = false): Promise<void> {
-  const deadline = Date.now() + (settled ? 30_000 : 8_000);
-  for (;;) {
-    const read = await api(box, "GET", "/api/connectors/connected?force=1");
-    expect(read.status).toBe(200);
-    if ((read.body.known === true && (!settled || read.body.revalidating === false)) || Date.now() > deadline) return;
-    await new Promise(resolve => setTimeout(resolve, 100));
-  }
-}
-
-async function dayWatches(box: Box): Promise<Array<Record<string, any>>> {
-  const listed = await api(box, "GET", "/api/routines");
-  expect(listed.status).toBe(200);
-  return (listed.body.routines as Array<Record<string, any>>).filter(routine => routine.name === NAME);
-}
-
-/** The count once the route's background step has had time to finish. */
-async function settledCount(box: Box): Promise<number> {
-  let last = -1;
-  for (let stable = 0, i = 0; stable < 4 && i < 60; i++) {
-    const now = (await dayWatches(box)).length;
-    stable = now === last ? stable + 1 : 0;
-    last = now;
-    await new Promise(resolve => setTimeout(resolve, 150));
-  }
-  return last;
-}
-
-async function chief(box: Box): Promise<Record<string, any>> {
-  const bots = await api(box, "GET", "/api/bots");
-  return (bots.body.bots as Array<Record<string, any>>).find(bot => bot.chiefOfStaff === true)!;
-}
-
-const notices = (bot: Record<string, any>) => ((bot.messages ?? []) as Array<{ text?: string }>).filter(message => /keep an eye on your day/i.test(message.text ?? ""));
-
-/** Finish the first run the way a person can: pass over every step and keep backups off. */
-async function finishFirstRun(box: Box): Promise<void> {
-  expect((await api(box, "GET", "/api/setup")).status).toBe(200);
-  for (const step of SETUP_STEPS) expect((await api(box, "POST", "/api/setup/skip", { step })).status).toBe(200);
-  expect((await api(box, "POST", "/api/setup/backup", { choice: "off" })).status).toBe(200);
-  const view = await api(box, "GET", "/api/setup");
-  expect(view.body.complete, "setup: the first run must be finished before the rows run").toBe(true);
-}
+import { NAME, gmail, work, type Fixture, type BrokerOptions, type Box, boot, close, api, readConnected, turnOnWatch, dayWatches, settledCount, chief, notices, finishFirstRun, CRASH_AFTER_ROUTINE_SAVED } from "./testing/day-watch-fixture.ts";
 
 describe("H68 a fresh install that finished its first run", () => {
   let box: Box;
@@ -137,16 +29,18 @@ describe("H68 a fresh install that finished its first run", () => {
     expect(await settledCount(box)).toBe(0);
   });
 
-  it("W2 Gmail becomes connected: one enabled 07:00 routine for the Chief, one notice, no run", async () => {
+  it("W2 Gmail becomes connected and the owner agrees: one enabled 08:00 routine for the Chief, one notice, no run", async () => {
     box.services = gmail;
     await readConnected(box);
+    await turnOnWatch(box);
     expect(await settledCount(box)).toBe(1);
     const [routine] = await dayWatches(box);
     const owner = await chief(box);
-    expect(routine).toMatchObject({ botId: owner.id, enabled: true, schedule: { type: "daily", time: "07:00" } });
+    expect(routine).toMatchObject({ botId: owner.id, enabled: true, schedule: { type: "daily", time: "08:00", weekdays: [0, 1, 2, 3, 4, 5, 6] } });
     const runs = (await api(box, "GET", "/api/routines")).body.runs as Array<{ routineId: string }>;
     expect(runs.filter(run => run.routineId === routine.id)).toEqual([]);
     expect(notices(owner)).toHaveLength(1);
+    expect(notices(owner)[0]).toMatchObject({ text: expect.stringContaining("08:00"), murage: { routineId: routine.id } });
   });
 
   it("W3 read 10 more times and 2 at once: still one routine and one notice", async () => {
@@ -154,6 +48,13 @@ describe("H68 a fresh install that finished its first run", () => {
     await Promise.all([readConnected(box), readConnected(box)]);
     expect(await settledCount(box)).toBe(1);
     expect(notices(await chief(box))).toHaveLength(1);
+  });
+
+  it("A8 stopping the announced brief survives another connection", async () => {
+    const [routine] = await dayWatches(box);
+    expect((await api(box, "PATCH", `/api/routines/${routine.id}`, { enabled: false })).status).toBe(200);
+    await readConnected(box);
+    expect(await dayWatches(box)).toMatchObject([{ id: routine.id, enabled: false }]);
   });
 
   it("W4 the owner deletes it: never given again", async () => {
@@ -216,11 +117,12 @@ describe("H68 the second start of a new install", () => {
   }, 180_000);
   afterAll(async () => { await close(box); });
 
-  it("W8 setup.json is on disk now, but the boot record says new: Gmail connected makes the routine", async () => {
+  it("W8 setup.json is on disk now, but the boot record says new: Gmail connected offers the routine", async () => {
     await api(box, "POST", "/api/setup/backup", { choice: "off" });
     expect((await api(box, "GET", "/api/setup")).body.complete, "setup: finished").toBe(true);
     box.services = gmail;
     await readConnected(box);
+    await turnOnWatch(box);
     expect(await settledCount(box)).toBe(1);
   });
 });
@@ -230,14 +132,15 @@ describe("H68 an owner routine that shares the name is never taken over (Astra p
   beforeAll(async () => { box = await boot(); await finishFirstRun(box); }, 180_000);
   afterAll(async () => { await close(box); });
 
-  it("W9 the owner already has a routine called Keep an eye on my day: H68 makes its own enabled 07:00 brief beside it", async () => {
+  it("W9 the owner already has a routine called Keep an eye on my day: H68 makes its own enabled 08:00 brief beside it", async () => {
     const owner = await chief(box);
     const made = await api(box, "POST", "/api/routines", { botId: owner.id, name: NAME, prompt: "A short note on my day.", schedule: { type: "daily", time: "09:30", weekdays: [1, 2, 3, 4, 5] } });
     expect(made.status, "setup: the owner's own routine").toBe(201);
     box.services = gmail;
     await readConnected(box);
     await readConnected(box);
-    expect((await dayWatches(box)).filter(routine => routine.enabled === true && routine.schedule?.time === "07:00")).toHaveLength(1);
+    await turnOnWatch(box);
+    expect((await dayWatches(box)).filter(routine => routine.enabled === true && routine.schedule?.time === "08:00")).toHaveLength(1);
     expect(await settledCount(box)).toBe(2);
     expect(notices(await chief(box))).toHaveLength(1);
   });
@@ -259,37 +162,19 @@ describe("H68 an owner routine with exactly H68's name, prompt and time is never
   }, 240_000);
   afterAll(async () => { await close(box); });
 
-  it("W9b the owner's own copy of the brief, named Keep an eye on my day at 07:00 every day: H68 still makes its own", async () => {
+  it("W9b the owner's own copy of the brief, named Keep an eye on my day at 08:00 every day: H68 still makes its own", async () => {
     const owner = await chief(box);
-    const mine = await api(box, "POST", "/api/routines", { botId: owner.id, name: NAME, prompt: briefPrompt, schedule: { type: "daily", time: "07:00", weekdays: [0, 1, 2, 3, 4, 5, 6] } });
+    const mine = await api(box, "POST", "/api/routines", { botId: owner.id, name: NAME, prompt: briefPrompt, schedule: { type: "daily", time: "08:00", weekdays: [0, 1, 2, 3, 4, 5, 6] } });
     expect(mine.status, "setup: the owner's own routine").toBe(201);
     box.services = gmail;
     await readConnected(box);
     await readConnected(box);
+    await turnOnWatch(box);
     expect(await settledCount(box)).toBe(2);
+    expect((await dayWatches(box)).map(r => r.schedule)).toEqual(Array(2).fill({ type: "daily", time: "08:00", weekdays: [0, 1, 2, 3, 4, 5, 6] }));
     expect(notices(await chief(box))).toHaveLength(1);
   });
 });
-
-/** A real crash at the worst moment: once the flag file is in the data folder, the server is killed the instant the
- *  routine journal line holding this routine is fsynced, before anything after the create can run. Fires once. */
-const CRASH_AFTER_ROUTINE_SAVED = `
-    const fs = (await import("node:fs")).default;
-    const { syncBuiltinESMExports } = await import("node:module");
-    const flag = process.env.MURAGE_DATA_DIR + "/crash-after-day-watch";
-    const { writeSync, fsyncSync } = fs;
-    let armed = false;
-    fs.writeSync = function (fd, data, ...rest) {
-      const written = writeSync(fd, data, ...rest);
-      if (fs.existsSync(flag) && Buffer.from(typeof data === "string" ? data : data.buffer ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength) : []).toString().includes(${JSON.stringify(NAME)})) armed = true;
-      return written;
-    };
-    fs.fsyncSync = function (fd) {
-      fsyncSync(fd);
-      if (armed) { fs.rmSync(flag); process.kill(process.pid, "SIGKILL"); }
-    };
-    syncBuiltinESMExports();
-`;
 
 describe("H68 the server dies right after the routine is saved, then starts again (Astra pre-check pass 3 High)", () => {
   let box: Box;
@@ -297,9 +182,10 @@ describe("H68 the server dies right after the routine is saved, then starts agai
   afterAll(async () => { await close(box); });
 
   it("W11 killed after the routine reached disk, restarted, read again: still one routine", async () => {
-    writeFileSync(join(box.fixture.info.dataDir, "crash-after-day-watch"), "");
     box.services = gmail;
-    await readConnected(box).catch(() => undefined);
+    await readConnected(box);
+    writeFileSync(join(box.fixture.info.dataDir, "crash-after-day-watch"), "");
+    await api(box, "POST", "/api/routines/day-watch", { threadId: (await chief(box)).threadId, choice: "turn-on" }).catch(() => undefined);
     const child = box.fixture.child;
     for (let i = 0; i < 100 && child.exitCode === null && child.signalCode === null; i++) await new Promise(resolve => setTimeout(resolve, 100));
     expect(childExit(child), "setup: the server was killed right after the routine was saved").toEqual(selfKillExit);
@@ -319,6 +205,7 @@ describe("H68 the owner deletes it, then the server starts again (design 6.5 W4,
   it("W12 deleted, read again, restarted, read again: never given again", async () => {
     box.services = gmail;
     await readConnected(box);
+    await turnOnWatch(box);
     expect(await settledCount(box)).toBe(1);
     const [routine] = await dayWatches(box);
     expect((await api(box, "DELETE", `/api/routines/${routine.id}`)).status).toBe(200);
@@ -332,21 +219,25 @@ describe("H68 the owner deletes it, then the server starts again (design 6.5 W4,
 
 describe("H68 the connected list cannot be read, then can (design 6.5 W6)", () => {
   let box: Box;
-  // Held from the start, so no list is ever remembered before the reads under test.
-  beforeAll(async () => { box = await boot(); box.unreadable = true; await finishFirstRun(box); }, 180_000);
+  beforeAll(async () => {
+    // Setup waits for the full broker request. Keep its inventory unknown without starting a transport backoff.
+    box = await boot(undefined, "", { services: {}, unreadable: "missing" });
+    await finishFirstRun(box);
+    box.unreadable = true;
+  }, 180_000);
   afterAll(async () => { await close(box); });
 
   it("W6b the broker's list is unreadable while Gmail is connected: nothing; readable at the next read: the routine", async () => {
     box.services = gmail;
-    for (let i = 0; i < 2; i++) await api(box, "GET", "/api/connectors/connected?force=1");
+    const read = () => api(box, "GET", "/api/connectors/connected?force=1");
+    for (let i = 0; i < 2; i++) {
+      expect(await read()).toMatchObject({ status: 200, body: { known: false, revalidating: true } });
+    }
     expect(await settledCount(box)).toBe(0);
     box.unreadable = false;
     for (const answer of box.held?.splice(0) ?? []) answer();
-    let known = false;
-    for (const deadline = Date.now() + 30_000; !known && Date.now() < deadline; await new Promise(resolve => setTimeout(resolve, 250))) {
-      known = (await api(box, "GET", "/api/connectors/connected?force=1")).body.known === true;
-    }
-    expect(known, "setup: the list is readable again").toBe(true);
+    expect(await read()).toMatchObject({ status: 200, body: { known: true, services: { gmail: { connected: true } } } });
+    await turnOnWatch(box);
     expect(await settledCount(box)).toBe(1);
   }, 180_000);
 });
@@ -359,6 +250,7 @@ describe("H68 the routine only tells the owner (design 6.5 W7)", () => {
   it("W7b the routine the route made is not outbound by the production classifier", async () => {
     box.services = gmail;
     await readConnected(box);
+    await turnOnWatch(box);
     expect(await settledCount(box)).toBe(1);
     const [routine] = await dayWatches(box);
     // The routine's own facts only: delivery to the owner's own thread, no write tool mounted (design 6.5, routine-outbound.ts:20).
@@ -377,7 +269,9 @@ describe("H68 the brief was already picked in the first run (design 6.5 W5)", ()
   afterAll(async () => { await close(box); });
 
   it("W13 Gmail connected after the first run made the brief: no second routine, no notice", async () => {
-    const before = (await api(box, "GET", "/api/routines")).body.routines.length;
+    const saved = (await api(box, "GET", "/api/routines")).body.routines;
+    const before = saved.length;
+    expect(saved).toMatchObject([{ schedule: { type: "daily", time: "08:00", weekdays: [0, 1, 2, 3, 4, 5, 6] } }]);
     box.services = gmail;
     for (let i = 0; i < 3; i++) await readConnected(box);
     expect(await settledCount(box)).toBe(0);
@@ -447,6 +341,119 @@ describe("H68d a one-time offer after upgrading", () => {
     return response.status;
   }
 
+  it.each([["Gmail", gmail], ["Calendar", calendar]] as const)("a fresh %s connection waits for the owner's yes", async (_label, services) => {
+    box = await boot();
+    await finishFirstRun(box);
+    box.services = services;
+    await readConnected(box, true);
+    expect(await dayWatches(box)).toEqual([]);
+    expect(await offers(box)).toMatchObject([{ options: ["Turn on", "Not now"] }]);
+    expect(await answer(box, "turn-on")).toBe(200);
+    await box.fixture.restart();
+    expect(await dayWatches(box)).toMatchObject([{ enabled: true, schedule: { time: "08:00" } }]);
+    expect(await offers(box)).toMatchObject([{ answered: "Turn on" }]);
+  }, 180_000);
+
+  // The old automatic path wrote the same notice, routine and setup marker, without the offer.
+  async function legacyDefault(edited = false, instrumentation = "") {
+    const current = await upgraded(gmail, instrumentation);
+    await readConnected(current, true);
+    expect(await answer(current, "turn-on")).toBe(200);
+    await current.fixture.restart(); // creation receipts expire on restart
+    const [routine] = await dayWatches(current);
+    if (edited) {
+      for (const time of ["08:45", "07:00"]) {
+        expect((await api(current, "PATCH", "/api/routines/" + routine!.id, { schedule: { ...routine!.schedule, time } })).status).toBe(200);
+      }
+    }
+    await current.fixture.stop();
+    const dir = current.fixture.info.dataDir;
+    const db = new DatabaseSync(join(dir, "messages.db"));
+    try { db.prepare("DELETE FROM messages WHERE id = ?").run(offerId); }
+    finally { db.close(); }
+    // The automatic default ran at 07:00. New briefs start at 08:00.
+    const saved = join(dir, "routines.json");
+    const store = JSON.parse(readFileSync(saved, "utf8"));
+    store.routines.find((row: { id: string }) => row.id === routine!.id).schedule.time = "07:00";
+    writeFileSync(saved, JSON.stringify(store));
+    writeFileSync(join(dir, "day-watch.json"), JSON.stringify({ preexisting: false }));
+    return { current, routine: routine! };
+  }
+
+  it("pauses a recovered automatic watch when the crash preceded its notice", async () => {
+    const current = await upgraded(gmail);
+    const { id: botId, threadId } = await chief(current);
+    await current.fixture.stop();
+    const dir = current.fixture.info.dataDir;
+    const setup = join(dir, "setup.json");
+    writeFileSync(setup, JSON.stringify({ ...JSON.parse(readFileSync(setup, "utf8")), briefRoutineId: "day-watch-pending" }));
+    writeFileSync(join(dir, "day-watch.json"), JSON.stringify({ preexisting: false }));
+    const { RoutineManager } = await import("./routines.ts");
+    const manager = new RoutineManager({ file: join(dir, "routines.json"), botState: () => "ready", createTask: () => null, startTurn: async () => { throw Error("unexpected turn"); } });
+    const routine = manager.create({
+      name: NAME, prompt: "Check my morning", target: "bot", botId, runOn: "ember", enabled: true,
+      schedule: { type: "daily", time: "07:00", weekdays: [0, 1, 2, 3, 4, 5, 6] },
+    }, {
+      requestId: "day-watch-" + botId, messageId: "day-watch-notice", botId, threadId, action: "create", fingerprintVersion: 1,
+      fingerprint: createHash("sha256").update(JSON.stringify(["day-watch", botId, NAME, "07:00"])).digest("hex"),
+    });
+    manager.stop();
+    await current.fixture.restart();
+    expect(JSON.parse(readFileSync(setup, "utf8")).briefRoutineId).toBe(routine.id);
+    expect(await dayWatches(current)).toMatchObject([{ id: routine.id, enabled: false, nextRunAt: null }]);
+    await current.fixture.restart();
+    expect(await offers(current)).toMatchObject([{ options: ["Yes, keep it", "No, stop it"] }]);
+  }, 180_000);
+
+  it("leaves a previously edited default alone even if it is back at 07:00", async () => {
+    const { current, routine } = await legacyDefault(true);
+    await current.fixture.restart();
+    expect(await dayWatches(current)).toMatchObject([{ id: routine.id, enabled: true, schedule: { time: "07:00" } }]);
+    expect(await offers(current)).toEqual([]);
+  }, 180_000);
+
+  it("a stale yes cannot undo an edit made after the pause", async () => {
+    const { current, routine } = await legacyDefault();
+    await current.fixture.restart();
+    expect((await api(current, "PATCH", "/api/routines/" + routine.id, { prompt: "Just my notes." })).status).toBe(200);
+    await current.fixture.restart();
+    expect(await answer(current, "turn-on")).toBe(409);
+    expect(await dayWatches(current)).toMatchObject([{ id: routine.id, enabled: false, prompt: "Just my notes." }]);
+  }, 180_000);
+
+  it("a crash after resume settles the original question on restart", async () => {
+    const { current, routine } = await legacyDefault(false, CRASH_AFTER_ROUTINE_SAVED);
+    await current.fixture.restart();
+    const child = current.fixture.child;
+    writeFileSync(join(current.fixture.info.dataDir, "crash-after-day-watch"), "");
+    await answer(current, "turn-on").catch(() => undefined);
+    expect(await waitForCrash(child)).toEqual(selfKillExit);
+    await current.fixture.restart();
+    expect(await dayWatches(current)).toMatchObject([{ id: routine.id, enabled: true }]);
+    expect(await offers(current)).toMatchObject([{ answered: "Yes, keep it", options: [] }]);
+  }, 180_000);
+
+  it.each(["turn-on", "not-now"] as const)("pauses the old default at boot and asks once until %s", async choice => {
+    const { current, routine } = await legacyDefault();
+    await current.fixture.restart();
+    expect(await dayWatches(current)).toMatchObject([{ id: routine.id, enabled: false, nextRunAt: null }]);
+    await current.fixture.restart();
+    await readConnected(current);
+    expect(await offers(current)).toMatchObject([{
+      title: "Shall I keep writing your morning note at 7:00?", options: ["Yes, keep it", "No, stop it"],
+    }]);
+    expect(await answer(current, "turn-on", { unsigned: true })).toBe(404);
+    expect(await answer(current, "turn-on", { threadId: "other" })).toBe(404);
+    expect(await dayWatches(current)).toMatchObject([{ id: routine.id, enabled: false }]);
+    expect(await answer(current, choice)).toBe(200);
+    await current.fixture.restart();
+    const keep = choice === "turn-on";
+    expect(await answer(current, choice)).toBe(200);
+    expect(await answer(current, keep ? "not-now" : "turn-on")).toBe(409);
+    expect(await dayWatches(current)).toMatchObject([{ id: routine.id, enabled: keep, prompt: routine.prompt, nextRunAt: keep ? expect.any(Number) : null }]);
+    expect(await offers(current)).toMatchObject([{ answered: keep ? "Yes, keep it" : "No, stop it", options: [] }]);
+  }, 180_000);
+
   it.each([["Gmail", gmail], ["Calendar", calendar]] as const)("D1 %s offers once across reads and a restart without creating or running a routine", async (_name, apps) => {
     const box = await upgraded(apps);
     await Promise.all([readConnected(box), readConnected(box)]);
@@ -459,7 +466,38 @@ describe("H68d a one-time offer after upgrading", () => {
     });
   }, 180_000);
 
-  it("D2 only the signed owner on the matching Chief thread can turn on the 07:00 routine", async () => {
+  it("Turn on after a failed routine save still works on the same offer after restart", async () => {
+    const current = await upgraded(gmail);
+    await readConnected(current);
+    const dir = join(current.fixture.info.dataDir, "events", "routine-runs");
+    if (existsSync(dir)) renameSync(dir, dir + ".saved");
+    writeFileSync(dir, "blocked");
+    const threadId = (await chief(current)).threadId;
+    try {
+      const result = await api(current, "POST", "/api/routines/day-watch", { threadId, choice: "turn-on" });
+      expect.soft(result.body.error).toBe("This routine isn't set up yet. Try again.");
+      expect.soft(notices(await chief(current))).toHaveLength(0);
+    } finally {
+      rmSync(dir);
+      if (existsSync(dir + ".saved")) renameSync(dir + ".saved", dir);
+    }
+    await current.fixture.restart();
+    expect(await dayWatches(current)).toEqual([]);
+    expect(await offers(current)).toMatchObject([{ options: ["Turn on", "Not now"] }]);
+    expect(await answer(current, "turn-on")).toBe(200);
+    expect(await dayWatches(current)).toMatchObject([{ enabled: true }]);
+    expect(notices(await chief(current))).toHaveLength(1);
+  }, 120_000);
+
+  it("ready-made turn-on says when and which balance before the first run", async () => {
+    const current = await upgraded(gmail);
+    await readConnected(current);
+    const result = await api(current, "POST", "/api/routines/day-watch", { threadId: (await chief(current)).threadId, choice: "turn-on" });
+    expect(result.body).toMatchObject({ nextRunAt: expect.any(Number), billing: expect.stringMatching(/^(unknown|own-key|own-subscription|flux)$/) });
+    expect(result.body.nextRunAt).toBe((await dayWatches(current))[0]!.nextRunAt);
+  }, 90000);
+
+  it("D2 only the signed owner on the matching Chief thread can turn on the 08:00 routine", async () => {
     const box = await upgraded(gmail);
     const beforeOffer = await answer(box, "turn-on");
     await readConnected(box);
@@ -472,7 +510,7 @@ describe("H68d a one-time offer after upgrading", () => {
     expect({
       routines: await dayWatches(box), runs: routineList.body.runs, before, beforeOffer, badChoice, unsigned, wrongThread, first, second, offers: await offers(box),
     }).toMatchObject({
-      routines: [{ botId: (await chief(box)).id, enabled: true, schedule: { type: "daily", time: "07:00" } }],
+      routines: [{ botId: (await chief(box)).id, enabled: true, schedule: { type: "daily", time: "08:00", weekdays: [0, 1, 2, 3, 4, 5, 6] } }],
       runs: [], before: 0, beforeOffer: 404, badChoice: 400, unsigned: 404, wrongThread: 404, first: 200, second: 200, offers: [{ answered: "Turn on", options: [] }],
     });
   }, 180_000);
@@ -507,15 +545,17 @@ describe("H68d a one-time offer after upgrading", () => {
     });
   }, 180_000);
 
-  it("D5 first successful inventory empty: a later connection gets the existing default, without an upgrade offer", async () => {
+  it("D5 first successful inventory empty: a later connection still needs a yes", async () => {
     const box = await upgraded({});
     await readConnected(box);
     const before = { offers: await offers(box), routines: await dayWatches(box) };
     box.services = gmail;
     await readConnected(box);
     expect({ before, offers: await offers(box), count: await settledCount(box) }).toMatchObject({
-      before: { offers: [], routines: [] }, offers: [], count: 1,
+      before: { offers: [], routines: [] }, offers: [{ options: ["Turn on", "Not now"] }], count: 0,
     });
+    await turnOnWatch(box);
+    expect(await settledCount(box)).toBe(1);
   }, 180_000);
 
   it.each([["unknown", false], ["cached empty", true]] as const)("D6 %s inventory leaves the upgrade undecided until a connected app is known", async (_name, known) => {
@@ -554,9 +594,12 @@ describe("H68d a one-time offer after upgrading", () => {
     const box = await upgraded(gmail, `
       const fs = (await import("node:fs")).default;
       const { syncBuiltinESMExports } = await import("node:module");
+      const { join } = await import("node:path");
+      const { dataDirLeasePaths } = await import(${JSON.stringify(new URL("./data-dir-lease.ts", import.meta.url).href)});
+      const dir = dataDirLeasePaths(process.env.MURAGE_DATA_DIR).canonicalDataDir;
       const { renameSync } = fs;
-      const marker = (await import("node:path")).join(process.env.MURAGE_DATA_DIR, "day-watch.json");
-      const flag = process.env.MURAGE_DATA_DIR + "/crash-after-day-watch-offer";
+      const marker = join(dir, "day-watch.json");
+      const flag = join(dir, "crash-after-day-watch-offer");
       fs.renameSync = function (from, to) {
         const cutting = to === marker && fs.existsSync(flag) && JSON.parse(fs.readFileSync(from, "utf8")).offeredThreadId;
         if (!cutting || ${JSON.stringify(stage)} === "after") renameSync(from, to);
@@ -572,6 +615,7 @@ describe("H68d a one-time offer after upgrading", () => {
     await readConnected(box).catch(() => undefined);
     const killed = await waitForCrash(child);
     expect(existsSync(join(box.fixture.info.dataDir, "crash-after-day-watch-offer"))).toBe(false);
+    expect(Boolean(JSON.parse(readFileSync(join(box.fixture.info.dataDir, "day-watch.json"), "utf8")).offeredThreadId)).toBe(stage === "after");
     await box.fixture.restart();
     await readConnected(box);
     expect({ killed, offers: await offers(box), routines: await dayWatches(box) }).toMatchObject({
@@ -625,11 +669,15 @@ describe("H68d a one-time offer after upgrading", () => {
     });
   }, 180_000);
 
-  it.each([false, true])("D12 a different connector owner's existing account requires consent (previous token rejected: %s)", async (rejected) => {
+  it.each([
+    { rejected: false, withoutOwnerProof: false },
+    { rejected: true, withoutOwnerProof: false },
+    { rejected: true, withoutOwnerProof: true },
+  ])("D12 a different connector owner's existing account requires consent (previous token rejected: $rejected, without owner proof: $withoutOwnerProof)", async ({ rejected, withoutOwnerProof }) => {
     const box = await upgraded({}, `
       const { applyManagedBrokerMessage } = await import(${JSON.stringify(new URL("./composio.ts", import.meta.url).href)});
       process.once("message", message => process.send(applyManagedBrokerMessage(message)));
-    `);
+    `, true, { withoutOwnerProof });
     await readConnected(box, true);
     const dataDir = box.fixture.info.dataDir;
     const inventoryFile = join(dataDir, "connected-apps-inventory.json");
@@ -653,7 +701,8 @@ describe("H68d a one-time offer after upgrading", () => {
     await readConnected(box, true);
     const after = JSON.parse(readFileSync(inventoryFile, "utf8"));
     expect(after.owner).not.toBe(before.owner);
-    expect(after.scope === before.scope).toBe(rejected);
+    // Only a replacement without previous owner proof rekeys the old list after a rejection.
+    expect(after.scope === before.scope).toBe(rejected && withoutOwnerProof);
     expect(after.services.gmail.connected).toBe(true);
     expect({ offers: await offers(box), routines: await dayWatches(box) }).toMatchObject({
       offers: [{ options: ["Turn on", "Not now"] }], routines: [],
@@ -693,6 +742,56 @@ describe("H68d a one-time offer after upgrading", () => {
     expect(Object.keys(read.body.services)).toEqual([]);
   }
 
+  it("keeps a generated paper and its recorded decision through restore and forgets the deleted Chief's paper", async () => {
+    const box = await upgraded(gmail, `process.env.FAKE_CLAUDE_ONE_SHOT_TEXT = JSON.stringify({
+      advice: "Review quantities.", cards: [{record: 1, recommendation: "Confirm the order."}]
+    });`, true, { answer: () => ({ messages: [{ messageId: "order", subject: "Ceramic order" }] }) });
+    const former = await chief(box);
+    const dir = box.fixture.info.dataDir;
+    const { briefRoot } = await import("./morning-brief.ts");
+    const { BriefTracker, ending } = await import("./brief-tracker.ts");
+    const install = await api(box, "POST", "/api/routines", { readyMade: "morning-brief", sources: work });
+    const start = await api(box, "POST", "/api/routines/" + install.body.routine.id + "/run");
+    const read = async () => (await api(box, "GET", "/api/routines")).body.runs.find((r: any) => r.id === start.body.run.id);
+    await expect.poll(async () => (await read()).status, { timeout: 60000 }).toMatch(/^(failed|completed)$/);
+    const paperId = (await read()).paperId;
+    expect(paperId).toBeTruthy();
+    const paper = join(briefRoot(dir, former.id), paperId + ".html");
+    const tracker = new BriefTracker(dir, former.id);
+    let id: string;
+    try { expect(tracker.open()).toEqual([]); id = JSON.parse(String(tracker.build(paperId)?.data)).cards[0].id; } finally { tracker.close(); }
+    const text = ["Morning brief answers", "Build: " + paperId, "DONE", "- 1. Ceramic order [" + id + "]", ending].join("\n");
+    const paste = () => api(box, "POST", "/api/bots/" + former.id + "/messages", { text, threadId: former.threadId });
+    expect((await paste()).body.report).toContain("1. Done");
+    const configPath = join(dir, "config.json");
+    const verification = JSON.parse(readFileSync(configPath, "utf8")).instances.verification;
+    const instances = await api(box, "GET", "/api/instances");
+    const model = instances.body.instances.find((entry: { instanceId: string }) => entry.instanceId === "verification").models.options[0].id;
+    const added = await api(box, "POST", "/api/bots", { name: "Replacement", modelSelection: { instanceId: "verification", model } });
+    expect(added.status).toBe(201);
+    await withRestored(box, async () => {
+      expect(readFileSync(paper, "utf8")).toContain("Ceramic order");
+      expect((await paste()).body.replay).toBe(true);
+      const restored = new BriefTracker(dir, former.id);
+      try { expect(restored.show(id)?.status).toBe("done"); } finally { restored.close(); }
+      // Restore removes custom engine paths. Reconnect the practice engine before handing over the Chief.
+      await box.fixture.stop();
+      const config = JSON.parse(readFileSync(configPath, "utf8"));
+      config.instances.verification = verification;
+      writeFileSync(configPath, JSON.stringify(config));
+      await box.fixture.restart();
+      const preview = await api(box, "GET", "/api/chief-transfer/preview?from=" + former.id + "&to=" + added.body.bot.id);
+      expect((await api(box, "POST", "/api/chief-transfer", { fence: preview.body.fence, move: [] })).status).toBe(200);
+      expect((await api(box, "DELETE", "/api/bots/" + former.id)).status).toBe(200);
+      expect(existsSync(paper)).toBe(false);
+      const after = new BriefTracker(dir, former.id);
+      try {
+        expect(after.show(id)).toBeUndefined();
+        expect(after.latest()).toBeUndefined();
+      } finally { after.close(); }
+    });
+  }, 180_000);
+
   it("D13 a real backup restore preserves Not now through a connector reconnect", async () => {
     const box = await upgraded(gmail);
     await readConnected(box, true);
@@ -715,8 +814,9 @@ describe("H68d a one-time offer after upgrading", () => {
       const fs = (await import("node:fs")).default;
       const { syncBuiltinESMExports } = await import("node:module");
       const { join } = await import("node:path");
+      const { dataDirLeasePaths } = await import(${JSON.stringify(new URL("./data-dir-lease.ts", import.meta.url).href)});
       const { renameSync } = fs;
-      const dir = process.env.MURAGE_DATA_DIR;
+      const dir = dataDirLeasePaths(process.env.MURAGE_DATA_DIR).canonicalDataDir;
       fs.renameSync = function (from, to) {
         if (to === join(dir, "setup.json") && fs.existsSync(join(dir, "fail-brief-marker"))) {
           const id = JSON.parse(fs.readFileSync(from, "utf8")).briefRoutineId;
@@ -742,6 +842,11 @@ describe("H68d a one-time offer after upgrading", () => {
       expect(await offers(box)).toMatchObject([{ options: ["Turn on", "Not now"] }]);
       if (fault === "marker") rmSync(failMarker);
       else db.exec("DROP TRIGGER day_watch_answer_fault");
+      if (fault === "marker") {
+        const retry = await api(box, "POST", "/api/setup/routine", { template: "brief" });
+        expect(retry.status).toBe(409);
+        expect((await api(box, "GET", "/api/routines")).body.routines).toMatchObject([{ id: routine.id }]);
+      }
       const decline = await answer(box, "not-now");
       expect({ decline, pid: box.fixture.info.pid, routines: await dayWatches(box), offers: await offers(box) }).toMatchObject({
         decline: 409, pid, routines: [{ enabled: true }], offers: [{ options: ["Turn on", "Not now"] }],
@@ -857,7 +962,7 @@ describe("H68d a one-time offer after upgrading", () => {
     expect(await dayWatches(box), "missing primary token cannot authorize the Worker inventory").toEqual([]);
   }, 180_000);
 
-  it("D20 the signed owner can turn on the 07:00 routine after the fallback offer", async () => {
+  it("D20 the signed owner can turn on the 08:00 routine after the fallback offer", async () => {
     const box = await upgraded({}, "", true, { legacyServices: gmail });
     await readFallbackAfterEmpty(box);
     const owner = await chief(box);
@@ -867,7 +972,7 @@ describe("H68d a one-time offer after upgrading", () => {
     const routines = await dayWatches(box);
     expect({ status, choices, before, count: routines.length, routines, offers: await offers(box) }).toMatchObject({
       status: 200, choices: [{ options: ["Turn on", "Not now"] }], before: [], count: 1,
-      routines: [{ botId: owner.id, enabled: true, schedule: { type: "daily", time: "07:00" } }],
+      routines: [{ botId: owner.id, enabled: true, schedule: { type: "daily", time: "08:00", weekdays: [0, 1, 2, 3, 4, 5, 6] } }],
       offers: [{ answered: "Turn on", options: [] }],
     });
   }, 180_000);
@@ -960,13 +1065,33 @@ describe("H68d a one-time offer after upgrading", () => {
     }
   }, 180_000);
 
-  it.each(["legacy", "flux"])("live %s inventory keeps the default on a cached first-run read", async (broker) => {
+  it.each(["legacy", "flux"])("live %s inventory offers the default on a cached first-run read", async (broker) => {
     const workerOnly = broker === "legacy";
     box = await boot(undefined, workerOnly ? "" : `process.env.MURAGE_COMPOSIO_LEGACY_BROKER_UNTIL = "2020-01-01T00:00:00Z";`,
       { services: gmail, workerOnly, legacyServices: gmail });
     await finishFirstRun(box);
     const panel = await api(box, "GET", "/api/connectors/connected");
     expect(panel.body).toMatchObject({ broker, known: true, services: { gmail: { connected: true } } });
-    expect(await dayWatches(box)).toMatchObject([{ enabled: true, schedule: { type: "daily", time: "07:00" } }]);
+    await turnOnWatch(box);
+    expect(await dayWatches(box)).toMatchObject([{ enabled: true, schedule: { type: "daily", time: "08:00", weekdays: [0, 1, 2, 3, 4, 5, 6] } }]);
   }, 180_000);
 });
+
+it("A8 setup crash after saving a brief cannot schedule another on connection", async () => {
+  const box = await boot(undefined, CRASH_AFTER_ROUTINE_SAVED.replace(NAME, "Morning brief"));
+  try {
+    await finishFirstRun(box);
+    writeFileSync(join(box.fixture.info.dataDir, "crash-after-day-watch"), "");
+    await api(box, "POST", "/api/setup/routine", { template: "brief" }).catch(() => undefined);
+    const child = box.fixture.child;
+    for (let i = 0; i < 100 && child.exitCode === null && child.signalCode === null; i++) await new Promise(resolve => setTimeout(resolve, 100));
+    expect(childExit(child)).toEqual(selfKillExit);
+    expect(existsSync(join(box.fixture.info.dataDir, "crash-after-day-watch"))).toBe(false);
+    await box.fixture.restart();
+    expect((await api(box, "GET", "/api/routines")).body.routines).toMatchObject([{ name: "Morning brief" }]);
+    box.services = gmail;
+    await readConnected(box);
+    expect(await settledCount(box)).toBe(0);
+    expect((await api(box, "GET", "/api/routines")).body.routines).toMatchObject([{ name: "Morning brief" }]);
+  } finally { await close(box); }
+}, 180_000);

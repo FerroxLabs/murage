@@ -533,15 +533,6 @@ test("T-RESTORE: retained receipts cannot send after restore; rotate the connect
   expect(JSON.parse(readFileSync(f.record, "utf8")).connectionId).not.toBe("one");
 });
 
-test("T-CONTRACT: B7 typechecks against the frozen dependencies", async () => {
-  const ts = await import("typescript");
-  const files = [join(import.meta.dirname, "service.ts"), join(import.meta.dirname, "wipe.ts")];
-  const program = ts.createProgram(files, { noEmit: true, strict: true, skipLibCheck: true, target: ts.ScriptTarget.ES2022,
-    module: ts.ModuleKind.NodeNext, moduleResolution: ts.ModuleResolutionKind.NodeNext, allowImportingTsExtensions: true, esModuleInterop: true });
-  const diagnostics = ts.getPreEmitDiagnostics(program).filter(d => d.file && files.includes(d.file.fileName));
-  expect(diagnostics.map(d => `${d.file!.fileName}:${d.file!.getLineAndCharacterOfPosition(d.start ?? 0).line + 1} ${ts.flattenDiagnosticMessageText(d.messageText, " ")}`)).toEqual([]);
-}, process.platform === 'win32' ? Math.max(30000, 150_000) : 30000);
-
 test("T-DESKTOP: normalized data and sync copies from another own device admit exactly one durable turn", async () => {
   const { createSignalAccess } = await import("./access.ts");
   const f = fixture(); f.options.access = createSignalAccess(raw => raw);

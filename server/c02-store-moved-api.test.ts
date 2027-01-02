@@ -7,7 +7,7 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { randomBytes } from 'node:crypto';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import { fakeEngineServerArgs } from './testing/fake-engine-server.ts';
@@ -40,7 +40,7 @@ beforeAll(async () => {
   writeFileSync(key('.murage/config.json'), JSON.stringify({ defaultModel: { instanceId: 'fixture', model: 'fake-acp-model' }, instances: { fixture: engine, asksOnPrompt: { ...engine, environment: { ...engine.environment, FAKE_ACP_TRUST_ON_PROMPT: '1' } }, heldAsk: { ...engine, environment: { ...engine.environment, FAKE_ACP_REQUEST_GATE: key('level-lowered-ask') } }, heldAskMoved: { ...engine, environment: { ...engine.environment, FAKE_ACP_REQUEST_GATE: key('folder-moved-ask') } }, heldAskAuthReject: { ...engine, environment: { ...engine.environment, FAKE_ACP_REQUEST_GATE: key('authority-only-ask-reject') } }, heldAskAuthTrust: { ...engine, environment: { ...engine.environment, FAKE_ACP_REQUEST_GATE: key('authority-only-ask-trust') } }, engineDecline: { ...engine, environment: { ...engine.environment, FAKE_ACP_TRUST_DECLINE_FILE: key('.fuigo/trusted_folders.toml'), FAKE_ACP_TRUST_DECLINE_KEY: key('engine-file-only') } } } }));
   const port = await freePortBlock([0, 1]); base = `http://127.0.0.1:${port}`;
   const [importFlag, fakeEnginePreload, entry] = fakeEngineServerArgs(join(serverDir, 'index.ts'));
-  child = spawn(process.execPath, [importFlag, fakeEnginePreload, '--import', preload, entry], { cwd: join(serverDir, '..'), windowsHide: true,
+  child = spawn(process.execPath, [importFlag, fakeEnginePreload, '--import', pathToFileURL(preload).href, entry], { cwd: join(serverDir, '..'), windowsHide: true,
     env: { PATH: process.env.PATH, HOME: root, USERPROFILE: root, NODE_ENV: 'test', MURAGE_PORT: String(port), MURAGE_WEBHOOK_PORT: String(port + 1), MURAGE_ALLOW_DEV_DESKTOP_SECRET: '1', MURAGE_ACP_POOL: '1', MURAGE_COMPANION_TOKEN: randomBytes(32).toString('hex'), C02_CUT_FILE: cutFile(), C02_POST_SPAWN_FILE: postFile(), C02_AFTER_PROMPT_FILE: afterFile() }, stdio: ['ignore', 'pipe', 'pipe'] });
   child.stdout?.on('data', bytes => { output += bytes; }); child.stderr?.on('data', bytes => { output += bytes; });
   const deadline = Date.now() + 30_000;

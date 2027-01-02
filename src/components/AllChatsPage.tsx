@@ -491,7 +491,7 @@ export function AllChatsView(props: AllChatsViewProps) {
               <Field type="date" icon={CalendarDays} label="From date" className="w-auto" value={chatDateValue(filters.dateFrom)} onChange={event => set({ dateFrom: chatDateInput(event.target.value) })} />
               <Field type="date" icon={CalendarDays} label="Through date" className="w-auto" value={chatDateValue(filters.dateTo, true)} onChange={event => set({ dateTo: chatDateInput(event.target.value, true) })} />
             </>}
-            <div className="min-w-0 @min-[900px]/lk-page:ms-2 @max-[520px]/lk-page:basis-full">
+            <div className="min-w-0 @min-[900px]/lk-page:ms-2 @max-[520px]/lk-page:basis-full @max-[520px]/lk-page:py-1">
               <Chips label="Show only">
                 <Chip on={Boolean(filters.pinned)} onClick={() => toggle("pinned")} className="[&>span]:inline-flex [&>span]:items-center [&>span]:gap-1">{t("ux.face-g1c.pinned")}<Pin className="order-first" size={14} aria-hidden="true" /></Chip>
                 <Chip on={Boolean(filters.unread)} onClick={() => toggle("unread")} aria-label={t("ux.face-g1c.unread")} count={props.unreadCount}>{t("ux.face-g1c.unread")}</Chip>

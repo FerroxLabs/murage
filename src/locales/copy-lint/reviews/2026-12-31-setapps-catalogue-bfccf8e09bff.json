@@ -1,0 +1,1455 @@
+{
+  "version": 1,
+  "reviewer": {
+    "kind": "agent",
+    "name": "rv-1027-setappsjoin-astra",
+    "account": "Astra independent review seat for the Connected Apps merge"
+  },
+  "author": "setapps",
+  "date": "2026-12-31",
+  "base": "fcf7374b74246db8f86891732b9e38e1d31c8af1",
+  "scope": "Connected apps catalogue",
+  "strings": {
+    "en:plugins.catalog.intro": {
+      "text": "your bots can read and act in, once Flux Router is connected.",
+      "en": "your bots can read and act in, once Flux Router is connected.",
+      "verdict": "pass"
+    },
+    "en:plugins.catalog.need": {
+      "text": "To add an app you need Flux Router.",
+      "en": "To add an app you need Flux Router.",
+      "verdict": "pass"
+    },
+    "en:plugins.catalog.why": {
+      "text": "Apps connect only through Flux Router. Look through all of them below. Connect Flux Router once and every Connect button works.",
+      "en": "Apps connect only through Flux Router. Look through all of them below. Connect Flux Router once and every Connect button works.",
+      "verdict": "pass"
+    },
+    "en:plugins.catalog.search": {
+      "text": "Search {count}+ apps by name, or say what you need",
+      "en": "Search {count}+ apps by name, or say what you need",
+      "verdict": "pass"
+    },
+    "en:plugins.catalog.all": {
+      "text": "All",
+      "en": "All",
+      "verdict": "pass"
+    },
+    "en:plugins.catalog.connected": {
+      "text": "Connected",
+      "en": "Connected",
+      "verdict": "pass"
+    },
+    "en:plugins.catalog.attention": {
+      "text": "Needs you",
+      "en": "Needs you",
+      "verdict": "pass"
+    },
+    "en:plugins.catalog.disconnected": {
+      "text": "Not connected",
+      "en": "Not connected",
+      "verdict": "pass"
+    },
+    "en:plugins.catalog.byCategory": {
+      "text": "By category",
+      "en": "By category",
+      "verdict": "pass"
+    },
+    "en:plugins.catalog.category": {
+      "text": "Category",
+      "en": "Category",
+      "verdict": "pass"
+    },
+    "en:plugins.catalog.categories": {
+      "text": "All categories",
+      "en": "All categories",
+      "verdict": "pass"
+    },
+    "en:plugins.catalog.clear": {
+      "text": "Clear",
+      "en": "Clear",
+      "verdict": "pass"
+    },
+    "en:plugins.catalog.mail": {
+      "text": "Mail and calendar",
+      "en": "Mail and calendar",
+      "verdict": "pass"
+    },
+    "en:plugins.catalog.files": {
+      "text": "Files and notes",
+      "en": "Files and notes",
+      "verdict": "pass"
+    },
+    "en:plugins.catalog.chat": {
+      "text": "Chat and meetings",
+      "en": "Chat and meetings",
+      "verdict": "pass"
+    },
+    "en:plugins.catalog.sales": {
+      "text": "Sales and customers",
+      "en": "Sales and customers",
+      "verdict": "pass"
+    },
+    "en:plugins.catalog.money": {
+      "text": "Money",
+      "en": "Money",
+      "verdict": "pass"
+    },
+    "en:plugins.catalog.market": {
+      "text": "Marketing and social",
+      "en": "Marketing and social",
+      "verdict": "pass"
+    },
+    "en:plugins.catalog.work": {
+      "text": "Projects and tasks",
+      "en": "Projects and tasks",
+      "verdict": "pass"
+    },
+    "en:plugins.catalog.build": {
+      "text": "Build",
+      "en": "Build",
+      "verdict": "pass"
+    },
+    "en:plugins.catalog.support": {
+      "text": "Support and shop",
+      "en": "Support and shop",
+      "verdict": "pass"
+    },
+    "en:plugins.catalog.browse": {
+      "text": "Browse all {count}+ apps, A to Z",
+      "en": "Browse all {count}+ apps, A to Z",
+      "verdict": "pass"
+    },
+    "en:plugins.catalog.az": {
+      "text": "All apps, A to Z",
+      "en": "All apps, A to Z",
+      "verdict": "pass"
+    },
+    "en:plugins.catalog.locked": {
+      "text": "Connect, needs Flux Router: {app}",
+      "en": "Connect, needs Flux Router: {app}",
+      "verdict": "pass"
+    },
+    "en:plugins.catalog.connect": {
+      "text": "Connect",
+      "en": "Connect",
+      "verdict": "pass"
+    },
+    "en:plugins.catalog.unavailable": {
+      "text": "Unavailable",
+      "en": "Unavailable",
+      "verdict": "pass"
+    },
+    "en:plugins.catalog.included": {
+      "text": "Included",
+      "en": "Included",
+      "verdict": "pass"
+    },
+    "en:plugins.catalog.stale": {
+      "text": "This saved app list may be out of date.",
+      "en": "This saved app list may be out of date.",
+      "verdict": "pass"
+    },
+    "en:plugins.catalog.missing": {
+      "text": "No saved app list is available. Showing featured apps only.",
+      "en": "No saved app list is available. Showing featured apps only.",
+      "verdict": "pass"
+    },
+    "en:plugins.catalog.noAttention": {
+      "text": "No app needs you",
+      "en": "No app needs you",
+      "verdict": "pass"
+    },
+    "en:plugins.catalog.none": {
+      "text": "No app is connected yet",
+      "en": "No app is connected yet",
+      "verdict": "pass"
+    },
+    "en:plugins.catalog.empty": {
+      "text": "No apps found",
+      "en": "No apps found",
+      "verdict": "pass"
+    },
+    "en:plugins.catalog.featured": {
+      "text": "Featured apps",
+      "en": "Featured apps",
+      "verdict": "pass"
+    },
+    "en:plugins.catalog.check": {
+      "text": "Check all now",
+      "en": "Check all now",
+      "verdict": "pass"
+    },
+    "en:plugins.catalog.results": {
+      "text": "Results for “{query}”",
+      "en": "Results for “{query}”",
+      "verdict": "pass"
+    },
+    "en:plugins.catalog.unreadable": {
+      "text": "Could not read the saved app list.",
+      "en": "Could not read the saved app list.",
+      "verdict": "pass"
+    },
+    "de:plugins.catalog.intro": {
+      "text": "in denen deine Bots lesen und handeln können, sobald Flux Router verbunden ist.",
+      "en": "your bots can read and act in, once Flux Router is connected.",
+      "verdict": "pass"
+    },
+    "de:plugins.catalog.need": {
+      "text": "Um eine App hinzuzufügen, brauchst du Flux Router.",
+      "en": "To add an app you need Flux Router.",
+      "verdict": "pass"
+    },
+    "de:plugins.catalog.why": {
+      "text": "Apps verbinden sich nur über Flux Router. Sieh dir unten alle an. Verbinde Flux Router einmal, dann geht jede Verbinden-Taste.",
+      "en": "Apps connect only through Flux Router. Look through all of them below. Connect Flux Router once and every Connect button works.",
+      "verdict": "pass"
+    },
+    "de:plugins.catalog.search": {
+      "text": "{count}+ Apps nach Namen suchen, oder sag, was du brauchst",
+      "en": "Search {count}+ apps by name, or say what you need",
+      "verdict": "pass"
+    },
+    "de:plugins.catalog.all": {
+      "text": "Alle",
+      "en": "All",
+      "verdict": "pass"
+    },
+    "de:plugins.catalog.connected": {
+      "text": "Verbunden",
+      "en": "Connected",
+      "verdict": "pass"
+    },
+    "de:plugins.catalog.attention": {
+      "text": "Braucht dich",
+      "en": "Needs you",
+      "verdict": "pass"
+    },
+    "de:plugins.catalog.disconnected": {
+      "text": "Nicht verbunden",
+      "en": "Not connected",
+      "verdict": "pass"
+    },
+    "de:plugins.catalog.byCategory": {
+      "text": "Nach Kategorie",
+      "en": "By category",
+      "verdict": "pass"
+    },
+    "de:plugins.catalog.category": {
+      "text": "Kategorie",
+      "en": "Category",
+      "verdict": "pass"
+    },
+    "de:plugins.catalog.categories": {
+      "text": "Alle Kategorien",
+      "en": "All categories",
+      "verdict": "pass"
+    },
+    "de:plugins.catalog.clear": {
+      "text": "Zurücksetzen",
+      "en": "Clear",
+      "verdict": "pass"
+    },
+    "de:plugins.catalog.mail": {
+      "text": "E-Mail und Kalender",
+      "en": "Mail and calendar",
+      "verdict": "pass"
+    },
+    "de:plugins.catalog.files": {
+      "text": "Dateien und Notizen",
+      "en": "Files and notes",
+      "verdict": "pass"
+    },
+    "de:plugins.catalog.chat": {
+      "text": "Chat und Besprechungen",
+      "en": "Chat and meetings",
+      "verdict": "pass"
+    },
+    "de:plugins.catalog.sales": {
+      "text": "Vertrieb und Kunden",
+      "en": "Sales and customers",
+      "verdict": "pass"
+    },
+    "de:plugins.catalog.money": {
+      "text": "Geld",
+      "en": "Money",
+      "verdict": "pass"
+    },
+    "de:plugins.catalog.market": {
+      "text": "Marketing und Social Media",
+      "en": "Marketing and social",
+      "verdict": "pass"
+    },
+    "de:plugins.catalog.work": {
+      "text": "Projekte und Aufgaben",
+      "en": "Projects and tasks",
+      "verdict": "pass"
+    },
+    "de:plugins.catalog.build": {
+      "text": "Entwickeln",
+      "en": "Build",
+      "verdict": "pass"
+    },
+    "de:plugins.catalog.support": {
+      "text": "Support und Shop",
+      "en": "Support and shop",
+      "verdict": "pass"
+    },
+    "de:plugins.catalog.browse": {
+      "text": "Alle {count}+ Apps ansehen, A bis Z",
+      "en": "Browse all {count}+ apps, A to Z",
+      "verdict": "pass"
+    },
+    "de:plugins.catalog.az": {
+      "text": "Alle Apps, A bis Z",
+      "en": "All apps, A to Z",
+      "verdict": "pass"
+    },
+    "de:plugins.catalog.locked": {
+      "text": "Verbinden, braucht Flux Router: {app}",
+      "en": "Connect, needs Flux Router: {app}",
+      "verdict": "pass"
+    },
+    "de:plugins.catalog.connect": {
+      "text": "Verbinden",
+      "en": "Connect",
+      "verdict": "pass"
+    },
+    "de:plugins.catalog.unavailable": {
+      "text": "Nicht verfügbar",
+      "en": "Unavailable",
+      "verdict": "pass"
+    },
+    "de:plugins.catalog.included": {
+      "text": "Enthalten",
+      "en": "Included",
+      "verdict": "pass"
+    },
+    "de:plugins.catalog.stale": {
+      "text": "Diese gespeicherte App-Liste ist vielleicht veraltet.",
+      "en": "This saved app list may be out of date.",
+      "verdict": "pass"
+    },
+    "de:plugins.catalog.missing": {
+      "text": "Keine gespeicherte App-Liste verfügbar. Du siehst nur die vorgestellten Apps.",
+      "en": "No saved app list is available. Showing featured apps only.",
+      "verdict": "pass"
+    },
+    "de:plugins.catalog.noAttention": {
+      "text": "Keine App braucht dich",
+      "en": "No app needs you",
+      "verdict": "pass"
+    },
+    "de:plugins.catalog.none": {
+      "text": "Noch keine App verbunden",
+      "en": "No app is connected yet",
+      "verdict": "pass"
+    },
+    "de:plugins.catalog.empty": {
+      "text": "Keine Apps gefunden",
+      "en": "No apps found",
+      "verdict": "pass"
+    },
+    "de:plugins.catalog.featured": {
+      "text": "Vorgestellte Apps",
+      "en": "Featured apps",
+      "verdict": "pass"
+    },
+    "de:plugins.catalog.check": {
+      "text": "Jetzt alle prüfen",
+      "en": "Check all now",
+      "verdict": "pass"
+    },
+    "de:plugins.catalog.results": {
+      "text": "Ergebnisse für „{query}“",
+      "en": "Results for “{query}”",
+      "verdict": "pass"
+    },
+    "de:plugins.catalog.unreadable": {
+      "text": "Die gespeicherte App-Liste konnte nicht gelesen werden.",
+      "en": "Could not read the saved app list.",
+      "verdict": "pass"
+    },
+    "es:plugins.catalog.intro": {
+      "text": "en las que tus bots pueden leer y actuar al conectar Flux Router.",
+      "en": "your bots can read and act in, once Flux Router is connected.",
+      "verdict": "pass"
+    },
+    "es:plugins.catalog.need": {
+      "text": "Para añadir una app necesitas Flux Router.",
+      "en": "To add an app you need Flux Router.",
+      "verdict": "pass"
+    },
+    "es:plugins.catalog.why": {
+      "text": "Las apps solo se conectan mediante Flux Router. Explóralas abajo. Conecta Flux Router una vez para activar todos los botones Conectar.",
+      "en": "Apps connect only through Flux Router. Look through all of them below. Connect Flux Router once and every Connect button works.",
+      "verdict": "pass"
+    },
+    "es:plugins.catalog.search": {
+      "text": "Busca entre {count}+ apps por nombre o indica qué necesitas",
+      "en": "Search {count}+ apps by name, or say what you need",
+      "verdict": "pass"
+    },
+    "es:plugins.catalog.all": {
+      "text": "Todas",
+      "en": "All",
+      "verdict": "pass"
+    },
+    "es:plugins.catalog.connected": {
+      "text": "Conectadas",
+      "en": "Connected",
+      "verdict": "pass"
+    },
+    "es:plugins.catalog.attention": {
+      "text": "Requiere tu atención",
+      "en": "Needs you",
+      "verdict": "pass"
+    },
+    "es:plugins.catalog.disconnected": {
+      "text": "Sin conectar",
+      "en": "Not connected",
+      "verdict": "pass"
+    },
+    "es:plugins.catalog.byCategory": {
+      "text": "Por categoría",
+      "en": "By category",
+      "verdict": "pass"
+    },
+    "es:plugins.catalog.category": {
+      "text": "Categoría",
+      "en": "Category",
+      "verdict": "pass"
+    },
+    "es:plugins.catalog.categories": {
+      "text": "Todas las categorías",
+      "en": "All categories",
+      "verdict": "pass"
+    },
+    "es:plugins.catalog.clear": {
+      "text": "Borrar",
+      "en": "Clear",
+      "verdict": "pass"
+    },
+    "es:plugins.catalog.mail": {
+      "text": "Correo y calendario",
+      "en": "Mail and calendar",
+      "verdict": "pass"
+    },
+    "es:plugins.catalog.files": {
+      "text": "Archivos y notas",
+      "en": "Files and notes",
+      "verdict": "pass"
+    },
+    "es:plugins.catalog.chat": {
+      "text": "Chat y reuniones",
+      "en": "Chat and meetings",
+      "verdict": "pass"
+    },
+    "es:plugins.catalog.sales": {
+      "text": "Ventas y clientes",
+      "en": "Sales and customers",
+      "verdict": "pass"
+    },
+    "es:plugins.catalog.money": {
+      "text": "Dinero",
+      "en": "Money",
+      "verdict": "pass"
+    },
+    "es:plugins.catalog.market": {
+      "text": "Marketing y redes sociales",
+      "en": "Marketing and social",
+      "verdict": "pass"
+    },
+    "es:plugins.catalog.work": {
+      "text": "Proyectos y tareas",
+      "en": "Projects and tasks",
+      "verdict": "pass"
+    },
+    "es:plugins.catalog.build": {
+      "text": "Desarrollo",
+      "en": "Build",
+      "verdict": "pass"
+    },
+    "es:plugins.catalog.support": {
+      "text": "Soporte y tienda",
+      "en": "Support and shop",
+      "verdict": "pass"
+    },
+    "es:plugins.catalog.browse": {
+      "text": "Explora las {count}+ apps de la A a la Z",
+      "en": "Browse all {count}+ apps, A to Z",
+      "verdict": "pass"
+    },
+    "es:plugins.catalog.az": {
+      "text": "Todas las apps de la A a la Z",
+      "en": "All apps, A to Z",
+      "verdict": "pass"
+    },
+    "es:plugins.catalog.locked": {
+      "text": "Conectar, requiere Flux Router: {app}",
+      "en": "Connect, needs Flux Router: {app}",
+      "verdict": "pass"
+    },
+    "es:plugins.catalog.connect": {
+      "text": "Conectar",
+      "en": "Connect",
+      "verdict": "pass"
+    },
+    "es:plugins.catalog.unavailable": {
+      "text": "No disponible",
+      "en": "Unavailable",
+      "verdict": "pass"
+    },
+    "es:plugins.catalog.included": {
+      "text": "Incluida",
+      "en": "Included",
+      "verdict": "pass"
+    },
+    "es:plugins.catalog.stale": {
+      "text": "La lista de apps guardada puede estar desactualizada.",
+      "en": "This saved app list may be out of date.",
+      "verdict": "pass"
+    },
+    "es:plugins.catalog.missing": {
+      "text": "No hay una lista guardada. Solo se muestran las apps destacadas.",
+      "en": "No saved app list is available. Showing featured apps only.",
+      "verdict": "pass"
+    },
+    "es:plugins.catalog.noAttention": {
+      "text": "Ninguna app requiere tu atención",
+      "en": "No app needs you",
+      "verdict": "pass"
+    },
+    "es:plugins.catalog.none": {
+      "text": "Aún no hay apps conectadas",
+      "en": "No app is connected yet",
+      "verdict": "pass"
+    },
+    "es:plugins.catalog.empty": {
+      "text": "No se encontraron apps",
+      "en": "No apps found",
+      "verdict": "pass"
+    },
+    "es:plugins.catalog.featured": {
+      "text": "Apps destacadas",
+      "en": "Featured apps",
+      "verdict": "pass"
+    },
+    "es:plugins.catalog.check": {
+      "text": "Comprobar todas ahora",
+      "en": "Check all now",
+      "verdict": "pass"
+    },
+    "es:plugins.catalog.results": {
+      "text": "Resultados para «{query}»",
+      "en": "Results for “{query}”",
+      "verdict": "pass"
+    },
+    "es:plugins.catalog.unreadable": {
+      "text": "No se pudo leer la lista de apps guardada.",
+      "en": "Could not read the saved app list.",
+      "verdict": "pass"
+    },
+    "fr:plugins.catalog.intro": {
+      "text": "où tes bots peuvent lire et agir une fois Flux Router connecté.",
+      "en": "your bots can read and act in, once Flux Router is connected.",
+      "verdict": "pass"
+    },
+    "fr:plugins.catalog.need": {
+      "text": "Pour ajouter une appli, il te faut Flux Router.",
+      "en": "To add an app you need Flux Router.",
+      "verdict": "pass"
+    },
+    "fr:plugins.catalog.why": {
+      "text": "Les applis se connectent uniquement via Flux Router. Parcours-les ci-dessous. Connecte Flux Router une fois pour activer tous les boutons Connecter.",
+      "en": "Apps connect only through Flux Router. Look through all of them below. Connect Flux Router once and every Connect button works.",
+      "verdict": "pass"
+    },
+    "fr:plugins.catalog.search": {
+      "text": "Cherche parmi plus de {count} applis par nom ou indique ton besoin",
+      "en": "Search {count}+ apps by name, or say what you need",
+      "verdict": "pass"
+    },
+    "fr:plugins.catalog.all": {
+      "text": "Toutes",
+      "en": "All",
+      "verdict": "pass"
+    },
+    "fr:plugins.catalog.connected": {
+      "text": "Connectées",
+      "en": "Connected",
+      "verdict": "pass"
+    },
+    "fr:plugins.catalog.attention": {
+      "text": "À vérifier",
+      "en": "Needs you",
+      "verdict": "pass"
+    },
+    "fr:plugins.catalog.disconnected": {
+      "text": "Non connectées",
+      "en": "Not connected",
+      "verdict": "pass"
+    },
+    "fr:plugins.catalog.byCategory": {
+      "text": "Par catégorie",
+      "en": "By category",
+      "verdict": "pass"
+    },
+    "fr:plugins.catalog.category": {
+      "text": "Catégorie",
+      "en": "Category",
+      "verdict": "pass"
+    },
+    "fr:plugins.catalog.categories": {
+      "text": "Toutes les catégories",
+      "en": "All categories",
+      "verdict": "pass"
+    },
+    "fr:plugins.catalog.clear": {
+      "text": "Effacer",
+      "en": "Clear",
+      "verdict": "pass"
+    },
+    "fr:plugins.catalog.mail": {
+      "text": "E-mails et calendrier",
+      "en": "Mail and calendar",
+      "verdict": "pass"
+    },
+    "fr:plugins.catalog.files": {
+      "text": "Fichiers et notes",
+      "en": "Files and notes",
+      "verdict": "pass"
+    },
+    "fr:plugins.catalog.chat": {
+      "text": "Chat et réunions",
+      "en": "Chat and meetings",
+      "verdict": "pass"
+    },
+    "fr:plugins.catalog.sales": {
+      "text": "Ventes et clients",
+      "en": "Sales and customers",
+      "verdict": "pass"
+    },
+    "fr:plugins.catalog.money": {
+      "text": "Argent",
+      "en": "Money",
+      "verdict": "pass"
+    },
+    "fr:plugins.catalog.market": {
+      "text": "Marketing et réseaux sociaux",
+      "en": "Marketing and social",
+      "verdict": "pass"
+    },
+    "fr:plugins.catalog.work": {
+      "text": "Projets et tâches",
+      "en": "Projects and tasks",
+      "verdict": "pass"
+    },
+    "fr:plugins.catalog.build": {
+      "text": "Développement",
+      "en": "Build",
+      "verdict": "pass"
+    },
+    "fr:plugins.catalog.support": {
+      "text": "Assistance et boutique",
+      "en": "Support and shop",
+      "verdict": "pass"
+    },
+    "fr:plugins.catalog.browse": {
+      "text": "Parcourir les {count}+ applis de A à Z",
+      "en": "Browse all {count}+ apps, A to Z",
+      "verdict": "pass"
+    },
+    "fr:plugins.catalog.az": {
+      "text": "Toutes les applis de A à Z",
+      "en": "All apps, A to Z",
+      "verdict": "pass"
+    },
+    "fr:plugins.catalog.locked": {
+      "text": "Connecter, nécessite Flux Router : {app}",
+      "en": "Connect, needs Flux Router: {app}",
+      "verdict": "pass"
+    },
+    "fr:plugins.catalog.connect": {
+      "text": "Connecter",
+      "en": "Connect",
+      "verdict": "pass"
+    },
+    "fr:plugins.catalog.unavailable": {
+      "text": "Indisponible",
+      "en": "Unavailable",
+      "verdict": "pass"
+    },
+    "fr:plugins.catalog.included": {
+      "text": "Incluse",
+      "en": "Included",
+      "verdict": "pass"
+    },
+    "fr:plugins.catalog.stale": {
+      "text": "La liste d’applis enregistrée est peut-être obsolète.",
+      "en": "This saved app list may be out of date.",
+      "verdict": "pass"
+    },
+    "fr:plugins.catalog.missing": {
+      "text": "Aucune liste enregistrée. Seules les applis à la une sont affichées.",
+      "en": "No saved app list is available. Showing featured apps only.",
+      "verdict": "pass"
+    },
+    "fr:plugins.catalog.noAttention": {
+      "text": "Aucune appli à vérifier",
+      "en": "No app needs you",
+      "verdict": "pass"
+    },
+    "fr:plugins.catalog.none": {
+      "text": "Aucune appli connectée pour le moment",
+      "en": "No app is connected yet",
+      "verdict": "pass"
+    },
+    "fr:plugins.catalog.empty": {
+      "text": "Aucune appli trouvée",
+      "en": "No apps found",
+      "verdict": "pass"
+    },
+    "fr:plugins.catalog.featured": {
+      "text": "Applis à la une",
+      "en": "Featured apps",
+      "verdict": "pass"
+    },
+    "fr:plugins.catalog.check": {
+      "text": "Tout vérifier maintenant",
+      "en": "Check all now",
+      "verdict": "pass"
+    },
+    "fr:plugins.catalog.results": {
+      "text": "Résultats pour « {query} »",
+      "en": "Results for “{query}”",
+      "verdict": "pass"
+    },
+    "fr:plugins.catalog.unreadable": {
+      "text": "Impossible de lire la liste des applis enregistrée.",
+      "en": "Could not read the saved app list.",
+      "verdict": "pass"
+    },
+    "hi:plugins.catalog.intro": {
+      "text": "जिनमें Flux Router जुड़ने पर आपके बॉट पढ़ और काम कर सकते हैं।",
+      "en": "your bots can read and act in, once Flux Router is connected.",
+      "verdict": "pass"
+    },
+    "hi:plugins.catalog.need": {
+      "text": "ऐप जोड़ने के लिए Flux Router चाहिए।",
+      "en": "To add an app you need Flux Router.",
+      "verdict": "pass"
+    },
+    "hi:plugins.catalog.why": {
+      "text": "ऐप सिर्फ़ Flux Router से जुड़ते हैं। नीचे सभी ऐप देखें। Flux Router एक बार जोड़ें और हर जोड़ें बटन काम करेगा।",
+      "en": "Apps connect only through Flux Router. Look through all of them below. Connect Flux Router once and every Connect button works.",
+      "verdict": "pass"
+    },
+    "hi:plugins.catalog.search": {
+      "text": "{count}+ ऐप नाम से खोजें या बताएँ कि क्या चाहिए",
+      "en": "Search {count}+ apps by name, or say what you need",
+      "verdict": "pass"
+    },
+    "hi:plugins.catalog.all": {
+      "text": "सभी",
+      "en": "All",
+      "verdict": "pass"
+    },
+    "hi:plugins.catalog.connected": {
+      "text": "जुड़े हुए",
+      "en": "Connected",
+      "verdict": "pass"
+    },
+    "hi:plugins.catalog.attention": {
+      "text": "आपका ध्यान चाहिए",
+      "en": "Needs you",
+      "verdict": "pass"
+    },
+    "hi:plugins.catalog.disconnected": {
+      "text": "नहीं जुड़े",
+      "en": "Not connected",
+      "verdict": "pass"
+    },
+    "hi:plugins.catalog.byCategory": {
+      "text": "श्रेणी के अनुसार",
+      "en": "By category",
+      "verdict": "pass"
+    },
+    "hi:plugins.catalog.category": {
+      "text": "श्रेणी",
+      "en": "Category",
+      "verdict": "pass"
+    },
+    "hi:plugins.catalog.categories": {
+      "text": "सभी श्रेणियाँ",
+      "en": "All categories",
+      "verdict": "pass"
+    },
+    "hi:plugins.catalog.clear": {
+      "text": "हटाएँ",
+      "en": "Clear",
+      "verdict": "pass"
+    },
+    "hi:plugins.catalog.mail": {
+      "text": "मेल और कैलेंडर",
+      "en": "Mail and calendar",
+      "verdict": "pass"
+    },
+    "hi:plugins.catalog.files": {
+      "text": "फ़ाइलें और नोट",
+      "en": "Files and notes",
+      "verdict": "pass"
+    },
+    "hi:plugins.catalog.chat": {
+      "text": "चैट और मीटिंग",
+      "en": "Chat and meetings",
+      "verdict": "pass"
+    },
+    "hi:plugins.catalog.sales": {
+      "text": "बिक्री और ग्राहक",
+      "en": "Sales and customers",
+      "verdict": "pass"
+    },
+    "hi:plugins.catalog.money": {
+      "text": "पैसे",
+      "en": "Money",
+      "verdict": "pass"
+    },
+    "hi:plugins.catalog.market": {
+      "text": "मार्केटिंग और सोशल मीडिया",
+      "en": "Marketing and social",
+      "verdict": "pass"
+    },
+    "hi:plugins.catalog.work": {
+      "text": "प्रोजेक्ट और काम",
+      "en": "Projects and tasks",
+      "verdict": "pass"
+    },
+    "hi:plugins.catalog.build": {
+      "text": "डेवलपमेंट",
+      "en": "Build",
+      "verdict": "pass"
+    },
+    "hi:plugins.catalog.support": {
+      "text": "सहायता और दुकान",
+      "en": "Support and shop",
+      "verdict": "pass"
+    },
+    "hi:plugins.catalog.browse": {
+      "text": "सभी {count}+ ऐप A से Z तक देखें",
+      "en": "Browse all {count}+ apps, A to Z",
+      "verdict": "pass"
+    },
+    "hi:plugins.catalog.az": {
+      "text": "सभी ऐप, A से Z तक",
+      "en": "All apps, A to Z",
+      "verdict": "pass"
+    },
+    "hi:plugins.catalog.locked": {
+      "text": "जोड़ें, Flux Router चाहिए: {app}",
+      "en": "Connect, needs Flux Router: {app}",
+      "verdict": "pass"
+    },
+    "hi:plugins.catalog.connect": {
+      "text": "जोड़ें",
+      "en": "Connect",
+      "verdict": "pass"
+    },
+    "hi:plugins.catalog.unavailable": {
+      "text": "उपलब्ध नहीं",
+      "en": "Unavailable",
+      "verdict": "pass"
+    },
+    "hi:plugins.catalog.included": {
+      "text": "शामिल",
+      "en": "Included",
+      "verdict": "pass"
+    },
+    "hi:plugins.catalog.stale": {
+      "text": "ऐप की सेव की गई सूची पुरानी हो सकती है।",
+      "en": "This saved app list may be out of date.",
+      "verdict": "pass"
+    },
+    "hi:plugins.catalog.missing": {
+      "text": "ऐप की सेव की गई सूची नहीं मिली। सिर्फ़ चुनिंदा ऐप दिख रहे हैं।",
+      "en": "No saved app list is available. Showing featured apps only.",
+      "verdict": "pass"
+    },
+    "hi:plugins.catalog.noAttention": {
+      "text": "किसी ऐप को आपका ध्यान नहीं चाहिए",
+      "en": "No app needs you",
+      "verdict": "pass"
+    },
+    "hi:plugins.catalog.none": {
+      "text": "अभी कोई ऐप नहीं जुड़ा",
+      "en": "No app is connected yet",
+      "verdict": "pass"
+    },
+    "hi:plugins.catalog.empty": {
+      "text": "कोई ऐप नहीं मिला",
+      "en": "No apps found",
+      "verdict": "pass"
+    },
+    "hi:plugins.catalog.featured": {
+      "text": "चुनिंदा ऐप",
+      "en": "Featured apps",
+      "verdict": "pass"
+    },
+    "hi:plugins.catalog.check": {
+      "text": "अभी सभी जाँचें",
+      "en": "Check all now",
+      "verdict": "pass"
+    },
+    "hi:plugins.catalog.results": {
+      "text": "“{query}” के नतीजे",
+      "en": "Results for “{query}”",
+      "verdict": "pass"
+    },
+    "hi:plugins.catalog.unreadable": {
+      "text": "ऐप की सेव की गई सूची पढ़ नहीं सके।",
+      "en": "Could not read the saved app list.",
+      "verdict": "pass"
+    },
+    "ja:plugins.catalog.intro": {
+      "text": "Flux Router に接続するとボットが読み取りや操作を行えます。",
+      "en": "your bots can read and act in, once Flux Router is connected.",
+      "verdict": "pass"
+    },
+    "ja:plugins.catalog.need": {
+      "text": "アプリを追加するには Flux Router が必要です。",
+      "en": "To add an app you need Flux Router.",
+      "verdict": "pass"
+    },
+    "ja:plugins.catalog.why": {
+      "text": "アプリの接続には Flux Router を使います。下の一覧をご覧ください。一度 Flux Router に接続すると、すべての接続ボタンが使えます。",
+      "en": "Apps connect only through Flux Router. Look through all of them below. Connect Flux Router once and every Connect button works.",
+      "verdict": "pass"
+    },
+    "ja:plugins.catalog.search": {
+      "text": "{count} 以上のアプリを名前や目的で検索",
+      "en": "Search {count}+ apps by name, or say what you need",
+      "verdict": "pass"
+    },
+    "ja:plugins.catalog.all": {
+      "text": "すべて",
+      "en": "All",
+      "verdict": "pass"
+    },
+    "ja:plugins.catalog.connected": {
+      "text": "接続済み",
+      "en": "Connected",
+      "verdict": "pass"
+    },
+    "ja:plugins.catalog.attention": {
+      "text": "要確認",
+      "en": "Needs you",
+      "verdict": "pass"
+    },
+    "ja:plugins.catalog.disconnected": {
+      "text": "未接続",
+      "en": "Not connected",
+      "verdict": "pass"
+    },
+    "ja:plugins.catalog.byCategory": {
+      "text": "カテゴリー別",
+      "en": "By category",
+      "verdict": "pass"
+    },
+    "ja:plugins.catalog.category": {
+      "text": "カテゴリー",
+      "en": "Category",
+      "verdict": "pass"
+    },
+    "ja:plugins.catalog.categories": {
+      "text": "すべてのカテゴリー",
+      "en": "All categories",
+      "verdict": "pass"
+    },
+    "ja:plugins.catalog.clear": {
+      "text": "クリア",
+      "en": "Clear",
+      "verdict": "pass"
+    },
+    "ja:plugins.catalog.mail": {
+      "text": "メールとカレンダー",
+      "en": "Mail and calendar",
+      "verdict": "pass"
+    },
+    "ja:plugins.catalog.files": {
+      "text": "ファイルとメモ",
+      "en": "Files and notes",
+      "verdict": "pass"
+    },
+    "ja:plugins.catalog.chat": {
+      "text": "チャットと会議",
+      "en": "Chat and meetings",
+      "verdict": "pass"
+    },
+    "ja:plugins.catalog.sales": {
+      "text": "営業と顧客",
+      "en": "Sales and customers",
+      "verdict": "pass"
+    },
+    "ja:plugins.catalog.money": {
+      "text": "お金",
+      "en": "Money",
+      "verdict": "pass"
+    },
+    "ja:plugins.catalog.market": {
+      "text": "マーケティングと SNS",
+      "en": "Marketing and social",
+      "verdict": "pass"
+    },
+    "ja:plugins.catalog.work": {
+      "text": "プロジェクトとタスク",
+      "en": "Projects and tasks",
+      "verdict": "pass"
+    },
+    "ja:plugins.catalog.build": {
+      "text": "開発",
+      "en": "Build",
+      "verdict": "pass"
+    },
+    "ja:plugins.catalog.support": {
+      "text": "サポートとショップ",
+      "en": "Support and shop",
+      "verdict": "pass"
+    },
+    "ja:plugins.catalog.browse": {
+      "text": "{count} 以上のアプリをすべて見る（A～Z）",
+      "en": "Browse all {count}+ apps, A to Z",
+      "verdict": "pass"
+    },
+    "ja:plugins.catalog.az": {
+      "text": "すべてのアプリ（A～Z）",
+      "en": "All apps, A to Z",
+      "verdict": "pass"
+    },
+    "ja:plugins.catalog.locked": {
+      "text": "接続には Flux Router が必要です：{app}",
+      "en": "Connect, needs Flux Router: {app}",
+      "verdict": "pass"
+    },
+    "ja:plugins.catalog.connect": {
+      "text": "接続",
+      "en": "Connect",
+      "verdict": "pass"
+    },
+    "ja:plugins.catalog.unavailable": {
+      "text": "利用できません",
+      "en": "Unavailable",
+      "verdict": "pass"
+    },
+    "ja:plugins.catalog.included": {
+      "text": "利用可能",
+      "en": "Included",
+      "verdict": "pass"
+    },
+    "ja:plugins.catalog.stale": {
+      "text": "保存したアプリ一覧は古い可能性があります。",
+      "en": "This saved app list may be out of date.",
+      "verdict": "pass"
+    },
+    "ja:plugins.catalog.missing": {
+      "text": "保存済みの一覧がないため、注目のアプリのみ表示しています。",
+      "en": "No saved app list is available. Showing featured apps only.",
+      "verdict": "pass"
+    },
+    "ja:plugins.catalog.noAttention": {
+      "text": "確認が必要なアプリはありません",
+      "en": "No app needs you",
+      "verdict": "pass"
+    },
+    "ja:plugins.catalog.none": {
+      "text": "まだ接続されたアプリはありません",
+      "en": "No app is connected yet",
+      "verdict": "pass"
+    },
+    "ja:plugins.catalog.empty": {
+      "text": "アプリが見つかりません",
+      "en": "No apps found",
+      "verdict": "pass"
+    },
+    "ja:plugins.catalog.featured": {
+      "text": "注目のアプリ",
+      "en": "Featured apps",
+      "verdict": "pass"
+    },
+    "ja:plugins.catalog.check": {
+      "text": "今すぐすべて確認",
+      "en": "Check all now",
+      "verdict": "pass"
+    },
+    "ja:plugins.catalog.results": {
+      "text": "「{query}」の検索結果",
+      "en": "Results for “{query}”",
+      "verdict": "pass"
+    },
+    "ja:plugins.catalog.unreadable": {
+      "text": "保存したアプリ一覧を読み込めませんでした。",
+      "en": "Could not read the saved app list.",
+      "verdict": "pass"
+    },
+    "pt-br:plugins.catalog.intro": {
+      "text": "em que seus bots podem ler e agir quando você conectar o Flux Router.",
+      "en": "your bots can read and act in, once Flux Router is connected.",
+      "verdict": "pass"
+    },
+    "pt-br:plugins.catalog.need": {
+      "text": "Para adicionar um app, você precisa do Flux Router.",
+      "en": "To add an app you need Flux Router.",
+      "verdict": "pass"
+    },
+    "pt-br:plugins.catalog.why": {
+      "text": "Os apps só se conectam pelo Flux Router. Veja todos abaixo. Conecte o Flux Router uma vez para ativar todos os botões Conectar.",
+      "en": "Apps connect only through Flux Router. Look through all of them below. Connect Flux Router once and every Connect button works.",
+      "verdict": "pass"
+    },
+    "pt-br:plugins.catalog.search": {
+      "text": "Busque em mais de {count} apps por nome ou diga o que precisa",
+      "en": "Search {count}+ apps by name, or say what you need",
+      "verdict": "pass"
+    },
+    "pt-br:plugins.catalog.all": {
+      "text": "Todos",
+      "en": "All",
+      "verdict": "pass"
+    },
+    "pt-br:plugins.catalog.connected": {
+      "text": "Conectados",
+      "en": "Connected",
+      "verdict": "pass"
+    },
+    "pt-br:plugins.catalog.attention": {
+      "text": "Precisa de você",
+      "en": "Needs you",
+      "verdict": "pass"
+    },
+    "pt-br:plugins.catalog.disconnected": {
+      "text": "Não conectados",
+      "en": "Not connected",
+      "verdict": "pass"
+    },
+    "pt-br:plugins.catalog.byCategory": {
+      "text": "Por categoria",
+      "en": "By category",
+      "verdict": "pass"
+    },
+    "pt-br:plugins.catalog.category": {
+      "text": "Categoria",
+      "en": "Category",
+      "verdict": "pass"
+    },
+    "pt-br:plugins.catalog.categories": {
+      "text": "Todas as categorias",
+      "en": "All categories",
+      "verdict": "pass"
+    },
+    "pt-br:plugins.catalog.clear": {
+      "text": "Limpar",
+      "en": "Clear",
+      "verdict": "pass"
+    },
+    "pt-br:plugins.catalog.mail": {
+      "text": "E-mail e calendário",
+      "en": "Mail and calendar",
+      "verdict": "pass"
+    },
+    "pt-br:plugins.catalog.files": {
+      "text": "Arquivos e notas",
+      "en": "Files and notes",
+      "verdict": "pass"
+    },
+    "pt-br:plugins.catalog.chat": {
+      "text": "Chat e reuniões",
+      "en": "Chat and meetings",
+      "verdict": "pass"
+    },
+    "pt-br:plugins.catalog.sales": {
+      "text": "Vendas e clientes",
+      "en": "Sales and customers",
+      "verdict": "pass"
+    },
+    "pt-br:plugins.catalog.money": {
+      "text": "Dinheiro",
+      "en": "Money",
+      "verdict": "pass"
+    },
+    "pt-br:plugins.catalog.market": {
+      "text": "Marketing e redes sociais",
+      "en": "Marketing and social",
+      "verdict": "pass"
+    },
+    "pt-br:plugins.catalog.work": {
+      "text": "Projetos e tarefas",
+      "en": "Projects and tasks",
+      "verdict": "pass"
+    },
+    "pt-br:plugins.catalog.build": {
+      "text": "Desenvolvimento",
+      "en": "Build",
+      "verdict": "pass"
+    },
+    "pt-br:plugins.catalog.support": {
+      "text": "Suporte e loja",
+      "en": "Support and shop",
+      "verdict": "pass"
+    },
+    "pt-br:plugins.catalog.browse": {
+      "text": "Veja todos os {count}+ apps de A a Z",
+      "en": "Browse all {count}+ apps, A to Z",
+      "verdict": "pass"
+    },
+    "pt-br:plugins.catalog.az": {
+      "text": "Todos os apps de A a Z",
+      "en": "All apps, A to Z",
+      "verdict": "pass"
+    },
+    "pt-br:plugins.catalog.locked": {
+      "text": "Conectar, precisa do Flux Router: {app}",
+      "en": "Connect, needs Flux Router: {app}",
+      "verdict": "pass"
+    },
+    "pt-br:plugins.catalog.connect": {
+      "text": "Conectar",
+      "en": "Connect",
+      "verdict": "pass"
+    },
+    "pt-br:plugins.catalog.unavailable": {
+      "text": "Indisponível",
+      "en": "Unavailable",
+      "verdict": "pass"
+    },
+    "pt-br:plugins.catalog.included": {
+      "text": "Incluído",
+      "en": "Included",
+      "verdict": "pass"
+    },
+    "pt-br:plugins.catalog.stale": {
+      "text": "A lista de apps salva pode estar desatualizada.",
+      "en": "This saved app list may be out of date.",
+      "verdict": "pass"
+    },
+    "pt-br:plugins.catalog.missing": {
+      "text": "Não há lista salva. Apenas os apps em destaque aparecem.",
+      "en": "No saved app list is available. Showing featured apps only.",
+      "verdict": "pass"
+    },
+    "pt-br:plugins.catalog.noAttention": {
+      "text": "Nenhum app precisa de você",
+      "en": "No app needs you",
+      "verdict": "pass"
+    },
+    "pt-br:plugins.catalog.none": {
+      "text": "Nenhum app conectado ainda",
+      "en": "No app is connected yet",
+      "verdict": "pass"
+    },
+    "pt-br:plugins.catalog.empty": {
+      "text": "Nenhum app encontrado",
+      "en": "No apps found",
+      "verdict": "pass"
+    },
+    "pt-br:plugins.catalog.featured": {
+      "text": "Apps em destaque",
+      "en": "Featured apps",
+      "verdict": "pass"
+    },
+    "pt-br:plugins.catalog.check": {
+      "text": "Verificar todos agora",
+      "en": "Check all now",
+      "verdict": "pass"
+    },
+    "pt-br:plugins.catalog.results": {
+      "text": "Resultados para “{query}”",
+      "en": "Results for “{query}”",
+      "verdict": "pass"
+    },
+    "pt-br:plugins.catalog.unreadable": {
+      "text": "Não foi possível ler a lista de apps salva.",
+      "en": "Could not read the saved app list.",
+      "verdict": "pass"
+    },
+    "zh:plugins.catalog.intro": {
+      "text": "连接 Flux Router 后，你的机器人可以在这些应用中读取信息和执行操作。",
+      "en": "your bots can read and act in, once Flux Router is connected.",
+      "verdict": "pass"
+    },
+    "zh:plugins.catalog.need": {
+      "text": "添加应用需要 Flux Router。",
+      "en": "To add an app you need Flux Router.",
+      "verdict": "pass"
+    },
+    "zh:plugins.catalog.why": {
+      "text": "应用只能通过 Flux Router 连接。你可以在下方浏览所有应用。连接一次 Flux Router 即可使用所有连接按钮。",
+      "en": "Apps connect only through Flux Router. Look through all of them below. Connect Flux Router once and every Connect button works.",
+      "verdict": "pass"
+    },
+    "zh:plugins.catalog.search": {
+      "text": "按名称或需求搜索 {count}+ 个应用",
+      "en": "Search {count}+ apps by name, or say what you need",
+      "verdict": "pass"
+    },
+    "zh:plugins.catalog.all": {
+      "text": "全部",
+      "en": "All",
+      "verdict": "pass"
+    },
+    "zh:plugins.catalog.connected": {
+      "text": "已连接",
+      "en": "Connected",
+      "verdict": "pass"
+    },
+    "zh:plugins.catalog.attention": {
+      "text": "需要你处理",
+      "en": "Needs you",
+      "verdict": "pass"
+    },
+    "zh:plugins.catalog.disconnected": {
+      "text": "未连接",
+      "en": "Not connected",
+      "verdict": "pass"
+    },
+    "zh:plugins.catalog.byCategory": {
+      "text": "按类别",
+      "en": "By category",
+      "verdict": "pass"
+    },
+    "zh:plugins.catalog.category": {
+      "text": "类别",
+      "en": "Category",
+      "verdict": "pass"
+    },
+    "zh:plugins.catalog.categories": {
+      "text": "所有类别",
+      "en": "All categories",
+      "verdict": "pass"
+    },
+    "zh:plugins.catalog.clear": {
+      "text": "清除",
+      "en": "Clear",
+      "verdict": "pass"
+    },
+    "zh:plugins.catalog.mail": {
+      "text": "邮件和日历",
+      "en": "Mail and calendar",
+      "verdict": "pass"
+    },
+    "zh:plugins.catalog.files": {
+      "text": "文件和笔记",
+      "en": "Files and notes",
+      "verdict": "pass"
+    },
+    "zh:plugins.catalog.chat": {
+      "text": "聊天和会议",
+      "en": "Chat and meetings",
+      "verdict": "pass"
+    },
+    "zh:plugins.catalog.sales": {
+      "text": "销售和客户",
+      "en": "Sales and customers",
+      "verdict": "pass"
+    },
+    "zh:plugins.catalog.money": {
+      "text": "财务",
+      "en": "Money",
+      "verdict": "pass"
+    },
+    "zh:plugins.catalog.market": {
+      "text": "营销和社交",
+      "en": "Marketing and social",
+      "verdict": "pass"
+    },
+    "zh:plugins.catalog.work": {
+      "text": "项目和任务",
+      "en": "Projects and tasks",
+      "verdict": "pass"
+    },
+    "zh:plugins.catalog.build": {
+      "text": "开发",
+      "en": "Build",
+      "verdict": "pass"
+    },
+    "zh:plugins.catalog.support": {
+      "text": "支持和商店",
+      "en": "Support and shop",
+      "verdict": "pass"
+    },
+    "zh:plugins.catalog.browse": {
+      "text": "按 A 到 Z 浏览全部 {count}+ 个应用",
+      "en": "Browse all {count}+ apps, A to Z",
+      "verdict": "pass"
+    },
+    "zh:plugins.catalog.az": {
+      "text": "全部应用，按 A 到 Z",
+      "en": "All apps, A to Z",
+      "verdict": "pass"
+    },
+    "zh:plugins.catalog.locked": {
+      "text": "连接 {app} 需要 Flux Router",
+      "en": "Connect, needs Flux Router: {app}",
+      "verdict": "pass"
+    },
+    "zh:plugins.catalog.connect": {
+      "text": "连接",
+      "en": "Connect",
+      "verdict": "pass"
+    },
+    "zh:plugins.catalog.unavailable": {
+      "text": "不可用",
+      "en": "Unavailable",
+      "verdict": "pass"
+    },
+    "zh:plugins.catalog.included": {
+      "text": "已包含",
+      "en": "Included",
+      "verdict": "pass"
+    },
+    "zh:plugins.catalog.stale": {
+      "text": "保存的应用列表可能已过期。",
+      "en": "This saved app list may be out of date.",
+      "verdict": "pass"
+    },
+    "zh:plugins.catalog.missing": {
+      "text": "找不到已保存的应用列表。仅显示精选应用。",
+      "en": "No saved app list is available. Showing featured apps only.",
+      "verdict": "pass"
+    },
+    "zh:plugins.catalog.noAttention": {
+      "text": "没有需要你处理的应用",
+      "en": "No app needs you",
+      "verdict": "pass"
+    },
+    "zh:plugins.catalog.none": {
+      "text": "尚未连接任何应用",
+      "en": "No app is connected yet",
+      "verdict": "pass"
+    },
+    "zh:plugins.catalog.empty": {
+      "text": "未找到应用",
+      "en": "No apps found",
+      "verdict": "pass"
+    },
+    "zh:plugins.catalog.featured": {
+      "text": "精选应用",
+      "en": "Featured apps",
+      "verdict": "pass"
+    },
+    "zh:plugins.catalog.check": {
+      "text": "立即全部检查",
+      "en": "Check all now",
+      "verdict": "pass"
+    },
+    "zh:plugins.catalog.results": {
+      "text": "“{query}”的搜索结果",
+      "en": "Results for “{query}”",
+      "verdict": "pass"
+    },
+    "zh:plugins.catalog.unreadable": {
+      "text": "无法读取已保存的应用列表。",
+      "en": "Could not read the saved app list.",
+      "verdict": "pass"
+    }
+  },
+  "files": {}
+}

@@ -125,3 +125,21 @@ describe("Q6: held legacy calls", () => {
     expect((await route(`/api/phone-calls/${id(a)}/keep`))?.status).toBe(404);
   });
 });
+
+it("the owner list marks an archived legacy call only until Cancel", async () => {
+  const { service, v } = await ready();
+  const call = id(await service.place(args));
+  const list = async () => {
+    const reply = await phoneOwnerRoute(() => service, { method: "GET", path: "/api/phone-calls", desktop: true, botCredential: false });
+    expect(reply?.status).toBe(200);
+    return reply?.body.calls;
+  };
+  await service.holdLegacyCalls();
+  expect(await list()).toMatchObject([{ id: call, status: "cancelled", state: "held" }]);
+  const before = v.posts();
+  const cancel = await phoneOwnerRoute(() => service, { method: "POST", path: `/api/phone-calls/${call}/cancel`, desktop: true, botCredential: false });
+  expect(cancel?.status).toBe(200);
+  expect(await list()).toMatchObject([{ id: call, held: "cancelled" }]);
+  expect(await list()).not.toMatchObject([{ state: "held" }]);
+  expect(v.posts()).toBe(before);
+});

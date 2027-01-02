@@ -2980,14 +2980,14 @@ ENGINE_ENV_PIN = {
                    "FUIGO_ENVRC_TIMEOUT_SECS": "0",
                    # No silent multi-minute hang on an unreachable router (CLOUD-FLUX-ROUTER-BASE, revised after
                    # GrokBuild): FUIGO_MAX_RETRIES counts attempts including the first (retry.rs), so a connect
-                   # error is retried once instead of 14 times. The connect timeout covers DNS and the TLS
+                   # error gets at most two retries. The connect timeout covers DNS and the TLS
                    # handshake through the egress proxy, which itself waits up to RESOLVE 5 s + CONNECT 10 s
                    # upstream, so 15 s never cuts a slow but healthy connect (it matches the desktop pin). Residual,
                    # accepted (GrokBuild r2): the proxy may try up to four addresses in series plus TLS, which can
                    # outlast 15 s; MAX_RETRIES=3 then retries that connect. FUIGO_UNCHARGED_401_PARK is not
                    # here: it is pinned per turn (FUIGO_KEYED_PIN, engine_environment).
                    "FUIGO_MAX_MCP_OUTPUT_BYTES": "131072",
-                   "FUIGO_MAX_RETRIES": "3", "FUIGO_CONNECT_TIMEOUT_SECS": "15",
+                   "FUIGO_MAX_RETRIES": "3", "FUIGO_CONNECT_TIMEOUT_SECS": "15", "FUIGO_TURN_TRANSIENT_RETRY": "false",
                    # Compaction's wall clock held at Fuigo's own 300 s default (FUIGO-NO-SILENT-HANG r4): Fuigo reads this
                    # env first, then a remote setting, then 300 (fuigo-shell util/config/resolve/compaction.rs), so the pin
                    # only stops a remote setting or a shell from moving it.

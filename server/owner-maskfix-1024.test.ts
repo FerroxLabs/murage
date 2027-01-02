@@ -159,7 +159,8 @@ describe("q1024-maskfix, the owner's own chat never masks a reply whole, never m
     // RE-PINNED q1026-ownerverb r21 (MAIN-RULING 2026-12-17T15:39:49Z, owner chat verbatim; 2026-12-16T10:31:07Z (a)): the owner's own read IS the original, the key and the
     // credential shape as written, so nothing is kept apart: the route has no separate original on these rows (it serves a 1.0.20-1.0.26
     // row that kept ownerText.raw) and gives the owner the same 404 every reader gets. Was: 200 with the kept original, shape masked.
-    expect(t.read[0]).toBe(KEY_SHAPE);
+    // RE-PINNED 1.0.29 (MAIN r2304): the owner reads every word as written, and only a clear key is masked in place
+    expect(t.read[0]).toBe(KEY_SHAPE.replace(SHAPED, `«redacted ${SHAPED.length} chars»`));
     expect([await original(spread), await original(keyed), await original(t)].map(o => o.status)).toEqual([404, 404, 404]);
     const phone = { "x-murage-companion": "1", "x-murage-door-token": String(process.env.MURAGE_TEST_DOOR_TOKEN), "x-murage-companion-token": String(process.env.MURAGE_TEST_DOOR_TOKEN) };
     expect((await original(keyed, { headers: phone })).status).toBe(404);
@@ -168,8 +169,8 @@ describe("q1024-maskfix, the owner's own chat never masks a reply whole, never m
     expect((await original({ threadId: t.threadId, rows: [{ id: "no-such-row" }] })).status).toBe(404);
     // the stored strict rows every other reader takes carry neither the key nor the shape
     for (const r of [spread, keyed, t]) { expect(strict(r!)).not.toContain(LONG24); expect(strict(r!)).not.toContain(SHAPED); }
-    // a script's grant posts into the same chat (an unproven sender): the chat is no longer the owner's alone, so even the owner's
-    // desktop gets the same 404 for the original (index.ts ownerOnlyTranscript, thread half); the transcript itself still reads
+    // a script's grant posts into the same chat (an unproven sender): the owner still reads his rows as before (1.0.29), and a
+    // row that kept no separate original gives the same 404; the transcript itself still reads
     const minted = await api("POST", "/api/mcp-grants", { botId: t.botId, send: true });
     expect(minted.status, JSON.stringify(minted.body)).toBe(201);
     const posted = await fetch(`${fixture.info.url}/api/bots/${t.botId}/messages`, { method: "POST", headers: { authorization: `Bearer ${minted.body.token}`, "content-type": "application/json" }, body: JSON.stringify({ threadId: t.threadId, text: "Status?" }) });

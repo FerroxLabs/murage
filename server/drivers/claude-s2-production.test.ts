@@ -6,7 +6,7 @@ import { fencedTurnInput } from "./engine-input.ts";
 import { buildPrompt, promptPart, noneRef } from "../memory/prompt-parts.ts";
 import { checkedOpenTurns } from "../memory/lineage-write.ts";
 import { afterEach, expect, it, vi, beforeEach } from "vitest";
-import { mkdtempSync, readFileSync, writeFileSync, chmodSync, rmSync, existsSync, appendFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync, chmodSync, existsSync, appendFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
@@ -18,6 +18,8 @@ import { createProxyReleaseAuthority } from "../consuming-turn-ingress.ts";
 import { InternalCapabilities } from "../internal-capabilities.ts";
 import { createMcpMountAdmission } from "./mcp-mounts.ts";
 import { recordEvents } from "../testing/events.ts";
+import { removeTempDir } from "../testing/cleanup.ts";
+import { engineProcessPid } from "../procs.ts";
 import { hasClaudeS2Pending, claudeS2HasLiveTurn, claudeS2SteerAdapter } from "./claude-s2-pending.ts";
 import type { SendTurnInput } from "../contracts.ts";
 import { decorateOwnerTurnInstance, setOwnerTurnResolver } from "../harness/power-owner-adapter.ts";
@@ -53,18 +55,19 @@ const stdinProbe = vi.hoisted(() => ({ write: undefined as undefined | ((wire: s
 const heldProbe = vi.hoisted(() => ({ pid: null as number | null, connectors: null as Set<number> | null,
   engineProofAfterFirstAttempt: false,
   launched: undefined as undefined | ((command: string) => void),
-  /** Every engine child by pid (not a mount child), so a row can hold one's "close" (holdKeptClose below). */
-  children: new Map<number, import("node:child_process").ChildProcess>() }));
+  /** Keep the launcher handle until it reports the engine PID. */
+  children: [] as import("node:child_process").ChildProcess[] }));
 vi.mock("../procs.ts", async original => {
   const api = await original<typeof import("../procs.ts")>();
-  const held = (child: { pid?: number }) => child.pid !== undefined && (child.pid === heldProbe.pid || !!heldProbe.connectors?.has(child.pid));
+  const held = (child: Parameters<typeof api.killCliTree>[0]) =>
+    api.engineProcessPid(child) === heldProbe.pid || (child.pid !== undefined && !!heldProbe.connectors?.has(child.pid));
   const firstProbe = new WeakSet<object>();
   return { ...api,
     killCliTree: (...args: Parameters<typeof api.killCliTree>) => { if (!held(args[0])) api.killCliTree(...args); },
     awaitCliTreeStopped: (...args: Parameters<typeof api.awaitCliTreeStopped>) => {
       const [child] = args;
       if (!held(child)) return api.awaitCliTreeStopped(...args);
-      if (heldProbe.engineProofAfterFirstAttempt && child.pid === heldProbe.pid && firstProbe.has(child)) return api.awaitCliTreeStopped(...args);
+      if (heldProbe.engineProofAfterFirstAttempt && api.engineProcessPid(child) === heldProbe.pid && firstProbe.has(child)) return api.awaitCliTreeStopped(...args);
       firstProbe.add(child);
       return Promise.resolve(false);
     },
@@ -75,7 +78,7 @@ vi.mock("../procs.ts", async original => {
     spawnCli: (...args: Parameters<typeof api.spawnCli>) => {
     if (args[1]?.[0] !== "-e") heldProbe.launched?.(args[0]);
     const child = api.spawnCli(...args);
-    if (args[1]?.[0] !== "-e" && child.pid !== undefined) heldProbe.children.set(child.pid, child);
+    if (args[1]?.[0] !== "-e" && child.pid !== undefined) heldProbe.children.push(child);
     if (heldProbe.connectors && args[1]?.[0] === "-e" && child.pid !== undefined) heldProbe.connectors.add(child.pid);
     const write = child.stdin.write.bind(child.stdin);
     child.stdin.write = ((chunk: any, ...rest: any[]) => {
@@ -87,11 +90,13 @@ vi.mock("../procs.ts", async original => {
 });
 const cleanup: Array<() => unknown> = [];
 afterEach(async () => {
+  const connectors = heldProbe.connectors;
+  heldProbe.connectors = null;
+  for (const pid of connectors ?? []) { try { process.kill(pid, "SIGKILL"); } catch {} }
   for (const close of cleanup.splice(0).reverse()) await close();
   stdinProbe.write = undefined;
   if (heldProbe.pid !== null) { try { process.kill(heldProbe.pid, "SIGKILL"); } catch {} heldProbe.pid = null; }
-  for (const pid of heldProbe.connectors ?? []) { try { process.kill(pid, "SIGKILL"); } catch {} }
-  heldProbe.connectors = null; heldProbe.launched = undefined; heldProbe.children.clear();
+  heldProbe.launched = undefined; heldProbe.children.length = 0;
   heldProbe.engineProofAfterFirstAttempt = false;
   vi.unstubAllEnvs(); resetClaudeMcpReadinessForTests(); resetClaudeVersionGate();
 });
@@ -99,10 +104,10 @@ async function until(check: () => boolean) {
   const deadline = Date.now() + 20_000;
   while (!check()) { if (Date.now() > deadline) throw new Error("S2 production fixture deadline"); await new Promise(r => setTimeout(r, 10)); }
 }
-async function fixture(fail: boolean, incoming?: string, unsupported = false, providerRoute?: SendTurnInput["providerRoute"]) {
+async function fixture(fail: boolean, incoming?: string, unsupported = false, providerRoute?: SendTurnInput["providerRoute"], ownerTurn = false) {
   ensureDirs(); // server/testing/setup.ts owns the isolated test data HOME
   const root = mkdtempSync(join(tmpdir(), "s2-production-"));
-  cleanup.push(() => rmSync(root, { recursive: true, force: true }));
+  cleanup.push(() => removeTempDir(root));
   const cli = join(root, "claude.mjs");
   const runtime = readFileSync(new URL("claude-s2-runtime-cli.fixture.mjs", import.meta.url), "utf8");
   // The copied executable still loads the real process-visibility helper;
@@ -128,6 +133,9 @@ async function fixture(fail: boolean, incoming?: string, unsupported = false, pr
   cleanup.push(() => { for (const f of bindings) f.close(); });
   cleanup.push(async () => { events.stop(); await instance.dispose(); });
   const threadId = randomUUID(), botId = randomUUID();
+  setOwnerTurnResolver(id => ownerTurn && id === threadId);
+  cleanup.push(() => setOwnerTurnResolver(() => false));
+  const adapter = decorateOwnerTurnInstance(instance).adapter;
   function turn(text: string): SendTurnInput {
     const f = consumingFixture(undefined, { threadId, botId }); bindings.push(f);
     const caps = new InternalCapabilities(); caps.begin(botId, threadId, f.binding.identity.dispatchGeneration);
@@ -138,7 +146,7 @@ async function fixture(fail: boolean, incoming?: string, unsupported = false, pr
       { db: f.f.db, retained: f.turn, reader: checkedOpenTurns(f.turn)[0]!.reader! });
   }
   const rows = (): Array<{ pid: number; frame: any }> => existsSync(log) ? readFileSync(log, "utf8").trim().split("\n").filter(Boolean).map(s => JSON.parse(s)) : [];
-  const first = await instance.adapter.sendTurn(turn("first"));
+  const first = await adapter.sendTurn(turn("first"));
   await events.until(e => e.type === "turn.completed" && e.turnId === first.turnId);
   await expect.poll(() => rows().find(r => r.frame.type === "user"), {
     timeout: 20_000, message: "S2 production fixture must receive the first user frame",
@@ -146,7 +154,7 @@ async function fixture(fail: boolean, incoming?: string, unsupported = false, pr
   const userFrame = rows().find(r => r.frame.type === "user");
   expect(userFrame, "S2 production fixture first user frame").toBeDefined();
   const pid = userFrame!.pid;
-  return { instance, events, turn, rows, pid, threadId, release, failChild, bindings, cli, holdConnector };
+  return { instance, adapter, events, turn, rows, pid, threadId, release, failChild, bindings, cli, holdConnector };
 }
 it("T-S2-S1-PARITY-ELIGIBILITY: unsupported production Claude uses cold processes and never reconnects", async () => {
   const x = await fixture(false, undefined, true);
@@ -433,6 +441,7 @@ it.each([true, false])("S2 exact-turn lease waits for idle inspection, reusable=
 // the kept relay again before the successor's engine spawns (confirmThreadStopped, claude.ts:3983); only then, while the successor
 // waits, is the kept engine tree optionally confirmed. Real dispatch, driver, relay and bounds are unchanged; only the order is fixed.
 function orderColdSuccessor(x: { cli: string }, keptPid: number, confirmEngine: boolean, atLaunch?: () => void) {
+  const child = keptChild(keptPid);
   const original = warmPool.beforeSpawn.bind(warmPool);
   const finish = CliMountRelay.prototype.finish;
   const verdicts: Array<Promise<boolean>> = [];
@@ -445,8 +454,8 @@ function orderColdSuccessor(x: { cli: string }, keptPid: number, confirmEngine: 
   const order: string[] = [];
   const pool = warmPool.release.bind(warmPool);
   const poolSpy = vi.spyOn(warmPool, "release").mockImplementation(member => {
-    const kept = member as { child?: { pid?: number }; closedIs?: (stopped: boolean) => void; closing?: boolean };
-    if (kept.child?.pid === keptPid && kept.closedIs && !order.includes("kept-closed-handler")) {
+    const kept = member as { child?: typeof child; closedIs?: (stopped: boolean) => void; closing?: boolean };
+    if (kept.child === child && kept.closedIs && !order.includes("kept-closed-handler")) {
       order.push("kept-closed-handler");
       const closedIs = kept.closedIs;
       kept.closedIs = stopped => { if (!stopped && !order.includes("kept-quarantined")) order.push("kept-quarantined"); closedIs(stopped); };
@@ -455,7 +464,7 @@ function orderColdSuccessor(x: { cli: string }, keptPid: number, confirmEngine: 
   });
   const relaySpy = vi.spyOn(CliMountRelay.prototype, "finish").mockImplementation(function (this: CliMountRelay, cli) {
     const result = finish.call(this, cli);
-    if (cli?.pid !== keptPid) return result;
+    if (cli !== child) return result;
     if (verdicts.length === 0) cli.once("close", () => { closed = true; order.push("kept-closed"); });
     // A held connector makes the retire's own wait (claude.ts:5367) outlast the kept close, so the quarantine can already be in
     // place at the successor's dispatch fence (claude.ts:5183), before its pre-launch step: that fence is then the one that asks.
@@ -487,9 +496,14 @@ function orderColdSuccessor(x: { cli: string }, keptPid: number, confirmEngine: 
 // withheld engine on every run and not only when the close loses a race. The kept child's "close" is swallowed here, kept in order,
 // and replayed once the successor has launched or the send has settled; the kept process itself really ends, only its close event
 // (claude.ts:7067, whose finishClose quarantines the thread at :7080) is late. Nothing else of dispatch, relay or bounds changes.
-function holdKeptClose(keptPid: number) {
-  const child = heldProbe.children.get(keptPid);
+function keptChild(keptPid: number) {
+  const child = heldProbe.children.find(child => engineProcessPid(child) === keptPid);
   if (!child) throw new Error("the kept engine child was not recorded");
+  return child;
+}
+
+function holdKeptClose(keptPid: number) {
+  const child = keptChild(keptPid);
   const emit = child.emit;
   const held: unknown[][] = [];
   let released = false;
@@ -517,12 +531,10 @@ it.each([
   ["key-change retire", false, true, false], ["key-change retire", false, false, false], ["cold fallback", true, true, false],
   ["cold fallback", true, false, true], ["cold fallback", true, true, true],
 ] as const)("q1024-steerquar H1 Claude S2 %s with the kept CLI unconfirmed: cold=%s owner=%s connector=%s", async (_row, cold, ownerTurn, connector) => {
-  const x = await fixture(cold);
+  const x = await fixture(cold, undefined, false, undefined, ownerTurn);
   // Before the instance is disposed: the held CLI really ends and its confirmation is no longer withheld.
   cleanup.push(() => { heldProbe.pid = null; try { process.kill(x.pid, "SIGKILL"); } catch {} });
-  setOwnerTurnResolver(threadId => ownerTurn && threadId === x.threadId);
-  cleanup.push(() => setOwnerTurnResolver(() => false));
-  const adapter = decorateOwnerTurnInstance(x.instance).adapter;
+  const { adapter } = x;
   heldProbe.pid = x.pid;
   // MAIN-RULING :30772/:30794: the non-owner cold fallback runs in the fixed order that raced (the kept CLI's close handler
   // quarantines the thread before the successor's bounded pre-launch check, claude.ts:7039/:7063 then :5783-5793). Its engine tree
@@ -618,9 +630,7 @@ it.each([
 it("q1024-steerquar H1 Claude S2 cold fallback non-owner stays fenced while the kept engine tree is unconfirmed", async () => {
   const x = await fixture(true);
   cleanup.push(() => { heldProbe.pid = null; try { process.kill(x.pid, "SIGKILL"); } catch {} });
-  setOwnerTurnResolver(() => false);
-  cleanup.push(() => setOwnerTurnResolver(() => false));
-  const adapter = decorateOwnerTurnInstance(x.instance).adapter;
+  const { adapter } = x;
   heldProbe.pid = x.pid;
   const order = orderColdSuccessor(x, x.pid, false);
   let launches = 0;
@@ -651,11 +661,9 @@ it("q1024-steerquar H1 Claude S2 cold fallback non-owner stays fenced while the 
 // retryable CLAUDE_SESSION_NOT_STOPPED and launch nothing, for owner and non-owner alike. Entry: the owner decorator over the real
 // ClaudeDriver; only the mount launcher of the successor generation is replaced, by one that fails.
 it.each([false, true])("r15 H1 Claude S2 failed next generation with the kept engine unconfirmed is refused, never admitted: owner=%s", async ownerTurn => {
-  const x = await fixture(false);
+  const x = await fixture(false, undefined, false, undefined, ownerTurn);
   cleanup.push(() => { heldProbe.pid = null; try { process.kill(x.pid, "SIGKILL"); } catch {} });
-  setOwnerTurnResolver(threadId => ownerTurn && threadId === x.threadId);
-  cleanup.push(() => setOwnerTurnResolver(() => false));
-  const adapter = decorateOwnerTurnInstance(x.instance).adapter;
+  const { adapter } = x;
   heldProbe.pid = x.pid;
   const real = CliMountRelay.prototype.nextGeneration;
   let failedGenerations = 0;
@@ -690,12 +698,11 @@ it.each([
     baseUrl: "http://127.0.0.1:1",
     model: "fixture-model", apiKey: randomUUID(),
   };
-  const x = await fixture(cold, undefined, false, route);
-  const child = heldProbe.children.get(x.pid)!;
-  setOwnerTurnResolver(threadId => ownerTurn && threadId === x.threadId);
+  const x = await fixture(cold, undefined, false, route, ownerTurn);
+  const child = keptChild(x.pid);
   heldProbe.pid = x.pid;
   heldProbe.engineProofAfterFirstAttempt = true;
-  const adapter = decorateOwnerTurnInstance(x.instance).adapter;
+  const { adapter } = x;
   let releaseClose!: () => void;
   const closeGate = new Promise<void>(resolve => { releaseClose = resolve; });
   let closeHandler = false;
@@ -722,7 +729,6 @@ it.each([
     finishSpy.mockRestore();
     createSpy.mockRestore();
     heldProbe.pid = null;
-    setOwnerTurnResolver(() => false);
   });
   const next = x.turn("first again");
   const sending = adapter.sendTurn(cold ? next : { ...next, providerRoute: { ...route, apiKey: randomUUID() } });
@@ -749,7 +755,8 @@ it.each([
 ] as const)("late Stop during S2 %s, %s quarantine, fences dispatch until confirmation", async (path, order) => {
   const cold = path === "cold fallback";
   const x = await fixture(cold);
-  const { adapter } = x.instance;
+  const { adapter } = x;
+  const kept = keptChild(x.pid);
   heldProbe.pid = x.pid;
   let resume!: () => void, ready!: () => void;
   const paused = new Promise<void>(resolve => { resume = resolve; });
@@ -758,7 +765,7 @@ it.each([
   const finish = CliMountRelay.prototype.finish;
   const spy = vi.spyOn(CliMountRelay.prototype, "finish").mockImplementation(function (this: CliMountRelay, child) {
     const result = finish.call(this, child);
-    if (child?.pid !== x.pid) return result;
+    if (child !== kept) return result;
     if (child.exitCode !== null || child.signalCode !== null) {
       if (order === "after") void result.then(() => setImmediate(ready));
       return result;

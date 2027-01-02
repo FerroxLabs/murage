@@ -23,6 +23,7 @@ import { WebSocketServer } from "ws";
 import { launchVerificationServer, type VerificationServer } from "../scripts/control-murage.ts";
 import { confirmedBrowserFields } from "./testing/browser-choice.ts";
 import { fakeHostDescriptorSource } from "./testing/fake-host-descriptor.ts";
+import { viewOf } from "./testing/screen-view.ts";
 import { withTurnSecrets } from "./testing/fixture-dump.ts";
 import { spawnBoundProxy } from "./testing/bound-proxy-fixture.ts";
 import { USER_CHROME_ALLOW_REASON } from "../shared/browser-unavailable.ts";
@@ -233,7 +234,8 @@ cfg.instances.second = { ...cfg.instances.verification, displayName: 'Second iso
 cfg.instances.routineBrowser = { ...cfg.instances.verification, displayName: 'Routine browser fixture', environment: { FAKE_CUSTOM_TOOL_SERVER: 'browser' } };
 fs.writeFileSync(file, JSON.stringify(cfg));
 process.env.FAKE_CLAUDE_DUMP_EACH_TURN = '1';
-${fakeHostDescriptorSource({ driverSource: fakeHostSource, driverEnv: { FIXTURE_HOST_LOG: "path.join(dataDir, 'host-calls.log')", CUA_DRIVER_RS_TELEMETRY_ENABLED: "'0'", CUA_DRIVER_RS_UPDATE_CHECK: "'false'" } })}
+// This fixture serves the 0.73.7 actions, including zoom, without an Electron parent to switch bundles.
+${fakeHostDescriptorSource({ previousWindows: true, driverSource: fakeHostSource, driverEnv: { FIXTURE_HOST_LOG: "path.join(dataDir, 'host-calls.log')", CUA_DRIVER_RS_TELEMETRY_ENABLED: "'0'", CUA_DRIVER_RS_UPDATE_CHECK: "'false'" } })}
 ${BROKEN_BROKER}process.env.FAKE_CLAUDE_DUMP_EACH_TURN = '1';
 `;
 // B11a W8 extension mode (Astra r25 High): its own server, the same fixture with the extension connected instead of the BF-E broker.
@@ -249,6 +251,7 @@ registerHooks({load(url,context,next){
 }});
 `;
 
+const secondaryPorts = { from: process.platform === "win32" ? 19_100 : 46_710, span: 80 };
 let fixture: VerificationServer;
 let model: string;
 let headers: Record<string, string> = {};
@@ -267,7 +270,7 @@ const makeBot = async (name: string, patch: Record<string, unknown> = {}, instan
   const created = await api("POST", "/api/bots", { name, modelSelection: { instanceId, model } });
   expect(created.status, JSON.stringify(created.body)).toBe(201);
   const bot = created.body.bot;
-  for (const step of [{ composio: false, computer: "local" }, patch]) {
+  for (const step of [{ composio: false, computer: "local", acknowledgeLocalAuto: true }, patch]) {
     const configured = await api("PATCH", `/api/bots/${bot.id}`, step);
     expect(configured.status, JSON.stringify(configured.body)).toBe(200);
   }
@@ -351,8 +354,8 @@ it.each([
       expect.soft(markup, markup).not.toMatch(/chrome:\/\/|--[a-z]|mcp|config|cua-driver|<details/iu);
     }
     if (computer === "local") {
-      expect((await hostRpc(token, { method: "tools/call", params: { name: "click", arguments: WORD_WINDOW } })).body.isError).not.toBe(true);
-      expect(hostCalls().slice(before)).toEqual(["click"]);
+      expect((await screenStep(token)).body.isError).not.toBe(true);
+      expect(hostCalls().slice(before)).toEqual(screenActions);
     }
   } finally {
     await api("POST", `/api/bots/${bot.id}/interrupt`, { threadId: bot.threadId }).catch(() => undefined);
@@ -392,8 +395,8 @@ it.each([
     }
     expect(hostCalls().slice(before)).toEqual([]);
     // Not a skip-all: a screen step outside a browser still reaches the helper.
-    expect((await hostRpc(token, { method: "tools/call", params: { name: "click", arguments: WORD_WINDOW } })).body.isError).not.toBe(true);
-    expect(hostCalls().slice(before)).toEqual(["click"]);
+    expect((await screenStep(token)).body.isError).not.toBe(true);
+    expect(hostCalls().slice(before)).toEqual(screenActions);
   } finally {
     await api("POST", `/api/bots/${bot.id}/interrupt`, { threadId: bot.threadId }).catch(() => undefined);
     await expect.poll(async () => (await state(bot.id))?.busy === true, { timeout: 15_000 }).toBe(false);
@@ -741,7 +744,10 @@ it("browsermode direct idle: a completed turn that never browses leaves no Conne
     await expect.poll(() => JSON.stringify(dump()?.prompt ?? ""), { timeout: 20_000 }).toContain("Say hello without browsing");
     await expect.poll(async () => (await state(bot.id))?.busy === true, { timeout: 20_000 }).toBe(false);
     expect(await notesOf(bot.threadId), "idle turn Connect cards").toEqual([]);
-  } finally { expect((await api("PATCH", `/api/bots/${bot.id}`, { useMyChrome: false })).status).toBe(200); }
+  } finally {
+    if ((await state(bot.id))?.busy) await endTurn(bot);
+    expect((await api("PATCH", `/api/bots/${bot.id}`, { useMyChrome: false })).status).toBe(200);
+  }
 }, 60_000);
 
 it("browsermode routine: a scheduled browse reports that Chrome is not connected and needs no button press", async () => {
@@ -898,26 +904,37 @@ it("BF-F each bot's browser mode survives a restart of the app, and its next tur
 it("B13-P a plain turn on My Chrome with a restored protected session contacts Chrome for nothing; its first browser step moves to a fresh tab", async () => {
   const chrome = new WebSocketServer({ host: "127.0.0.1", port: 0 });
   await new Promise<void>((resolve) => chrome.once("listening", () => resolve()));
-  mkdirSync(chromeDir(), { recursive: true });
-  writeFileSync(join(chromeDir(), "DevToolsActivePort"), `${(chrome.address() as { port: number }).port}\n/devtools/browser/2b3c4d5e-6f70-4819-8a2b-3c4d5e6f7a8b\n`);
-  writeFileSync(join(fixture.info.dataDir, "direct-readiness"), "allow_not_given");
   const sessions = (): { kind: string; session?: string; method?: string }[] => { try { return JSON.parse(readFileSync(join(fixture.info.dataDir, "browser-sessions.json"), "utf8")); } catch { return []; } };
-  // One bot holds the owner's Chrome at a time: an earlier test's bot (BF-F) is moved back to its own browser first.
-  for (const other of (await api("GET", "/api/bots?messages=0")).body.bots.filter((b: any) => b.useMyChrome === true))
-    expect((await api("PATCH", `/api/bots/${other.id}`, { useMyChrome: false })).status).toBe(200);
-  const bot = await makeBot("Browserfix restored protected", { computer: "off", useMyChrome: true });
-  const key = "murage-uc-" + createHash("sha256").update(JSON.stringify(["original-installation", ["user-chrome", bot.id]])).digest("hex").slice(0, 32);
-  writeFileSync(join(fixture.info.dataDir, "seed-browser-control.json"), JSON.stringify([[key, { generation: 3, held: false, owner: null, protectedDocument: true, protectedReason: "owner-input" }]]));
-  await fixture.restart();
-  headers = { "x-murage-surface": "desktop", "x-murage-surface-secret": (await api("GET", "/api/desktop-secret")).body.secret };
   // A contact: listing tabs, the live-view attach, or a step. Not the turn's own tool listing (the engine lists its tools without
   // reaching Chrome; the B13 row above counts the same way).
   const chromeContacts = (rows: { kind: string; session?: string; method?: string }[]) => rows.filter((row) => String(row.session).startsWith("murage-uc-") && (row.kind === "pages" || row.kind === "connect" || (row.kind === "request" && row.method === "tools/call"))).map((row) => row.kind);
+  let bot: Awaited<ReturnType<typeof makeBot>> | undefined;
   try {
+    mkdirSync(chromeDir(), { recursive: true });
+    writeFileSync(join(chromeDir(), "DevToolsActivePort"), `${(chrome.address() as { port: number }).port}\n/devtools/browser/2b3c4d5e-6f70-4819-8a2b-3c4d5e6f7a8b\n`);
+    writeFileSync(join(fixture.info.dataDir, "direct-readiness"), "allow_not_given");
+    for (const other of (await api("GET", "/api/bots?messages=0")).body.bots.filter((b: any) => b.useMyChrome === true)) {
+      await endTurn(other);
+      expect((await api("PATCH", `/api/bots/${other.id}`, { useMyChrome: false })).status).toBe(200);
+    }
+    bot = await makeBot("Browserfix restored protected", { computer: "off", useMyChrome: true });
+    const key = "murage-uc-" + createHash("sha256").update(JSON.stringify(["original-installation", ["user-chrome", bot.id]])).digest("hex").slice(0, 32);
+    writeFileSync(join(fixture.info.dataDir, "seed-browser-control.json"), JSON.stringify([[key, { generation: 3, held: false, owner: null, protectedDocument: true, protectedReason: "owner-input" }]]));
+    await fixture.restart();
+    headers = { "x-murage-surface": "desktop", "x-murage-surface-secret": (await api("GET", "/api/desktop-secret")).body.secret };
     const before = sessions().length;
     rmSync(fixture.fixtureDumpPath, { force: true });
     expect((await api("POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: "__fixture_hold_authority__ tell me a joke b13p" })).status).toBe(202);
-    await expect.poll(() => JSON.stringify(dump()?.prompt ?? ""), { timeout: 20_000 }).toContain("tell me a joke b13p");
+    try {
+      await expect.poll(() => JSON.stringify(dump()?.prompt ?? ""), { timeout: 20_000 }).toContain("tell me a joke b13p");
+    } catch (error) {
+      const state = await api("GET", `/api/threads/${bot.threadId}/messages?limit=20`).catch(() => undefined);
+      console.info("restored Chrome fixture receipt", {
+        frames: state?.body?.messages?.map((row: any) => ({ kind: row.kind, terminal: row.turnTerminal === true })),
+        contacts: chromeContacts(sessions().slice(before)),
+      });
+      throw error;
+    }
     const servers = dump()?.mcpConfig?.mcpServers ?? {};
     // No card (soft, so a run that fails here still checks the contact below).
     expect.soft(await notesOf(bot.threadId), "a plain turn left a browser card").toEqual([]);
@@ -931,12 +948,18 @@ it("B13-P a plain turn on My Chrome with a restored protected session contacts C
     expect(await step.json(), "the first step did not move the bot to a fresh tab").toMatchObject({ code: "browser_fresh_tab" });
     expect(chromeContacts(sessions().slice(before)), JSON.stringify(sessions().slice(before))).toEqual(expect.arrayContaining(["pages", "request"]));
   } finally {
-    await api("POST", `/api/bots/${bot.id}/interrupt`, { threadId: bot.threadId }).catch(() => undefined);
-    await expect.poll(async () => (await state(bot.id))?.busy === true, { timeout: 15_000 }).toBe(false);
-    expect((await api("PATCH", `/api/bots/${bot.id}`, { useMyChrome: false })).status).toBe(200);
-    rmSync(join(fixture.info.dataDir, "direct-readiness"), { force: true });
-    rmSync(join(chromeDir(), "DevToolsActivePort"), { force: true });
-    await new Promise<void>((resolve) => chrome.close(() => resolve()));
+    try {
+      if (bot) {
+        await endTurn(bot);
+        expect((await api("PATCH", `/api/bots/${bot.id}`, { useMyChrome: false })).status).toBe(200);
+      }
+    } finally {
+      rmSync(join(fixture.info.dataDir, "direct-readiness"), { force: true });
+      rmSync(join(chromeDir(), "DevToolsActivePort"), { force: true });
+      rmSync(join(fixture.info.dataDir, "seed-browser-control.json"), { force: true });
+      for (const socket of chrome.clients) socket.terminate();
+      await new Promise<void>((resolve) => chrome.close(() => resolve()));
+    }
   }
 }, 120_000);
 
@@ -1063,6 +1086,8 @@ const allCards = async (threadId: string) => ((await api("GET", `/api/threads/${
 const rbindCheck = async (token: string, label: string, open = false) => {
   // SCREENWEB-1027: with the browser windows open to the bot, every "browser" row reaches the driver; no other row changes.
   const expected = (row: (typeof RBIND_ROWS)[number]): [number, number, string] => open && row.expect[2] === "browser" ? [1, row.expect[1], "send"] : row.expect;
+  writeFileSync(windowsFile(), RBIND_READ);
+  expect((await screenStep(token)).body.content[0].text).toBe("host-did-click");
   const seen: Record<string, [number, number, string]> = {};
   for (const row of RBIND_ROWS) {
     writeFileSync(windowsFile(), row.read ?? RBIND_READ);
@@ -1079,6 +1104,11 @@ const rbindCheck = async (token: string, label: string, open = false) => {
   const apps = await hostRpc(token, { method: "tools/call", params: { name: "list_apps", arguments: {} } });
   expect.soft([windows.body?.content?.[0]?.text, apps.body?.content?.[0]?.text], `${label}: W5 lists`).toEqual([JSON.stringify({ windows: open ? [WORD_ROW, CHROME_ROW] : [WORD_ROW] }),
     JSON.stringify({ apps: [...(open ? [{ name: "Google Chrome", bundle_id: "com.google.Chrome", pid: 5151 }] : []), { name: "Microsoft Word", bundle_id: "com.microsoft.Word", pid: 4242 }] })]);
+  if (open) expect.soft(windows.body.content).toHaveLength(1);
+  if (label === "own browser with My Chrome available") expect.soft(windows.body.content[1]?.text).toBe(
+    "1 browser window left out because your own browser is working. You can't work in the omitted windows with screen tools. Use your own browser for web pages or ask the owner to switch to My Chrome or help you.");
+  if (label === "My Chrome selected" || label === "extension") expect.soft(windows.body.content[1]?.text).toBe(
+    "1 browser window left out because My Chrome is working. You can't work in the omitted windows with screen tools. Use My Chrome for web pages or ask the owner for help.");
   // W5b (ASTRA r23 High): a list reply in a shape the filter cannot read (no windows/apps list) is refused, never passed through.
   // A mixed reply keeps only the filtered list: a browser row under any other key never reaches the bot.
   writeFileSync(windowsFile(), JSON.stringify({ results: [CHROME_ROW, WORD_ROW] }));
@@ -1112,6 +1142,7 @@ it.each([
   { mode: "the bot's browser off", patch: { browser: false }, mount: "none", open: true },
   { mode: "My Chrome selected", patch: { useMyChrome: true }, chrome: true, cdp: true, mount: "owner's Chrome" },
   { mode: "own browser", patch: {}, mount: "own" },
+  { mode: "own browser with My Chrome available", patch: { chrome: "on" }, extension: true, mount: "own" },
   { mode: "extension", patch: { useMyChrome: true, browserTransport: "extension", browserExtensionProfileId: "fixture_profile" }, chrome: true, extension: true, mount: "extension" },
   { mode: "No limits", patch: { computer: null }, task: { noLimits: true, acknowledgeNoLimits: true, acknowledgeLocalAuto: true }, mount: "own", open: true },
   { mode: "steer mid-turn", patch: {}, steer: true, mount: "own" },
@@ -1123,7 +1154,8 @@ it.each([
   let threadId = "";
   try {
     if (extension) {
-      fixture = await launchVerificationServer({}, undefined, { instrumentationSource: EXTENSION_INSTRUMENTATION, portRange: { from: 46_710, span: 80 } });
+      const instrumentationSource = mount === "own" ? EXTENSION_INSTRUMENTATION.replace("browser:'chromium'", "browser:'chrome'") : EXTENSION_INSTRUMENTATION;
+      fixture = await launchVerificationServer({}, undefined, { instrumentationSource, portRange: secondaryPorts });
       headers = { "x-murage-surface": "desktop", "x-murage-surface-secret": (await api("GET", "/api/desktop-secret")).body.secret };
       model = (await api("GET", "/api/instances")).body.instances.find((instance: any) => instance.instanceId === "verification").models.options[0].id;
       expect((await api("PATCH", "/api/config", { features: { browser: true } })).status).toBe(200);
@@ -1137,6 +1169,7 @@ it.each([
     }
     bot = await makeBot(`Browserfix rbind ${mode}`, patch);
     threadId = bot.threadId as string;
+    if (cdp) expect((await api("GET", `/api/bots/${bot.id}/browser-choice/open-chrome`)).body).toEqual({ readiness: "ready", myChrome: true });
     if (extension) {
       expect((await api("POST", `/api/bots/${bot.id}/browser-extension`, { action: "connect" })).status).toBeLessThan(300);
       expect((await api("POST", "/api/browser-extension/clients", { action: "enabled", enabled: true })).status).toBeLessThan(300);
@@ -1203,10 +1236,45 @@ it.each([
 const CHROME_CLICK = { method: "tools/call", params: { name: "click", arguments: { pid: 5151, window_id: 21, x: 5, y: 5 } } };
 const chromeStep = async (token: string) => {
   writeFileSync(windowsFile(), RBIND_READ);
-  const before = hostCalls().length, answer = await hostRpc(token, CHROME_CLICK);
+  const target = { pid: 5151, window_id: 21 };
+  const selected = await hostRpc(token, { method: "tools/call", params: { name: "bring_to_front", arguments: target } });
+  const look = selected.body.isError ? undefined : await hostRpc(token, { method: "tools/call", params: { name: "get_window_state", arguments: target } });
+  const before = hostCalls().length;
+  const answer = await hostRpc(token, { ...CHROME_CLICK, params: { ...CHROME_CLICK.params,
+    arguments: { ...CHROME_CLICK.params.arguments, screen_view: look && viewOf(look.body) } } });
   return { sent: hostCalls().length - before, text: String(answer.body?.content?.[0]?.text) };
 };
 const browserStep = (token: string, name = "agent_browser_snapshot") => fetch(`${fixture.info.url}/api/internal/unified-browser`, { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, body: JSON.stringify({ method: "tools/call", params: { name, arguments: {} } }) });
+it("Auto reports a hidden foreground browser window without sharing its details", async () => {
+  const bot = await makeBot("Order form");
+  const level = await api("PATCH", `/api/bots/${bot.id}/tasks/${bot.threadId}`, { autoApprove: true, fullAccess: false, acknowledgeLocalAuto: true });
+  expect(level.body.task).toMatchObject({ autoApprove: true, fullAccess: false });
+  try {
+    const servers = await heldTurn(bot, "Fill in the open order form");
+    expect((await browserStep(servers.browser.env.MURAGE_CONTROL_TOKEN)).status).toBe(200);
+    const setupCards = await allCards(bot.threadId);
+    const token = servers.computer.env.MURAGE_CONTROL_TOKEN;
+    const front = { ...CHROME_ROW, active: true, title: "Order form - private.example" };
+    const list = { windows: [front] };
+    const notice = "1 browser window left out because your own browser is working. You can't work in the omitted windows with screen tools. Use your own browser for web pages or ask the owner for help.";
+    for (const raw of [JSON.stringify(list), JSON.stringify([front]), "RAW:" + JSON.stringify({ structuredContent: list, content: [{ type: "text", text: front.title }] })]) {
+      writeFileSync(windowsFile(), raw);
+      const { body } = await hostRpc(token, { method: "tools/call", params: { name: "list_windows", arguments: {} } });
+      expect.soft(body.content).toEqual([{ type: "text", text: raw.startsWith("[") ? "[]" : '{"windows":[]}' }, { type: "text", text: notice }]);
+      expect(JSON.stringify(body)).not.toMatch(/chrome|private|order form|5151/i);
+    }
+    writeFileSync(windowsFile(), JSON.stringify(list));
+    const before = hostCalls().length;
+    for (const name of ["get_window_state", "zoom"]) {
+      const { body } = await hostRpc(token, { method: "tools/call", params: { name, arguments: { pid: 5151, window_id: 21 } } });
+      expect(body.isError).toBe(true);
+      expect(body.content[0].text).toContain("agent_browser");
+    }
+    expect(hostCalls()).toHaveLength(before);
+    expect(await allCards(bot.threadId)).toEqual(setupCards);
+  } finally { rmSync(windowsFile(), { force: true }); await endTurn(bot); }
+});
+
 it("SCREENWEB a browser that breaks down opens browser windows to the screen for that turn only, any other error does not", async () => {
   const bot = await makeBot("Browserfix screenweb failed");
   const mode = join(fixture.info.dataDir, "native-mode.json");
@@ -1307,7 +1375,7 @@ const UNREADABLE_PAGE = EXTENSION_INSTRUMENTATION.replace("result:b??{}};", "res
 // Murage for Chrome (its own server): a step that failed opens the screen for that turn, a task the owner paused does not.
 it("SCREENWEB the extension: a failed step opens browser windows to the screen, the owner's Pause does not", async () => {
   const main = { fixture, headers, model };
-  const secondary = await launchVerificationServer({}, undefined, { instrumentationSource: UNREADABLE_PAGE, portRange: { from: 46_710, span: 80 } });
+  const secondary = await launchVerificationServer({}, undefined, { instrumentationSource: UNREADABLE_PAGE, portRange: secondaryPorts });
   let bot: any;
   try {
     fixture = secondary; headers = {};
@@ -1359,7 +1427,7 @@ const SHARE_BUTTON = UNREADABLE_PAGE.replace("source:\"export async function sta
 it("SCREENWEB the extension: Share on a site that is not allowed closes browser windows to the screen after an earlier failure", async () => {
   const main = { fixture, headers, model };
   expect(SHARE_BUTTON).not.toBe(UNREADABLE_PAGE);
-  const secondary = await launchVerificationServer({}, undefined, { instrumentationSource: SHARE_BUTTON, portRange: { from: 46_710, span: 80 } });
+  const secondary = await launchVerificationServer({}, undefined, { instrumentationSource: SHARE_BUTTON, portRange: secondaryPorts });
   const busy: any[] = [];
   try {
     fixture = secondary; headers = {};
@@ -1413,7 +1481,7 @@ it("SCREENWEB the extension: Share on a site that is not allowed closes browser 
 const noLimitsOn = { noLimits: true, acknowledgeNoLimits: true, acknowledgeLocalAuto: true };
 it.each([{ level: "Ask" }, { level: "No limits" }])("SCREENWEB the owner's Stop of a chat's browser work closes browser windows to the screen ($level)", async ({ level }) => {
   const main = { fixture, headers, model }, STOPPED = expect.stringContaining("The owner stopped browser work in this chat");
-  const secondary = await launchVerificationServer({}, undefined, { instrumentationSource: EXTENSION_INSTRUMENTATION, portRange: { from: 46_710, span: 80 } });
+  const secondary = await launchVerificationServer({}, undefined, { instrumentationSource: EXTENSION_INSTRUMENTATION, portRange: secondaryPorts });
   const busy: any[] = [];
   try {
     fixture = secondary; headers = {};
@@ -1457,7 +1525,7 @@ it.each([{ level: "Ask" }, { level: "No limits" }])("SCREENWEB the owner's Stop 
     expect.soft(JSON.stringify((await hostRpc(screen, { method: "tools/call", params: { name: "list_windows", arguments: {} } })).body), "its lists").not.toContain("Google Chrome");
     const opened = await hostRpc(screen, { method: "tools/call", params: { name: "launch_app", arguments: { name: "Google Chrome" } } });
     expect.soft(opened.body.content[0].text, "a browser launch").toEqual(STOPPED);
-    expect.soft((await hostRpc(screen, { method: "tools/call", params: { name: "click", arguments: WORD_WINDOW } })).body.content[0].text, "another app").toBe("host-did-click");
+    expect.soft((await screenStep(screen)).body.content[0].text, "another app").toBe("host-did-click");
     const handed = await handedTo(bot, running.agents.env.MURAGE_COMMS_TOKEN, peer, "screenweb stop handed");
     expect.soft(await chromeStep(handed.computer.env.MURAGE_CONTROL_TOKEN), "a hand-off").toEqual({ sent: 0, text: STOPPED });
     await endTurn(peer); await endTurn(bot);
@@ -1526,7 +1594,7 @@ it("BROWSER-1028 E2 the screen on a browser window is said once in a turn, never
   try {
     const first = await heldTurn(bot, "browser note one"), screen = first.computer.env.MURAGE_CONTROL_TOKEN;
     expect((await chromeStep(screen)).sent, "setup: closed while the browser works").toBe(0);
-    expect((await hostRpc(screen, { method: "tools/call", params: { name: "click", arguments: { pid: 4242, window_id: 7, x: 5, y: 5 } } })).body.content[0].text, "setup: another app's window is open").toBe("host-did-click");
+    expect((await screenStep(screen, { ...WORD_WINDOW, x: 5, y: 5 })).body.content[0].text, "setup: another app's window is open").toBe("host-did-click");
     expect(await notes(bot.threadId)).toEqual([]);
     writeFileSync(mode, JSON.stringify({ engineDown: true }));
     expect((await browserStep(first.browser.env.MURAGE_CONTROL_TOKEN)).ok).toBe(false);
@@ -1683,7 +1751,17 @@ function designRbindRows(): typeof RBIND_ROWS {
   return rows;
 }
 
-const screenStep = (token: string) => hostRpc(token, { method: "tools/call", params: { name: "click", arguments: WORD_WINDOW } });
+const refusedClick = async (token: string) => {
+  const answer = await hostRpc(token, { method: "tools/call", params: { name: "click", arguments: WORD_WINDOW } });
+  expect(answer.body).toMatchObject({ isError: true, content: [{ text: expect.stringContaining("Host computer access is off") }] });
+};
+const screenActions = ["bring_to_front", "get_window_state", "click"];
+async function screenStep(token: string, target: typeof WORD_WINDOW & { x?: number; y?: number } = WORD_WINDOW) {
+  const selected = await hostRpc(token, { method: "tools/call", params: { name: "bring_to_front", arguments: WORD_WINDOW } });
+  if (selected.body.isError || selected.status !== 200) return selected;
+  const look = await hostRpc(token, { method: "tools/call", params: { name: "get_window_state", arguments: WORD_WINDOW } });
+  return hostRpc(token, { method: "tools/call", params: { name: "click", arguments: { ...target, screen_view: viewOf(look.body) } } });
+}
 /** A screen step that either runs or is held at a card: resolves once the step answered or a card beyond `cards` is up, so a wrong card
  *  fails at the card-count assertion instead of a timeout. */
 const settledStep = async (threadId: string, token: string, cards = 0) => {
@@ -1719,7 +1797,7 @@ it("B09-D2 an Auto bot with a browser mode is asked exactly once before its firs
     const next = await settledStep(bot.threadId, token, 1);
     expect((await consentCards(bot.threadId)).length, "B09-D2 asked twice in one turn").toBe(1);
     await expect.poll(() => JSON.stringify(next()?.body ?? ""), { timeout: 10_000 }).toContain("host-did-click");
-    expect(hostCalls().slice(before)).toEqual(["click", "click"]);
+    expect(hostCalls().slice(before)).toEqual([...screenActions, ...screenActions]);
   } finally { await endTurn(bot); }
   await fixture.restart();
   const proof = await api("GET", "/api/desktop-secret");
@@ -1731,7 +1809,7 @@ it("B09-D2 an Auto bot with a browser mode is asked exactly once before its firs
     const step = await settledStep(bot.threadId, servers.computer.env.MURAGE_CONTROL_TOKEN, 1);
     expect((await consentCards(bot.threadId)).length, "B09-D2 asked again after the restart").toBe(1);
     await expect.poll(() => JSON.stringify(step()?.body ?? ""), { timeout: 10_000 }).toContain("host-did-click");
-    expect(hostCalls().slice(before)).toEqual(["click", "click", "click"]);
+    expect(hostCalls().slice(before)).toEqual([...screenActions, ...screenActions, ...screenActions]);
   } finally { await endTurn(bot); }
 }, 150_000);
 
@@ -1753,7 +1831,7 @@ it("B11e-T1 an Auto bot with its browser off is asked exactly once before its fi
     const [card] = await consentCards(bot.threadId);
     expect((await api("POST", `/api/threads/${bot.threadId}/respond`, { requestHandle: card.card.requestHandle, action: "allow" })).status).toBe(200);
     await expect.poll(() => JSON.stringify(first()?.body ?? ""), { timeout: 10_000, message: "B11e-T1 the allowed step did not run" }).toContain("host-did-click");
-    expect(hostCalls().slice(before)).toEqual(["click"]);
+    expect(hostCalls().slice(before)).toEqual(screenActions);
   } finally { await endTurn(bot); }
 }, 90_000);
 
@@ -1773,7 +1851,7 @@ it.each([
     const step = await settledStep(bot.threadId, servers.computer.env.MURAGE_CONTROL_TOKEN);
     expect((await consentCards(bot.threadId)).length, `B09-D3 ${site} raised a consent card`).toBe(0);
     expect(JSON.stringify(step()?.body)).toContain("host-did-click");
-    expect(hostCalls().slice(before)).toEqual(["click"]);
+    expect(hostCalls().slice(before)).toEqual(screenActions);
     // No limits answers without storing an owner's answer: once No limits is off, this bot is still asked (self-review M1).
     if (site === "no limits") expect((await state(bot.id)).hostComputerConsent ?? "ask", "B09-D3 No limits stored an answer for the owner").toBe("ask");
   } finally { await endTurn(bot); }
@@ -1801,9 +1879,10 @@ it("B09-D4 No limits: a screen step, the step after Ask again, and the step afte
     await expect.poll(() => JSON.stringify(again()?.body ?? ""), { timeout: 10_000, message: "B09-D4 the step after Ask again did not run" }).toContain("host-did-click");
     expect((await api("PATCH", `/api/bots/${bot.id}`, { hostComputerConsent: "declined" })).status).toBe(200);
     const refused = await settledStep(bot.threadId, token);
+    await refusedClick(token);
     expect((await consentCards(bot.threadId)).length, "B09-D4 No limits raised a card after Declined").toBe(0);
     await expect.poll(() => refused()?.body?.isError, { timeout: 10_000 }).toBe(true);
-    expect(hostCalls().slice(before), "B09-D4 the screen was reached after Declined").toEqual(["click", "click"]);
+    expect(hostCalls().slice(before), "B09-D4 the screen was reached after Declined").toEqual([...screenActions, ...screenActions]);
   } finally { await endTurn(bot); }
 }, 90_000);
 
@@ -1841,7 +1920,8 @@ it("B11ds Never closes an open Auto card and revokes a later remembered Yes acro
     expect((await state(bot.id)).hostComputerConsent).toBe("allowed");
     await choose("declined");
     expect((await screenStep(token)).body.isError).toBe(true);
-    expect(hostCalls().slice(before)).toEqual(["click"]);
+    await refusedClick(token);
+    expect(hostCalls().slice(before)).toEqual(screenActions);
   } finally { await endTurn(bot); }
   await fixture.restart();
   headers = { "x-murage-surface": "desktop", "x-murage-surface-secret": (await api("GET", "/api/desktop-secret")).body.secret };

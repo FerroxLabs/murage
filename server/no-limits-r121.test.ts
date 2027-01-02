@@ -71,7 +71,8 @@ describe("r1.2.1 review regressions", () => {
   it.each([80, 10_000])("bounds the unterminated fallback with %i backslashes", count => {
     const module = new URL("./no-limits-code.ts", import.meta.url).href;
     const code = `import { judge } from ${JSON.stringify(module)}; console.log(judge('python', ${JSON.stringify("'" + "\\".repeat(count))}).cls);`;
-    const result = spawnSync(process.execPath, ["--experimental-strip-types", "--input-type=module", "-e", code], { encoding: "utf8", timeout: 3000 });
+    // over stdin: Windows takes no command line as long as this program
+    const result = spawnSync(process.execPath, ["--experimental-strip-types", "--input-type=module", "-"], { input: code, encoding: "utf8", timeout: 3000 });
     expect(result.error?.message).toBeUndefined();
     expect(result.status).toBe(0);
     expect(result.stdout.trim()).toBe("cut");

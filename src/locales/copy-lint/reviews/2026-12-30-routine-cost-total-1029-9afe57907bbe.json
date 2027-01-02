@@ -1,0 +1,95 @@
+{
+  "version": 1,
+  "reviewer": {
+    "kind": "agent",
+    "name": "routine-cost-copy-reader",
+    "account": "Independent read-only review of the Today routine cost words in eight languages and the reviewer list"
+  },
+  "author": "routinecost",
+  "date": "2026-12-30",
+  "base": "749d63d4bbb8d1186d0111c3e2ee04aa1a8a9af1",
+  "scope": "RoutineCost",
+  "strings": {
+    "en:ux.l2a.today.runCost.notInTotal": {
+      "text": "{n} runs are not in this total. Murage can't tell how they are paid for.",
+      "en": "{n} runs are not in this total. Murage can't tell how they are paid for.",
+      "verdict": "pass"
+    },
+    "en:ux.l2a.today.runCost.notInTotalOne": {
+      "text": "1 run is not in this total. Murage can't tell how it is paid for.",
+      "en": "1 run is not in this total. Murage can't tell how it is paid for.",
+      "verdict": "pass"
+    },
+    "de:ux.l2a.today.runCost.notInTotal": {
+      "text": "{n} Ausführungen sind in dieser Summe nicht enthalten. Murage kann nicht feststellen, wie sie bezahlt werden.",
+      "en": "{n} runs are not in this total. Murage can't tell how they are paid for.",
+      "verdict": "pass"
+    },
+    "de:ux.l2a.today.runCost.notInTotalOne": {
+      "text": "1 Ausführung ist in dieser Summe nicht enthalten. Murage kann nicht feststellen, wie sie bezahlt wird.",
+      "en": "1 run is not in this total. Murage can't tell how it is paid for.",
+      "verdict": "pass"
+    },
+    "es:ux.l2a.today.runCost.notInTotal": {
+      "text": "{n} ejecuciones no están incluidas en este total. Murage no puede determinar cómo se pagan.",
+      "en": "{n} runs are not in this total. Murage can't tell how they are paid for.",
+      "verdict": "pass"
+    },
+    "es:ux.l2a.today.runCost.notInTotalOne": {
+      "text": "1 ejecución no está incluida en este total. Murage no puede determinar cómo se paga.",
+      "en": "1 run is not in this total. Murage can't tell how it is paid for.",
+      "verdict": "pass"
+    },
+    "fr:ux.l2a.today.runCost.notInTotal": {
+      "text": "{n} exécutions ne sont pas comprises dans ce total. Murage ne peut pas déterminer comment elles sont payées.",
+      "en": "{n} runs are not in this total. Murage can't tell how they are paid for.",
+      "verdict": "pass"
+    },
+    "fr:ux.l2a.today.runCost.notInTotalOne": {
+      "text": "1 exécution n’est pas comprise dans ce total. Murage ne peut pas déterminer comment elle est payée.",
+      "en": "1 run is not in this total. Murage can't tell how it is paid for.",
+      "verdict": "pass"
+    },
+    "hi:ux.l2a.today.runCost.notInTotal": {
+      "text": "{n} रन इस कुल राशि में शामिल नहीं हैं। Murage को पता नहीं है कि इनका भुगतान कैसे होता है।",
+      "en": "{n} runs are not in this total. Murage can't tell how they are paid for.",
+      "verdict": "pass"
+    },
+    "hi:ux.l2a.today.runCost.notInTotalOne": {
+      "text": "1 रन इस कुल राशि में शामिल नहीं है। Murage को पता नहीं है कि इसका भुगतान कैसे होता है।",
+      "en": "1 run is not in this total. Murage can't tell how it is paid for.",
+      "verdict": "pass"
+    },
+    "ja:ux.l2a.today.runCost.notInTotal": {
+      "text": "{n} 回の実行はこの合計に含まれていません。Murage では支払い方法を確認できません。",
+      "en": "{n} runs are not in this total. Murage can't tell how they are paid for.",
+      "verdict": "pass"
+    },
+    "ja:ux.l2a.today.runCost.notInTotalOne": {
+      "text": "1 回の実行はこの合計に含まれていません。Murage では支払い方法を確認できません。",
+      "en": "1 run is not in this total. Murage can't tell how it is paid for.",
+      "verdict": "pass"
+    },
+    "pt-br:ux.l2a.today.runCost.notInTotal": {
+      "text": "{n} execuções não estão neste total. O Murage não consegue identificar como elas são pagas.",
+      "en": "{n} runs are not in this total. Murage can't tell how they are paid for.",
+      "verdict": "pass"
+    },
+    "pt-br:ux.l2a.today.runCost.notInTotalOne": {
+      "text": "1 execução não está neste total. O Murage não consegue identificar como ela é paga.",
+      "en": "1 run is not in this total. Murage can't tell how it is paid for.",
+      "verdict": "pass"
+    },
+    "zh:ux.l2a.today.runCost.notInTotal": {
+      "text": "{n} 次运行未计入此总额。Murage 无法确定其付款方式。",
+      "en": "{n} runs are not in this total. Murage can't tell how they are paid for.",
+      "verdict": "pass"
+    },
+    "zh:ux.l2a.today.runCost.notInTotalOne": {
+      "text": "1 次运行未计入此总额。Murage 无法确定其付款方式。",
+      "en": "1 run is not in this total. Murage can't tell how it is paid for.",
+      "verdict": "pass"
+    }
+  },
+  "files": {}
+}

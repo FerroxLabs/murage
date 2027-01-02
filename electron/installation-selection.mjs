@@ -2,7 +2,8 @@ import { createHash, randomUUID } from "node:crypto";
 import { closeSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { acquireDataDirLease, dataDirLeasePaths, inspectDataDirLease } from "./data-dir-lease.mjs";
-import { readRestoreReview } from "./restore-review.mjs";
+import { interruptedRestoreWords } from "./update-recovery-copy.mjs";
+import { assertRestoreReviewed, readRestoreReview } from "./restore-review.mjs";
 import { restoredConnectionProfile } from "./restored-connections.mjs";
 
 const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
@@ -196,6 +197,51 @@ export function requestedRootOfCopy(userData, dataDirectory) {
   } catch { return null; }
 }
 
+function originalDataStamp(root) {
+  try {
+    const folder = directory(root);
+    const db = lstatSync(path.join(root, "messages.db"), { bigint: true });
+    if (db.isFile() && db.size && db.ino && folder.ino) {
+      return digest([root, folder.dev, folder.ino, folder.birthtimeMs, db.dev, db.ino, db.birthtimeNs, db.size, db.mtimeNs].join(":"));
+    }
+  } catch { /* No assurance about data we could not identify. */ }
+  return null;
+}
+
+function clearOpening(file, raw) {
+  try {
+    if (bytes(file) === raw) { unlinkSync(file); syncParent(file); }
+  } catch { /* A notice cannot change the outcome of a restore. */ }
+}
+
+/** The worker has no journal yet while opening the archive. Keep only a generation and a local fingerprint. */
+export function beginRestoreOpening({ userData, dataDirectory, requestedRoot = dataDirectory }) {
+  if (!userData || !dataDirectory) return;
+  const file = locations(userData, requestedRoot).selector + ".opening";
+  const id = randomUUID(), pending = file + "." + id;
+  const raw = JSON.stringify({ id, stamp: originalDataStamp(dataDirectory) });
+  writeFileSync(pending, raw, { flag: "wx", mode: 0o600, flush: true });
+  try { renameSync(pending, file); syncParent(file); }
+  finally { if (entry(pending)) unlinkSync(pending); }
+  return () => clearOpening(file, raw);
+}
+
+function openingNotice(file) {
+  try {
+    const raw = bytes(file);
+    if (!raw) return {};
+    const record = JSON.parse(raw);
+    if (!uuid.test(record?.id)) return {};
+    return { interrupted(root, language, show) {
+      // A published switch or a pending rollback has its own recovery page.
+      try { assertRestoreReviewed(root); } catch { clearOpening(file, raw); return; }
+      const kept = hash.test(record.stamp) && record.stamp === originalDataStamp(root);
+      show(interruptedRestoreWords(language, kept));
+      clearOpening(file, raw);
+    } };
+  } catch { return {}; }
+}
+
 /** Selection is scoped to the exact requested root. Never falls back when a
  * selected installation is missing, redirected or lacks its restore barrier,
  * except after that installation's restore was undone (see undone()). */
@@ -203,12 +249,13 @@ export function resolveInstallationSelection(userData, requestedRoot) {
   const initial = locations(userData, requestedRoot);
   const selected = selectedRecord(userData, requestedRoot);
   sweepDiscardedSeparateInstallations(initial.storage, initial.selector, selected?.record.id ?? null);
-  if (!selected) return { dataDirectory: initial.requested, selected: false };
+  const notice = openingNotice(initial.selector + ".opening");
+  if (!selected) return { dataDirectory: initial.requested, selected: false, ...notice };
   const { record, places } = selected;
   finishInterruptedUndo(selected);
   if (undone(selected)) { retire(selected); return { dataDirectory: initial.requested, selected: false }; }
   validRestoredTarget(places.dataDirectory);
-  return { dataDirectory: places.dataDirectory, selected: true, originalRoot: record.originalRoot };
+  return { dataDirectory: places.dataDirectory, selected: true, originalRoot: record.originalRoot, ...notice };
 }
 
 /** A main-owned plan names a new leaf but performs no write before consent. */

@@ -1,0 +1,20 @@
+{
+  "pick": "Pick the way that fits you.",
+  "have": "I have a Cloud",
+  "connect": "Connect my Cloud",
+  "signIn": "Sign in to the Cloud you already have.",
+  "badge": "Not open yet",
+  "join": "Join the waiting list",
+  "closed": "Murage Cloud is not open for new sign-ups yet.",
+  "description": "Leave your email address and we will write to you when you can set yours up.",
+  "consent": "Email me when my Murage Cloud place is ready, and when Team and Business plans open",
+  "privacy": "One short email now to confirm, then only those. No launch date until there is a real one.",
+  "email": "Email address",
+  "joining": "Joining…",
+  "invalid": "That does not look like an email address.",
+  "error": "We could not reach Murage Cloud. Try again.",
+  "limit": "Too many tries from here. Wait a few minutes, then try again.",
+  "joined": "You are on the waiting list",
+  "confirmed": "We will write to {email} when you can set yours up.",
+  "leave": "To leave, use the link in your waiting list email. To change your address, leave and join again."
+}

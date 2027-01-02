@@ -144,7 +144,9 @@ describe("Forget from the screen (2.1, 2.5)", () => {
     const first = await act({ action: "forget", kind: "record", id });
     expect(first.status).toBe("excluded");
     const epoch = Number(database().prepare("SELECT deletion_epoch FROM memory_meta WHERE id=1").get()!.deletion_epoch);
-    expect(await act({ action: "forget", kind: "record", id })).toEqual({ status: "excluded", already: true });
+    expect(await act({ action: "forget", kind: "record", id })).toEqual({
+      status: "excluded", already: true, derivedCleanup: "pending", finished: false, pending: ["derived"], stored: false,
+    });
     expect(tombstones(id)).toBe(1);
     expect(Number(database().prepare("SELECT deletion_epoch FROM memory_meta WHERE id=1").get()!.deletion_epoch)).toBe(epoch);
   });
@@ -231,7 +233,7 @@ describe("forget-pip (2.2)", () => {
   };
   it("deletes a continuity row at the version the screen saw", async () => {
     const id = commitment();
-    expect(await act({ action: "forget-pip", id, expectedVersion: 1 })).toEqual({ id, deleted: true });
+    expect(await act({ action: "forget-pip", id, expectedVersion: 1 })).toEqual({ id, deleted: true, finished: true });
     expect(row(id).state).toBe("deleted");
     expect(tombstones(id)).toBe(1);
   });

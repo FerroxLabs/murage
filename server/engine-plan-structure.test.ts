@@ -25,10 +25,11 @@ describe("engine-history deletion structure", () => {
 
   it("only the strict reader imports the file system, sqlite or zlib", () => {
     const using = (module: string) => Object.keys(ENGINE_FILES).filter((name) => importsOf(source(name)).modules.includes(module)).sort();
-    expect(using("node:sqlite")).toEqual(["engine-fs.ts"]);
+    expect(using("node:sqlite")).toEqual(["sentinel/io-meter.ts", "sqlite-open.ts"]);
+    expect(using("./sqlite-open.ts")).toEqual(["engine-fs.ts", "io-meter.ts"]);
+    expect(using("./counted-fs.ts")).toEqual(["engine-fs.ts"]);
     expect(using("node:zlib")).toEqual(["engine-fs.ts"]);
-    // the strict reader, the loader of the native addon (it only looks for the file), the macOS look at open files (its own temp folder), and the audited leaf that finds the worker
-    expect(using("node:fs")).toEqual(["engine-exclusion.ts", "engine-fs.ts", "engine-writers.ts", "proxy-paths.ts"]);
+    expect(using("node:fs")).toEqual(["../electron/data-dir-lease.mjs", "../electron/windows-native.mjs", "../shared/sentinel-installation.mjs", "counted-fs.ts", "engine-exclusion.ts", "engine-fs.ts", "engine-writers.ts", "io-meter.ts", "io-written.ts", "meter-copy-cleanup.ts", "proxy-paths.ts", "sentinel-descriptor-state.ts", "sentinel-io-coverage.ts", "sentinel/file-receipts.ts", "sentinel/io-meter.ts", "sentinel/paths.ts", "sentinel/win-acl.ts"]);
     // proxy-paths.ts reads its name list from shared/spawned-proxies.mjs: that file must stay import-free data
     expect(importsOf(readFileSync(join(SERVER, "..", "shared", "spawned-proxies.mjs"), "utf8")).modules).toEqual([]);
   });

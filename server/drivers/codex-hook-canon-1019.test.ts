@@ -20,12 +20,12 @@ import { CodexDriver } from './codex.ts';
 import { resetIsolationCache } from './isolation-cache.ts';
 import { ensureDirs } from '../config.ts';
 import { recordAdmittedEvents, type EventRecorder } from '../testing/admitted-events.ts';
-import { removeTempDirSync } from '../testing/cleanup.ts';
+import { removeTempDir } from '../testing/cleanup.ts';
 import type { ProviderInstance } from '../contracts.ts';
 const cli = fileURLToPath(new URL('../testing/fake-codex-app-server.ts', import.meta.url));
 let root = ''; let instance: ProviderInstance | undefined; let recorder: EventRecorder | undefined;
 beforeEach(() => { ensureDirs(); resetIsolationCache(); canonical.failAt = ''; canonical.checks = []; root = mkdtempSync(join(tmpdir(), 'codex-canon-')); chmodSync(cli, 0o755); });
-afterEach(async () => { recorder?.stop(); await instance?.dispose(); instance = undefined; removeTempDirSync(root); });
+afterEach(async () => { recorder?.stop(); await instance?.dispose(); instance = undefined; await removeTempDir(root); });
 async function start(call: Record<string, unknown> = {}) {
   const home = join(root, 'home'); mkdirSync(home); writeFileSync(join(home, 'config.toml'), '');
   const dump = join(root, 'dump.json');

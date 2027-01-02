@@ -74,7 +74,9 @@ export class SettleCopyError extends Error {
 /** Free disk a settle needs before its first write: the copy's pages again (the .db plus its -wal frames, what VACUUM INTO writes at
  * most), plus headroom. One observation, not a reservation (R6.2): a disk that fills during the settle anyway makes SQLite fail, and the
  * settle then removes everything it wrote. */
-export const settleNeedBytes = (copyBytes: number) => copyBytes + Math.max(64 * 1048576, Math.ceil(copyBytes * 0.1));
+// Keep the full second copy even on tiny volumes, but don't reserve more than a tenth of the drive as fixed headroom.
+export const settleNeedBytes = (copyBytes: number, volumeBytes = Infinity) =>
+  copyBytes + Math.max(Math.min(64 * 1048576, Math.ceil(volumeBytes * 0.1)), Math.ceil(copyBytes * 0.1));
 
 /** The disk is too short for the settle's second copy: nothing was written, the caller leaves its copy unpublished and tries later.
  * Its message reads as a full disk ("no space left"), so callers that already tell the owner about a full disk do so here too. */
@@ -89,17 +91,21 @@ export class SettleCopySpaceError extends SettleCopyError {
 }
 
 /** Free bytes on the volume holding `path`, or null when the volume does not report a usable size (unknown, not full). */
-export function freeBytesAt(path: string): number | null {
-  const stats = statfsSync(dirname(path));
+export function freeBytesAt(path: string, stats = statfsSync(dirname(path))): number | null {
   const blocks = Number(stats.blocks), bavail = Number(stats.bavail), bsize = Number(stats.bsize);
   if (!Number.isFinite(blocks) || !Number.isFinite(bavail) || !Number.isFinite(bsize) || blocks <= 0 || bsize <= 0 || bavail < 0) return null;
   return bavail * bsize;
 }
 
-/** Throws SettleCopySpaceError when the volume holding `path` has less than `needBytes` free. An unreadable volume does not block. */
-export function requireFreeBytes(path: string, needBytes: number): void {
-  let free: number | null = null;
-  try { free = settleCopyIo.freeBytes(path); } catch { free = null; }
+/** An unreadable volume does not block. SQLite still reports a drive that fills during the write. */
+function requireSettleSpace(path: string, copyBytes: number): void {
+  let free: number | null, volumeBytes: number;
+  try {
+    const stats = statfsSync(dirname(path));
+    free = settleCopyIo.freeBytes(path, stats);
+    volumeBytes = stats.blocks * stats.bsize;
+  } catch { return; }
+  const needBytes = settleNeedBytes(copyBytes, volumeBytes);
   if (free !== null && free < needBytes) throw new SettleCopySpaceError(needBytes, free);
 }
 
@@ -171,7 +177,7 @@ export interface SettleCopyOptions {
 
 /** The points of a settle a crash test stops at (a real SIGKILL in a child process); a no-op otherwise. */
 export type SettleStep = "opened" | "optimized" | "vacuumed" | "renamed";
-export const settleCopyIo: { step: (step: SettleStep, partial: string) => void; freeBytes: (path: string) => number | null } = { step: () => {}, freeBytes: freeBytesAt };
+export const settleCopyIo: { step: (step: SettleStep, partial: string) => void; freeBytes: typeof freeBytesAt } = { step: () => {}, freeBytes: freeBytesAt };
 
 /** Settles a PRIVATE copy that nothing else has open. On any throw the copy and its three side files are removed and the error
  * is rethrown: an unsettled copy is never left to be published. The caller publishes (its own no-replace rule) after it. */
@@ -183,7 +189,7 @@ export function settleFtsCopy(partial: string, options: SettleCopyOptions): void
     // R6.2: the free disk is checked before the first write (the read-write open, the journal switch that folds a -wal in, the orphan
     // delete, optimize), for the copy's pages again: the .db plus its -wal (a damaged export's raw copy has one). Short: nothing written.
     const walPath = `${partial}-wal`;
-    requireFreeBytes(partial, settleNeedBytes(statSync(partial).size + (existsSync(walPath) ? statSync(walPath).size : 0)));
+    requireSettleSpace(partial, statSync(partial).size + (existsSync(walPath) ? statSync(walPath).size : 0));
     db = openSqlite(partial);
     // 1. every pragma read back: the journal stays in memory, temp pages too, freed pages are zeroed
     expectPragma(db, "PRAGMA journal_mode=MEMORY", "memory");

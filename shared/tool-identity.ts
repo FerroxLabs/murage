@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { canonicalJson } from "./canonical-json.ts";
-import { ACP_IDENTIFYING_KINDS, mountOf } from "./app-action-grant.ts";
+import { ACP_IDENTIFYING_KINDS, codexReadPath, mountOf } from "./app-action-grant.ts";
 import { isGenericTool } from "./app-action-words.ts";
 import { WRAP_DEPTH } from "./scan-limits.ts";
 import type { McpMountRecord } from "./mount-identity.ts";
@@ -210,7 +210,9 @@ export function toolIdentity(engine: string, frame: EngineFrame, ctx: IdentityCt
     if (meta && Object.hasOwn(meta, "fuigo/tool")) {
       provenance = "stamp";
       const stamp = object(meta["fuigo/tool"]);
-      if (!stamp || stamp.version !== 1 || !part(stamp.namespace) || !part(stamp.name) || !part(stamp.kind) || stamp.kind !== frame.kind) return bad("unreadable or mismatched stamp");
+      if (!stamp || stamp.version !== 1 || !part(stamp.namespace) || !part(stamp.name) || !part(stamp.kind)) return bad("unreadable or mismatched stamp");
+      if (stamp.namespace === "codex" && frame.kind === "other" && codexReadPath(stamp.name, stamp.kind, frame.rawInput)) return finish(stamp.namespace, stamp.name);
+      if (stamp.kind !== frame.kind) return bad("unreadable or mismatched stamp");
       const { namespace, name } = stamp;
       if (namespace === "mcp") return mounted(name) ? finish(namespace, name) : bad("unproven MCP mount");
       if (namespace === "opencode" || namespace === "codex") {

@@ -182,27 +182,31 @@ async function bootWithDeletedGroup(mockSettle?: () => void) {
   return { migration, records, db, cold, gone, data: join(home, "data") };
 }
 
-it("T11: at boot the prune's copy is settled; an earlier final .db and the -wal beside it are left as they are (R6.2)", async () => {
+it("T11: a legacy prune copy is settled and boot adds none; an earlier final .db and the -wal beside it are left as they are (R6.2)", async () => {
   const b = await bootWithDeletedGroup();
   const earlier = join(b.data, "project-rows-before-prune-1700000000000.db");
   writeFileSync(earlier, "an earlier copy");
   writeFileSync(`${earlier}-wal`, DELETED_TEXT.ef);
   mkdirSync(join(b.data, "unrelated"), { recursive: true });
+  expect(b.migration.snapshotProjectRows(b.db, NOW)).toBe(true);
   b.migration.reconcileProjectRecords(b.cold);
   expect(b.records.projectSettingsFor(b.db, b.gone.id)).toBeNull();
   expect(readFileSync(earlier, "utf8")).toBe("an earlier copy");
   expect(readFileSync(`${earlier}-wal`, "utf8")).toBe(DELETED_TEXT.ef);
   const made = readdirSync(b.data).filter(name => name.startsWith("project-rows-before-prune-") && !name.startsWith("project-rows-before-prune-1700000000000.db"));
-  expect(made).toHaveLength(1);
+  expect(made).toEqual([`project-rows-before-prune-${NOW}.db`]);
   const copy = new DatabaseSync(join(b.data, made[0]), { readOnly: true });
   try { expect(ftsSettled(copy)).toBe("settled"); expect(keptRows(copy, "kept")).toBe(300); } finally { copy.close(); }
   expect(fileHolds(join(b.data, made[0]), DELETED_TEXT.ef)).toBe(false);
 });
 
-it("T11: a settle failure skips the prune: the rows stay and no copy is left under any name", async () => {
+it("T11: a failed legacy settle leaves rows intact and no copy, and boot can still prune", async () => {
   const b = await bootWithDeletedGroup(() => { throw new Error("settle refused"); });
-  b.migration.reconcileProjectRecords(b.cold);
+  expect(b.migration.snapshotProjectRows(b.db, NOW)).toBe(false);
   expect(b.records.projectSettingsFor(b.db, b.gone.id)).not.toBeNull();
+  expect(readdirSync(b.data).filter(name => name.startsWith("project-rows-before-prune-"))).toEqual([]);
+  b.migration.reconcileProjectRecords(b.cold);
+  expect(b.records.projectSettingsFor(b.db, b.gone.id)).toBeNull();
   expect(readdirSync(b.data).filter(name => name.startsWith("project-rows-before-prune-"))).toEqual([]);
 });
 
