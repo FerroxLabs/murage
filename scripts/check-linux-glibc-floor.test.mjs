@@ -13,7 +13,9 @@ import { removeTempDirSync } from "../server/testing/cleanup.ts";
 // Pin tiny local fixture bytes while exercising the gate's real SHA-256 hashing.
 vi.mock("./cua-linux-release.mjs", async importOriginal => {
   const actual = await importOriginal();
-  return { ...actual, LINUX_CUA_RELEASE: Object.freeze({
+  return { ...actual,
+    X11_FILES: Object.fromEntries(Object.keys(actual.X11_FILES).map(name => [name, actual.sha256(Buffer.from("\x7fELF" + name))])),
+    LINUX_CUA_RELEASE: Object.freeze({
     ...actual.LINUX_CUA_RELEASE,
     driverSha256: actual.sha256(Buffer.from("\x7fELFcua-driver")),
     cursorThemeSha256: actual.sha256(Buffer.from("\x7fELFcua-cursor-theme")),
@@ -57,8 +59,8 @@ describe("numeric GLIBC ceilings", () => {
     for (const version of ["2.28", "2.28.0", null]) expect(exceedsCeiling(version, "resources/other")).toBe(false);
     for (const version of ["2.28.1", "2.29", "2.38", "2.100", "3.0"]) expect(exceedsCeiling(version, "resources/other")).toBe(true);
   });
-  it("grants only the two reviewed CUA files 2.30, never 2.31", () => {
-    expect(Object.keys(REVIEWED_CEILINGS)).toEqual(["resources/cua-linux-x64/cua-driver", "resources/cua-linux-x64/cua-cursor-theme"]);
+  it("grants only the five reviewed CUA files 2.30, never 2.31", () => {
+    expect(Object.keys(REVIEWED_CEILINGS)).toEqual(["resources/cua-x11-x64/cua-driver", "resources/cua-x11-x64/cua-driver-previous", "resources/cua-x11-x64/cua-cursor-theme", "resources/cua-linux-x64/cua-driver", "resources/cua-linux-x64/cua-cursor-theme"]);
     expect(REVIEWED_CEILINGS["resources/cua-linux-x64/cua-driver"].sha256).toBe(LINUX_CUA_RELEASE.driverSha256);
     expect(REVIEWED_CEILINGS["resources/cua-linux-x64/cua-cursor-theme"].sha256).toBe(LINUX_CUA_RELEASE.cursorThemeSha256);
     for (const [file, { sha256 }] of Object.entries(REVIEWED_CEILINGS)) {
@@ -109,10 +111,10 @@ it("walks only regular ELF files, never links or non-ELF files", () => {
 });
 
 describe("package gate orchestration", () => {
-  it("prints both allowances even with no artifacts", () => {
+  it("prints all allowances even with no artifacts", () => {
     const log = vi.fn(), error = vi.fn(), exec = vi.fn();
     expect(checkLinuxGlibcFloor([], { exec, log, error })).toBe(1);
-    expect(log.mock.calls).toHaveLength(2);
+    expect(log.mock.calls).toHaveLength(5);
     for (const [resourcePath, allowance] of Object.entries(REVIEWED_CEILINGS)) {
       expect(log).toHaveBeenCalledWith(`Allowance ${resourcePath} sha256=${allowance.sha256} ceiling=GLIBC_${allowance.ceiling}: ${allowance.reason}`);
     }
@@ -122,7 +124,10 @@ describe("package gate orchestration", () => {
     const file = write(scratch(), "fuigo"), log = vi.fn(), error = vi.fn();
     const exec = vi.fn(() => {
       for (const [resourcePath, allowance] of Object.entries(REVIEWED_CEILINGS)) {
-        expect(log).toHaveBeenCalledWith(`Allowance ${resourcePath} sha256=${allowance.sha256} ceiling=GLIBC_2.30: pinned Linux cua-driver-rs ${LINUX_CUA_RELEASE.version} prebuilt; ceiling approved by owner on 2026-10-26`);
+        const reason = resourcePath.startsWith("resources/cua-x11-x64/")
+          ? "pinned X11 driver and fallback, same approved ceiling"
+          : `pinned Linux cua-driver-rs ${LINUX_CUA_RELEASE.version} prebuilt; ceiling approved by owner on 2026-10-26`;
+        expect(log).toHaveBeenCalledWith(`Allowance ${resourcePath} sha256=${allowance.sha256} ceiling=GLIBC_2.30: ${reason}`);
       }
       return `GLIBC_2.9 GLIBC_${version}`;
     });
@@ -142,14 +147,14 @@ describe("package gate orchestration", () => {
     let root;
     const exec = vi.fn((command, args) => {
       if (command === "objdump") return path.basename(args[1]).startsWith("cua-") ? "GLIBC_2.30" : "GLIBC_2.28";
-      expect(log.mock.calls.filter(([line]) => line.startsWith("Allowance "))).toHaveLength(2);
+      expect(log.mock.calls.filter(([line]) => line.startsWith("Allowance "))).toHaveLength(5);
       if (command === "dpkg-deb") {
         expect(args.slice(0, 2)).toEqual(["-x", input]); root = args[2];
       } else if (command === "unsquashfs") {
         expect(args).toEqual(["-no-xattrs", "-d", expect.any(String), "-o", "300", input]); root = args[2];
       } else throw new Error(`Unexpected executable ${command}`);
       const prefix = extension === "deb" ? "opt/Murage/" : "";
-      for (const name of ["cua-driver", "cua-cursor-theme"]) write(root, prefix + "resources/cua-linux-x64/" + name, cuaBytes(name));
+      for (const file of Object.keys(REVIEWED_CEILINGS)) write(root, prefix + file, cuaBytes(path.basename(file)));
       write(root, prefix + "resources/fuigo/fuigo");
       write(root, prefix + "readme", "not ELF");
       return "";
@@ -157,16 +162,16 @@ describe("package gate orchestration", () => {
     expect(checkLinuxGlibcFloor([input], { exec, log, error })).toBe(0);
     expect(error).not.toHaveBeenCalled();
     expect(existsSync(path.dirname(root))).toBe(false);
-    expect(exec.mock.calls.filter(([command]) => command === "objdump")).toHaveLength(extension === "deb" ? 3 : 4);
+    expect(exec.mock.calls.filter(([command]) => command === "objdump")).toHaveLength(extension === "deb" ? 6 : 7);
     expect(exec.mock.calls.some(([command]) => command === input)).toBe(false);
     for (const resourcePath of Object.keys(REVIEWED_CEILINGS)) {
       expect(log).toHaveBeenCalledWith(`CUA ${input}: ${resourcePath} found=yes matched=yes`);
     }
   });
   describe.each(["deb", "AppImage"])("%s CUA identity and ceiling", extension => {
-    it.each(["cua-driver", "cua-cursor-theme"])("rejects changed %s even below the floor, and pinned bytes above 2.30", name => {
+    it.each(Object.keys(REVIEWED_CEILINGS))("rejects changed %s even below the floor, and pinned bytes above 2.30", resourcePath => {
       const input = write(scratch(), `Murage.${extension}`, extension === "deb" ? "deb" : appImage());
-      const resourcePath = `resources/cua-linux-x64/${name}`;
+      const name = path.basename(resourcePath);
       const relative = (extension === "deb" ? "opt/Murage/" : "") + resourcePath;
       for (const [version, bytes, matched] of [
         ["2.27", elf, false], ["2.28", elf, false], ["2.30", elf, false],
@@ -197,7 +202,7 @@ describe("package gate orchestration", () => {
       for (const resourcePath of Object.keys(REVIEWED_CEILINGS)) {
         expect(log).toHaveBeenCalledWith(`CUA ${input}: ${resourcePath} found=no matched=no`);
       }
-      expect(log.mock.calls.filter(([line]) => line.startsWith("Allowance "))).toHaveLength(2);
+      expect(log.mock.calls.filter(([line]) => line.startsWith("Allowance "))).toHaveLength(5);
     });
   });
   it("reports CUA presence separately for each artifact", () => {
@@ -208,7 +213,7 @@ describe("package gate orchestration", () => {
       if (command === "objdump") return "GLIBC_2.28";
       write(args[2], "opt/Murage/resources/other");
       if (args[1] === first) {
-        for (const name of ["cua-driver", "cua-cursor-theme"]) write(args[2], `opt/Murage/resources/cua-linux-x64/${name}`, cuaBytes(name));
+        for (const file of Object.keys(REVIEWED_CEILINGS)) write(args[2], "opt/Murage/" + file, cuaBytes(path.basename(file)));
       }
       return "";
     };
@@ -218,7 +223,7 @@ describe("package gate orchestration", () => {
       expect(log).toHaveBeenCalledWith(`CUA ${first}: ${resourcePath} found=yes matched=yes`);
       expect(log).toHaveBeenCalledWith(`CUA ${second}: ${resourcePath} found=no matched=no`);
     }
-    expect(log.mock.calls.filter(([line]) => line.startsWith("Allowance "))).toHaveLength(2);
+    expect(log.mock.calls.filter(([line]) => line.startsWith("Allowance "))).toHaveLength(5);
   });
   it("rejects unreviewed nested paths and an over-ceiling reviewed file", () => {
     const input = write(scratch(), "Murage.deb", "deb"), log = vi.fn(), error = vi.fn();

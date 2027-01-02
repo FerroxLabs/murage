@@ -35,7 +35,7 @@ Release builds bundle `server/mcp-server.js` and can run it with Electron's embe
 not need Node.js or pnpm installed.
 
 The installed app keeps no standing key, so first make script access for one bot (see Connection discovery
-below): **Settings → Devices → Advanced → Scripts and other apps**, switch on "Let scripts use a bot", pick
+below): **Settings → Computer → Scripts and other apps**, switch on "Let scripts use a bot", pick
 the bot, choose whether it may also send, and copy the token Murage shows once. Every packaged config then
 carries that token in `MURAGE_TOKEN` and the port in `MURAGE_PORT` (`8799` unless another program held it at
 start, then `18799` or `28799`). A token is refused without an explicit port or URL, so it is never sent while
@@ -76,7 +76,7 @@ fallback when another local process already owns port 8799.
 The harness answers its conversation routes (the fleet, transcripts, search) only to a caller that proved who
 it is, so a script on the same computer cannot read them just by reaching the port. The packaged app and the
 headless install keep no standing key on disk. Instead you make script access for one bot: in Murage, open
-**Settings → Devices → Advanced → Scripts and other apps** (on a headless install, Settings → General in your
+**Settings → Computer → Scripts and other apps** (on a headless install, Settings → General in your
 browser), switch on "Let scripts use a bot", pick the bot, and choose whether it may also send. Murage shows the
 token once; put it in `MURAGE_TOKEN` and set `MURAGE_PORT` (or `MURAGE_URL`). The harness keeps only a hash of
 the token, so nothing a bot can read in the data folder opens a door. The token reads that bot's conversation

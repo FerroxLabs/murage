@@ -1,10 +1,11 @@
+import { WINDOWS_BACKUP_BYTES } from "../shared/backup-max-bytes.mjs";
 import { withHideInherit } from "../shared/win-hide-child-process.mjs";
 import { createHash, randomUUID } from "node:crypto";
-import { closeSync, createReadStream, createWriteStream, existsSync, fsyncSync, linkSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, renameSync, rmSync } from "node:fs";
+import { closeSync, createReadStream, createWriteStream, existsSync, fsyncSync, linkSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, rmSync } from "node:fs";
 import { lstat } from "node:fs/promises";
 import { pipeline } from "node:stream/promises";
 import { basename, dirname, join, sep } from "node:path";
-import { MAX_BACKUP_BYTES, MAX_BACKUP_FILES } from "../shared/backup-limits.ts";
+import { MAX_BACKUP_BYTES, MAX_BACKUP_FILES, MAX_BACKUP_MANIFEST_BYTES } from "../shared/backup-limits.ts";
 import { classifyDataDirEntry } from "./data-dir-inventory.ts";
 import { publishNoReplace } from "./publish-file.ts";
 import { createBackupWork, removeBackupWork } from "./backup-local-work.ts";
@@ -17,7 +18,7 @@ import { fidelityManifestSchema, type BackupSelection, type FidelityManifest } f
 import { dataDirLeasePaths } from "../electron/data-dir-lease.mjs";
 import { InstallationSnapshotError, withOfflineInstallation, type OfflineInstallation } from "./installation-database-snapshot.ts";
 import { stageInstallationStateWhileOwned, type StateSnapshotManifest } from "./installation-state-snapshot.ts";
-import { inspectArchiveEntries, portableArchivePath, validateArchiveFileList, validateInstallationArchiveManifest, writeInstallationStageArchive, type ArchiveLimits } from "./installation-archive.ts";
+import { inspectArchiveEntries, portableArchivePath, validateArchiveFileList, validateInstallationArchiveManifest, type ArchiveLimits } from "./installation-archive.ts";
 import { inventoryFidelity, openFidelitySource } from "./installation-fidelity-snapshot.ts";
 import { decryptBackupFile, encryptBackupStream, resolveWindowsBackupRuntime } from "./installation-backup-encryption.ts";
 import { runWindowsBackupTransport } from "./installation-windows-backup-transport.ts";
@@ -60,7 +61,7 @@ function capturedFilesystemError(error:unknown):InstallationSnapshotError{
 const nativeBudget=(maxBytes:number)=>Math.min(maxBytes,20*1024**3);
 /** What one Windows backup can hold: the helper's 20 GiB, less the room the
  * archive's contents list and zip framing take. */
-export const WINDOWS_BACKUP_BYTES=20*1024**3-64*1024**2;
+export { WINDOWS_BACKUP_BYTES } from "../shared/backup-max-bytes.mjs";
 /** Windows' helper can't decrypt a backup bigger than it holds, whatever
  * computer made it: say so before it starts (Kimi audit #6). */
 export function windowsRestoreRefusal(platform:string,archiveBytes:number){return platform==="win32"&&archiveBytes>20*1024**3?"BACKUP_WINDOWS_SIZE_LIMIT":null;}
@@ -108,7 +109,11 @@ const budget=(options:ArchiveLimits)=>{
   if(!Number.isSafeInteger(maxBytes)||maxBytes<1||maxBytes>MAX_BACKUP_BYTES||!Number.isSafeInteger(maxFiles)||maxFiles<1||maxFiles>MAX_BACKUP_FILES)fail("INVALID_BACKUP_LIMITS");
   return{maxBytes,maxFiles};
 };
-async function hashFile(path:string,signal?:AbortSignal){const hash=createHash("sha256");for await(const chunk of createReadStream(path,{signal}))hash.update(chunk);return hash.digest("hex");}
+async function hashFile(path:string,signal:AbortSignal|undefined,progress:(bytes:number)=>void){
+  const hash=createHash("sha256");
+  for await(const chunk of createReadStream(path,{signal})){hash.update(chunk);progress(chunk.length);}
+  return hash.digest("hex");
+}
 /** Raw copies a version 2 backup keeps beside the recovery copy: Murage's
  * own records (their recovery copy is projected) and the encrypted-only items. */
 function rawRecord(path:string){return !path.includes("/")&&path!=="messages.db"&&classifyDataDirEntry(path)?.backup==="record";}
@@ -131,15 +136,20 @@ function parseFidelity(value:unknown,options:ArchiveLimits):FidelityManifest{
 }
 
 /** Authenticated decryption finishes before any archive entry is inspected. */
-export async function inspectEncryptedInstallationBackup(archive:string,outputParent:string,options:EncryptedBackupOptions&{helperWritten?:boolean}){
+export async function inspectEncryptedInstallationBackup(archive:string,outputParent:string,options:EncryptedBackupOptions&{helperWritten?:boolean;keepArchive?:boolean}){
   const limits=budget(options);
-  // the restore's time limit (the helper's own default when the caller gives none: runWindowsBackupTransport timeoutMs ?? 900000)
-  const timeout=AbortSignal.timeout(typeof options.timeoutMs==="number"&&options.timeoutMs>0?options.timeoutMs:900000);
-  const stop=combineSignal(timeout,options.signal);
-  const stopped=(error:unknown)=>options.signal?.aborted?new InstallationSnapshotError("SNAPSHOT_CANCELLED"):timeout.aborted?new InstallationSnapshotError("AGE_TOOL_TIMEOUT"):error;
+  const timeout=new AbortController();
+  const idle=()=>setTimeout(()=>timeout.abort(),options.timeoutMs??900000);
+  const stop=combineSignal(timeout.signal,options.signal);
+  const stopped=(error:unknown)=>options.signal?.aborted?new InstallationSnapshotError("SNAPSHOT_CANCELLED"):timeout.signal.aborted?new InstallationSnapshotError("AGE_TOOL_TIMEOUT"):error;
   // SP04: the picked file may sit on a USB stick or a share that stalls; its lookups never hold the restore past Cancel or the limit
-  const source=await untilStopped(lstat(archive),stop).catch(error=>{throw stopped(error);});
+  const lookup=idle();
+  const source=await untilStopped(lstat(archive),stop).catch(error=>{throw stopped(error);}).finally(()=>clearTimeout(lookup));
   const report=safeBackupProgress(options.onProgress);
+  let checked=0,digested=0;
+  const onRead=(bytes:number)=>report("readback-entries",checked+=bytes,2*source.size+2*limits.maxFiles);
+  const hashTotal=process.platform==="win32"?2*source.size:source.size;
+  const onHash=(bytes:number)=>report("readback-hash",digested+=bytes,hashTotal);
   if(!source.isFile()||source.isSymbolicLink()||source.nlink!==1)fail("UNSAFE_ARCHIVE_FILE");
   if(source.size>limits.maxBytes+64*1024**2)fail("BACKUP_LIMIT_EXCEEDED");
   {const refusal=windowsRestoreRefusal(process.platform,source.size);if(refusal)fail(refusal);}
@@ -157,9 +167,12 @@ export async function inspectEncryptedInstallationBackup(archive:string,outputPa
     if(copyDirectory){
       // the copy is part of the restore: Cancel and the restore's time limit stop it as they stop the helper
       let copying:Promise<void>|undefined;
+      const copyingIdle=idle();
       try{
         mkdirSync(copyDirectory,{mode:0o700});
-        copying=pipeline(createReadStream(archive),createWriteStream(ciphertext,{flags:"wx",mode:0o600}),{signal:stop});
+        const input=createReadStream(archive);
+        copying=pipeline(input,createWriteStream(ciphertext,{flags:"wx",mode:0o600}),{signal:stop});
+        input.on("data",()=>{copyingIdle.refresh();report("readback",input.bytesRead,2*source.size);});
         // a read pending on a stalled USB stick or share holds the pipeline until it returns: Cancel and the limit answer at once
         await untilStopped(copying,stop);
         copied=lstatSync(ciphertext);
@@ -172,23 +185,25 @@ export async function inspectEncryptedInstallationBackup(archive:string,outputPa
         if(error instanceof InstallationSnapshotError)throw error;
         const reported=stopped(error);
         throw reported instanceof InstallationSnapshotError?reported:capturedFilesystemError(reported);
-      }
+      }finally{clearTimeout(copyingIdle);}
     }
     let privateDirectory:string|undefined;
-    let pending:Promise<{value:{directory:string;stateDirectory:string;manifest:FidelityManifest;sha256:string};ciphertextSha256:string}>|undefined;
+    let pending:Promise<{value:{directory:string;stateDirectory:string;plaintext:string;archiveHash:string;manifest:FidelityManifest;sha256:string};ciphertextSha256:string}>|undefined;
     try{
     const result=await runWindowsBackupTransport({operation:"decrypt",parentDirectory,ciphertext,identity:options.identity,
       maxBytes:nativeBudget(limits.maxBytes+64*1024**2),signal:options.signal,timeoutMs:options.timeoutMs,closeTimeoutMs:options.closeTimeoutMs,
+      onHash:bytes=>report("readback-hash",source.size+bytes,hashTotal),
+      onBytes:bytes=>report("readback",bytes+(copyDirectory?source.size:0),copyDirectory?2*source.size:source.size),
       validate:context=>{privateDirectory=context.directory;pending=(async()=>{
         if(!context.plaintext)fail("AGE_PROCESS_FAILED");
         const signal=combineSignal(context.signal,options.signal);
         report("readback-entries");
-        const inspected=await inspectArchiveEntries(context.plaintext,context.directory,value=>parseFidelity(value,options),{...options,signal,maxEntries:2*limits.maxFiles});
+        const inspected=await inspectArchiveEntries(context.plaintext,context.directory,value=>parseFidelity(value,options),{...options,signal,maxEntries:2*limits.maxFiles,onRead:bytes=>{context.progress?.();onRead(bytes);}});
         const after=lstatSync(ciphertext);
         if(copied.dev!==after.dev||copied.ino!==after.ino||copied.size!==after.size||copied.mtimeMs!==after.mtimeMs)fail("ARCHIVE_CHANGED");
         report("readback-hash");
-        const sha256=await hashFile(ciphertext,signal);
-        return{value:{directory:context.directory,stateDirectory:join(inspected.directory,"state"),manifest:inspected.manifest,sha256},ciphertextSha256:sha256};
+        const sha256=await hashFile(ciphertext,signal,bytes=>{context.progress?.();onHash(bytes);});
+        return{value:{directory:context.directory,plaintext:context.plaintext,archiveHash:inspected.sha256,stateDirectory:join(inspected.directory,"state"),manifest:inspected.manifest,sha256},ciphertextSha256:sha256};
       })();return pending;}},{verifyHelper:runtime.verifyHelper,spawn: (file, args, options) => spawn(file, [...args], withHideInherit(options))});
     return result.value;
     }catch(error){
@@ -218,15 +233,13 @@ export async function inspectEncryptedInstallationBackup(archive:string,outputPa
     report("readback",0,source.size);
     await decryptBackupFile(options.ageExecutable,options.identity,archive,plaintext,{maxBytes:limits.maxBytes+64*1024**2,signal:options.signal,timeoutMs:options.timeoutMs,closeTimeoutMs:options.closeTimeoutMs,onBytes:bytes=>report("readback",bytes,source.size)});
     report("readback-entries");
-    const inspected=await inspectArchiveEntries(plaintext,directory,value=>parseFidelity(value,options),{...options,maxEntries:2*limits.maxFiles});
-    // Every entry is checked and extracted; the decrypted copy of the whole
-    // archive is no longer needed and would double the space a restore takes.
-    rmSync(plaintext,{force:true});
+    const inspected=await inspectArchiveEntries(plaintext,directory,value=>parseFidelity(value,options),{...options,maxEntries:2*limits.maxFiles,onRead});
+    if(!options.keepArchive)rmSync(plaintext,{force:true});
     const after=lstatSync(archive);
     if(source.dev!==after.dev||source.ino!==after.ino||source.size!==after.size||source.mtimeMs!==after.mtimeMs)fail("ARCHIVE_CHANGED");
     report("readback-hash");
-    const sha256=await hashFile(archive);
-    success=true;return{directory,stateDirectory:join(inspected.directory,"state"),manifest:inspected.manifest,sha256};
+    const sha256=await hashFile(archive,options.signal,onHash);
+    success=true;return{directory,plaintext,archiveHash:inspected.sha256,stateDirectory:join(inspected.directory,"state"),manifest:inspected.manifest,sha256};
   }catch(error){retain=unconfirmedClose(error);if(retain)Object.assign(error as Error,{retainedDirectory:directory});throw error;}
   finally{if(!success&&!retain)rmSync(directory,{recursive:true,force:true});}
 }
@@ -284,7 +297,7 @@ export async function writeEncryptedInstallationBackup(dataDir:string,destinatio
         const manifest=parseFidelity({format:"murage.installation-fidelity",version:2,snapshotId:recovery.snapshotId,createdAt:recovery.createdAt,sourceInstallation:installation.dataDir,restorePolicy:"paused-review-required",database:{status:"absent"},files,coverage:fidelity.coverage,recovery},options);
         writer=new ZipFile();
         const manifestBytes=Buffer.from(JSON.stringify(manifest)+"\n");
-        if(manifestBytes.length>32*1024**2)fail("ARCHIVE_LIMIT_EXCEEDED");
+        if(manifestBytes.length>MAX_BACKUP_MANIFEST_BYTES)fail("BACKUP_MANIFEST_TOO_LARGE");
         writer.addBuffer(manifestBytes,"manifest.json",{compress:false,mode:0o100600});
         for(const file of fidelity.sources)writer.addReadStreamLazy(`state/raw/${file.path}`,{size:file.bytes,compress:false,mode:0o100600},callback=>{
           try{const stream=openFidelitySource(file);streams.add(stream);stream.once("close",()=>streams.delete(stream));callback(null,stream);}catch(error){callback(error,Readable.from([]));}
@@ -367,7 +380,9 @@ export async function writeEncryptedInstallationBackup(dataDir:string,destinatio
     const tool=(error as {toolDiagnostic?:{tool?:string;toolStep?:string}}|undefined)?.toolDiagnostic;
     if(error instanceof InstallationSnapshotError&&error.code==="AGE_PROCESS_FAILED"&&(error as {captureStep?:string}).captureStep==="private-stage"&&tool?.tool==="murage-backup-age"&&(tool.toolStep==="request"||tool.toolStep==="prepare")){
       const {toolDiagnostic,retainedDirectory,helperClosed}=error as unknown as {toolDiagnostic:object;retainedDirectory?:string;helperClosed?:boolean};
-      error=withCaptureStep(Object.assign(new InstallationSnapshotError("BACKUP_FOLDER_UNUSABLE",{cause:error}),{toolDiagnostic,...(retainedDirectory?{retainedDirectory}:{}),...(helperClosed===undefined?{}:{helperClosed})}),"private-stage");
+      // CreateDirectoryW gets the ordinary path including the helper's private leaf. Only diagnose length on refusal.
+      const code=retainedDirectory && retainedDirectory.length>=248 ? "BACKUP_FOLDER_TOO_LONG" : "BACKUP_FOLDER_UNUSABLE";
+      error=withCaptureStep(Object.assign(new InstallationSnapshotError(code,{cause:error}),{toolDiagnostic,...(retainedDirectory?{retainedDirectory}:{}),...(helperClosed===undefined?{}:{helperClosed})}),"private-stage");
     }
     // The private stage and its age writers have closed unless their exit is unconfirmed.
     if(scratch&&error&&typeof error==="object"){
@@ -384,23 +399,21 @@ export async function writeEncryptedInstallationBackup(dataDir:string,destinatio
 export async function restoreEncryptedInstallationNew(dataDir:string,archive:string,expectedSha256:string,options:EncryptedBackupOptions){
   if(!/^[a-f0-9]{64}$/.test(expectedSha256))fail("ARCHIVE_HASH_REQUIRED");
   const parent=dataDirLeasePaths(dirname(dataDir)).canonicalDataDir;
-  // An intermediate copy: the restore proper re-extracts (and flushes) it.
-  const inspected=await inspectEncryptedInstallationBackup(archive,parent,{...options,durable:false});
+  const inspected=await inspectEncryptedInstallationBackup(archive,parent,{...options,extract:false,keepArchive:true});
   let restoredSuccessfully=false;
   try{
     if(inspected.sha256!==expectedSha256)fail("ARCHIVE_HASH_CHANGED");
     const target=dataDirLeasePaths(dataDir).canonicalDataDir;
     if(target===inspected.manifest.sourceInstallation||target.startsWith(inspected.manifest.sourceInstallation+sep))fail("RESTORE_SOURCE_TARGET_REFUSED");
     const recovery=validateInstallationArchiveManifest(inspected.manifest.recovery,options);
-    // Move (not copy) the checked recovery files into the stage the restore
-    // archive is made from, and drop the raw copies first: a restore needs no
-    // more free space than necessary.
-    rmSync(join(inspected.stateDirectory,"raw"),{recursive:true,force:true});
-    const stage=mkdtempSync(join(inspected.directory,".recovery-"));
-    if(recovery.files.length)renameSync(join(inspected.stateDirectory,"recovery"),join(stage,"state"));
-    else mkdirSync(join(stage,"state"),{mode:0o700});
-    const recoveryArchive=await writeInstallationStageArchive({directory:stage,manifest:{...recovery,format:"murage.installation-stage"} as StateSnapshotManifest},join(inspected.directory,"recovery.zip"),options);
-    const restored=await restoreInstallation(target,recoveryArchive.path,recoveryArchive.sha256,{requireNew:true,...(process.platform==="win32"?{preparationParent:inspected.directory}:{})});
+    // Reuse the authenticated archive. Preparation still rechecks the digest and every entry under the target lease.
+    const report=safeBackupProgress(options.onProgress);
+    let read=0;
+    const total=2*lstatSync(inspected.plaintext).size+inspected.manifest.files.length;
+    const restored=await restoreInstallation(target,inspected.plaintext,inspected.archiveHash,{
+      requireNew:true,preparationParent:inspected.directory,
+      projection:{files:inspected.manifest.files,recovery,signal:options.signal,onRead:bytes=>report("readback-entries",read+=bytes,total)},
+    });
     restoredSuccessfully=true;
     return{...restored,encryptedSha256:inspected.sha256,coverage:inspected.manifest.coverage,rawFidelityActivated:false as const};
   }catch(error){

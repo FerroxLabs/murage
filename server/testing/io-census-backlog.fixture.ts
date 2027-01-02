@@ -37,12 +37,20 @@ function fillUntilRefused(): void {
 }
 
 if (mode === "full") {
-  process.stderr.write(""); // the stream's first use is what makes fd 2 non-blocking
-  fillUntilRefused();
-  // The parent's stream may still pull up to its high-water mark after the
-  // first refusal; let it stop, then fill what it took, so the pipe is full at exit.
-  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
-  fillUntilRefused();
-  writeSync(1, "exiting\n");
+  if (process.platform === "win32") {
+    // Node's Windows stderr pipe blocks. Enter the real exit path before filling it.
+    process.prependOnceListener("exit", () => {
+      writeSync(1, "exiting\n");
+      writeSync(2, Buffer.alloc(1024 * 1024, 0x50));
+    });
+  } else {
+    process.stderr.write(""); // the stream's first use is what makes fd 2 non-blocking
+    fillUntilRefused();
+    // The parent's stream may still pull up to its high-water mark after the
+    // first refusal; let it stop, then fill what it took, so the pipe is full at exit.
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
+    fillUntilRefused();
+    writeSync(1, "exiting\n");
+  }
 }
 process.exit(0);

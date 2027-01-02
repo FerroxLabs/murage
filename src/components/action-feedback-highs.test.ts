@@ -17,6 +17,7 @@ import { saveHelloAnswer, SIGNUP_FAILED_NOTE, type HelloAnswerDeps } from "./Fir
 import { DeletionNoteBanner } from "./DeletionNoteBanner";
 import { MEDIA_SAVE_FAILED, MEDIA_SAVE_WORKING, MediaUnplayableCard } from "./MediaPlayer";
 import { markFailureFor, markVisibly, outcomeSheetActions, setMarkFailure } from "./OutcomeMark";
+import { MenuRow } from "./ui/Menu";
 import { withModelAnswer } from "./MemorySettings";
 
 const read = (file: string) => readFileSync(fileURLToPath(new URL(file, import.meta.url)), "utf8");
@@ -173,6 +174,11 @@ describe("High: sidebar section order", () => {
 });
 
 describe("High: Unsnooze", () => {
+  it.each([true, false])("exposes the menu row's busy state (%s)", busy => {
+    const html = renderToStaticMarkup(createElement(MenuRow, { label: "Unsnooze", "aria-busy": busy, onSelect: vi.fn() }));
+    expect(html).toContain(`aria-busy="${busy}"`);
+  });
+
   it("shows pending, and a failure with Try again, instead of opening the snooze menu", () => {
     const source = read("./TaskPicker.tsx");
     expect(source).toContain("aria-busy={unsnoozing === task.threadId}");

@@ -185,7 +185,9 @@ it.each([
     if (!deliver || restart) {
       expect(container.querySelector('[role="alert"]')?.textContent).toMatch(/^Murage is reconnecting/);
       expect(container.querySelector("input")?.value).toBe("Friday");
-      expect(send().disabled).toBe(false);
+      const retry = open ? [...container.querySelectorAll("button")].find(button => button.textContent === "Send again")! : send();
+      expect(retry.disabled).toBe(false);
+      if (open) expect(container.querySelector(".question-status")?.textContent).toContain("Answer not sent");
     } else {
       expect(container.querySelector('[role="alert"]')).toBeNull();
     }
@@ -244,4 +246,36 @@ it("answerQuestion keeps the answer on the displayed card when the request id di
   answer = { ok: true, queued: true, queueId: "queue-card", threadId: "thread-saved", text: LINE };
   expect(await sendAndRead("q.displayed")).toEqual({ posted: 1, chip: false, notice: null });
   expect(sentCardAnswer("displayed")).toBe(LINE);
+});
+
+it.each(["before", "after"])("a held answer stays visibly unsent when the card settles %s the 409", async order => {
+  let refuse!: () => void;
+  vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+    if (String(input).endsWith("/api/threads/thread-saved/respond") && init?.method === "POST") {
+      posted++;
+      await new Promise<void>(resolve => { refuse = resolve; });
+      return Response.json({ code: "answer_held", outcome: "held", answerState: "refused", noticeCode: "refused", error: "Held" }, { status: 409 });
+    }
+    return Response.json({ bots: [], groups: [] });
+  });
+  const show = (answered?: string) => createElement(StoreProvider, null, createElement(QuestionCard, {
+    threadId: "thread-saved", running: true,
+    message: { id: "held", role: "bot", kind: "options", at: 1, card: {
+      title: "Question", subtitle: "", options: [], requestHandle: "q.held", answerAsSend: true, answered,
+      questions: [{ id: "q.0", question: "Which day?", options: [{ label: "Friday" }, { label: "Monday" }], multiSelect: false, allowOther: true }],
+    } },
+  }));
+  const view = mount(show());
+  await flush(500);
+  act(() => view.container.querySelector<HTMLButtonElement>('[role="radio"]')!.click());
+  await flush();
+  expect(posted).toBe(1);
+  if (order === "before") view.rerender(show("answer"));
+  refuse();
+  await flush();
+  if (order === "after") view.rerender(show("answer"));
+  await flush();
+  expect(view.container.querySelector(".question-status")?.textContent).toContain("Answer not sent");
+  expect(view.container.querySelector("[role=status]")?.textContent).toBe("Answer not sent");
+  expect(view.container.textContent).not.toContain("Send again");
 });

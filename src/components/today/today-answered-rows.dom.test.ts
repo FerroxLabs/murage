@@ -128,6 +128,37 @@ it("Today drops the all-clear as soon as the tab knows about a request, even on 
   expect(head.textContent).toContain("1 needs you");
 });
 
+it("keeps live totals out of first run and out of a day still loading", async () => {
+  fixture.state.bots = [{ id: "moss", name: "Moss", threadId: "notes", busy: true, messages: [], tasks: [] }];
+  const page = (firstRun: boolean) => h(TodayView, {
+    needs: { count: 1, stale: false, top: [], rows: rows.slice(0, 1) },
+    health: { level: "ok", line: "" }, firstRun, chiefBotId: null, remote: false,
+  });
+  let app!: ReturnType<typeof mount>;
+  await act(async () => { app = mount(page(false)); });
+  const lead = () => app.container.querySelector("[data-today=lead]");
+  expect(lead()).toBeNull();
+  fixture.state.routinesLoaded = true;
+  app.rerender(page(true));
+  expect(lead()).toBeNull();
+  app.rerender(page(false));
+  expect(lead()?.textContent).toBe("1 bot working · 1 needs you.");
+});
+
+it("a stale zero removes the all-clear even with the pointer on the board", async () => {
+  const page = (stale: boolean) => h(TodayView, {
+    needs: { count: 0, stale, top: [], rows: [] },
+    health: { level: "ok", line: "" }, firstRun: false, chiefBotId: null, remote: false,
+  });
+  let app!: ReturnType<typeof mount>;
+  await act(async () => { app = mount(page(false)); });
+  const head = app.container.querySelector(".t-head")!;
+  expect(head.textContent).toContain("Nothing needs you");
+  act(() => { app.container.querySelector("[data-today-view]")!.dispatchEvent(pointerEvent("pointermove", "mouse")); });
+  app.rerender(page(true));
+  expect(head.textContent).not.toContain("Nothing needs you");
+});
+
 it("the note that the count is old waits until the pointer has left, so it never pushes the rows down", async () => {
   const page = (stale: boolean) => h(TodayView, {
     needs: { count: rows.length, rowsCount: rows.length, stale, top: [], rows },
@@ -207,4 +238,19 @@ it.each([true, false])("V56 holds backup progress over an approval until the poi
     await act(async () => { approve.dispatchEvent(pointerEvent("pointerout", "mouse", document.body)); });
     expect(backingUp()).toBe(pending);
   } finally { vi.unstubAllGlobals(); }
+});
+
+it("reports three routines for four runs, even when two attempts fail", async () => {
+  const now = Date.now();
+  fixture.state.routinesLoaded = true;
+  fixture.state.routineRuns = ["a", "b", "c", "c"].map((routineId, i) => ({
+    id: String(i), routineId, routineName: "Report", botId: "bot", target: "bot", runOn: "ember",
+    scheduledFor: now, finishedAt: now, status: i < 2 ? "completed" : "failed", manual: false, createdAt: now,
+  }));
+  let app!: ReturnType<typeof mount>;
+  await act(async () => {
+    app = mount(h(TodayView, { needs: { count: 0, stale: false, top: [], rows: [] },
+      health: { level: "ok", line: "" }, firstRun: false, chiefBotId: null, remote: false }));
+  });
+  expect(app.container.querySelector('[data-today="lead"]')?.textContent).toBe("3 routines ran, 1 did not finish.");
 });

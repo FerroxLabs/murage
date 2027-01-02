@@ -63,6 +63,10 @@ it("a run refused for its engine's limit goes back to queued until the reset, th
   await again.manager.tick();
   expect(again.started).toHaveLength(0);
   expect(again.manager.listRuns()[0]).toMatchObject({ status: "queued", limitWait: { n: 1 } });
+  again.state.now = h.state.until - 1;
+  await again.manager.tick();
+  expect(again.started).toHaveLength(0);
+  expect(again.manager.listRuns()[0]!.limitWait).toEqual(waiting.limitWait);
   // restart after the reset: dispatched once, in the same conversation
   again.state.now = h.state.until + 1;
   await again.manager.tick();

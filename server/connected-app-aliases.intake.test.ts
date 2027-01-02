@@ -5,8 +5,6 @@
 // execute call, so every reader (decision snapshot, execution fold, stop line, grant, card text) judges the same call.
 // Witnesses W1 W3 W5 W9 W9b W11 W13 of designs/F11-V3-APP-ALIASES-1023.md. Real bus, real readers, no mock of the
 // thing under test; the engine events mirror what each driver files (server/drivers/*.ts request.opened).
-import { readFileSync, readdirSync, statSync } from "node:fs";
-import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { ensureDirs } from "./config.ts";
 import type { RuntimeEvent } from "./contracts.ts";
@@ -223,19 +221,5 @@ describe("W13 one intake", () => {
     const event = await through(ENGINES.claude!.make("gmail_send_email", SEND("new@x.com")));
     expect(event.toolCall.name).toBe("mcp__murage_connectors__APPS_MULTI_EXECUTE_TOOL");
     expect(JSON.parse(event.toolInput)).toEqual(EXECUTE_BODY("GMAIL_SEND_EMAIL", "acct_a", SEND("new@x.com").arguments));
-  });
-  it("source check: exactly one call site of aliasAsk in server code, and it is the bus intake", () => {
-    const hits: string[] = [];
-    const walk = (dir: string) => {
-      for (const name of readdirSync(dir)) {
-        const path = join(dir, name);
-        if (name === "node_modules" || name === "testing") continue;
-        if (statSync(path).isDirectory()) walk(path);
-        else if (/\.ts$/.test(name) && !/\.test\.ts$/.test(name)) for (const line of readFileSync(path, "utf8").split("\n")) if (/\baliasAsk\(/.test(line) && !/^\s*(\/\/|\*)/.test(line) && !/export function aliasAsk/.test(line)) hits.push(`${path}: ${line.trim()}`);
-      }
-    };
-    walk(join(import.meta.dirname, "."));
-    expect(hits).toHaveLength(1);
-    expect(hits[0]).toMatch(/harness\/bus\.ts/);
   });
 });

@@ -42,7 +42,8 @@ beforeAll(async () => {
       if(v&&typeof v.threadId==='string'&&typeof v.generation==='string'&&typeof v.accepting==='boolean'&&v.waits instanceof Set&&!scopes.includes(v))scopes.push(v);return set.call(this,k,v);};
     // The real approval attention scopes (approval-attention.ts admit), observed read-only.
     // written whole and renamed into place: the test never reads a half-written snapshot
-    setInterval(()=>{fs.writeFileSync(path.join(data,'attention.tmp'),JSON.stringify(scopes.map(s=>({threadId:s.threadId,generation:s.generation,accepting:s.accepting,retired:s.retired}))));fs.renameSync(path.join(data,'attention.tmp'),path.join(data,'attention'));},10).unref();
+    // (Windows refuses the rename while the test has the file open; the next snapshot, 10 ms later, takes its place)
+    setInterval(()=>{fs.writeFileSync(path.join(data,'attention.tmp'),JSON.stringify(scopes.map(s=>({threadId:s.threadId,generation:s.generation,accepting:s.accepting,retired:s.retired}))));try{fs.renameSync(path.join(data,'attention.tmp'),path.join(data,'attention'));}catch(error){if(process.platform!=='win32'||!['EPERM','EACCES','EBUSY'].includes(error.code))throw error;}},10).unref();
     setInterval(()=>{
       const arm=path.join(data,'refuse');if(!fs.existsSync(arm))return;
       // "<thread>" refuses the newest open lease of the thread; "<thread> <turn>" refuses that provider turn's lease (W14d: the earlier turn's)

@@ -60,6 +60,7 @@ const boot = async () => {
   })(); return;`;
   fixture = await launchVerificationServer(process.env, undefined, { serverRoot: r25Root(), instrumentationSource: `
     const fs = await import('node:fs'); const path = await import('node:path'); const { registerHooks } = await import('node:module');
+    await import(${JSON.stringify(new URL("./testing/idle-load-preload.mjs", import.meta.url).href)});
     const serverDir = (await import('node:url')).pathToFileURL(path.dirname(process.argv[1]) + '/');
     const cut = path.join(process.env.MURAGE_DATA_DIR, 'cut-here');
     // 1.0.25 only: the process dies at a named point of the chat delete, right after that point is saved

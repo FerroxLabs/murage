@@ -73,6 +73,9 @@ beforeAll(async () => {
   });
   const proof = await (await fetch(fixture.info.url + "/api/desktop-secret")).json() as { secret: string };
   headers = { "content-type": "application/json", "x-murage-surface": "desktop", "x-murage-surface-secret": proof.secret };
+  const project = join(fixture.info.dataDir, "workspaces", "askcards-project");
+  mkdirSync(project, { recursive: true });
+  writeFileSync(join(project, "package.json"), JSON.stringify({ name: "askcards-fixture", private: true }));
   const list = (await api("GET", "/api/instances")).instances;
   models = Object.fromEntries(Object.keys(engines).map(id => {
     const instance = list.find((i: any) => i.instanceId === id);
@@ -103,6 +106,7 @@ for (const engine of Object.keys(engines)) for (const level of ["ask", "auto", "
       // this exact command; a warm fake must not repeat the previous command.
       let { bot } = await api("POST", "/api/bots", {});
       await api("PATCH", `/api/bots/${bot.id}`, { modelSelection: { instanceId: engine, model: models[engine] },
+        cwd: join(fixture.info.dataDir, "workspaces", "askcards-project"),
         computer: "off", browser: false, composio: false });
       bot = (await api("GET", `/api/bots/${bot.id}`)).bot;
       if (level === "full" || level === "unlimited") {
@@ -155,7 +159,10 @@ for (const engine of Object.keys(engines)) for (const level of ["ask", "auto", "
     const expected = level === "ask" ? budget("S4.ask") : level === "full" ? budget("S4.full") : level === "unlimited" ? budget("S4.unlimited")
       : budget(`S10.auto.${engine === "grok" ? "fuigo" : engine}`);
     expect(DEV_COMMANDS.length).toBe(budget("S4.ask"));
-    expect(cards).toBe(expected);
+    expect(cards, JSON.stringify(turns.filter(turn => turn.cards).map(turn => ({
+      command: turn.command, cards: turn.cards,
+      reasons: turn.messages.filter((message: any) => message.card?.why).map((message: any) => message.card.why.key),
+    })))).toBe(expected);
     if (level === "ask") {
       expect(turns.every(turn => turn.cards === 1)).toBe(true);
       expect(turns.filter(turn => turn.cards > 0).length).toBe(budget("S10.askShell"));

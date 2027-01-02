@@ -6,14 +6,14 @@ import { ErrorBanner, MessagesList } from './ChatView';
 import { Transcript } from './GroupView';
 import { CallEngineLimits } from './EngineLimitRow';
 import { BotSettingsPane } from './BotSettingsPane';
-const fixture = vi.hoisted(() => ({ state: { config: { showToolCalls: false }, showToolCalls: false, instances: [{ instanceId: 'fixture', driverKind: 'cursorAgent' }], bots: [], botSettingsIntent: { section: 'model' }, focusMessage: null } as any, dispatch: vi.fn() }));
+const fixture = vi.hoisted(() => ({ state: { config: { showToolCalls: false }, showToolCalls: false, instances: [{ instanceId: 'fixture', driverKind: 'cursorAgent', models: { default: 'fixture', options: [] } }], bots: [], botSettingsIntent: { section: 'model' }, focusMessage: null } as any, dispatch: vi.fn() }));
 vi.mock('@/state/store', async original => ({ ...(await original<typeof import('@/state/store')>()),
   useStore: () => fixture, useStoreActions: () => ({ dispatch: fixture.dispatch }),
   useStoreSelector: () => fixture.state, useStoreSnapshot: () => () => fixture.state,
   api: vi.fn(async () => ({})),
 }));
 vi.mock('@/lib/use-surface', async original => ({ ...(await original<any>()), useDesktopSurface: () => true }));
-vi.mock('@/lib/bot-email', () => ({ useEmailStatus: () => ({ kind: 'off' }) }));
+vi.mock('@/lib/bot-email', async (original) => ({ ...(await original<object>()), useEmailStatus: () => ({ kind: 'off' }) }));
 vi.mock('@/lib/learning-counts', async original => ({ ...(await original<any>()), useLearningBadge: () => 0 }));
 vi.mock('./SettingsPanel', () => ({ SettingsPanel: () => null }));
 const bot: any = { id: 'bot', name: 'Nova', threadId: 'thread', modelSelection: { instanceId: 'fixture', model: 'fixture' } };

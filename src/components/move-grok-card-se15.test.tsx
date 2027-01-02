@@ -36,6 +36,24 @@ async function pressMove(): Promise<string> {
   return host.querySelector("[role=alert]")?.textContent ?? "";
 }
 
+it("shows an uncounted offer and never starts another import on remount", async () => {
+  server(() => json(200, { moved: ["Helper"], notes: [] }));
+  await act(async () => root.render(<FirstRunMoveGrokCard settled={false} />));
+  expect(host.textContent).toContain("Exports include skills and routines");
+  expect(host.textContent).not.toMatch(/\d+ Bots?\b/);
+  expect(host.textContent).toContain("Downloads");
+  expect(posts).toEqual([]);
+  expect(await pressMove()).toBe("");
+  expect(posts).toEqual(["/api/move-in/grok", "/api/setup/card"]);
+  await act(async () => root.render(<FirstRunMoveGrokCard settled />));
+  expect(host.textContent).toContain("Helper");
+  expect(host.querySelector("button")).toBeNull();
+  await act(async () => root.render(null));
+  await act(async () => root.render(<FirstRunMoveGrokCard settled />));
+  expect(host.querySelector("button")).toBeNull();
+  expect(posts).toEqual(["/api/move-in/grok", "/api/setup/card"]);
+});
+
 it("shows the server's sentence when the OS is still asking about Downloads", async () => {
   const sentence = "Your computer is still asking about the Downloads folder. Answer it, then try again.";
   server(() => json(503, { error: sentence }));

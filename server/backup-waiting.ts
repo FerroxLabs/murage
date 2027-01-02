@@ -12,6 +12,8 @@ export function backupWaitingBotsFrom(asks: Iterable<[string, string]>, deps: {
   /** One card by its id (Store.messageById): a keyed read, never the thread. */
   messageById: (threadId: string, messageId: string) => CardMessage | undefined;
   botFor: (threadId: string, askingBotId?: string) => NamedBot | undefined;
+  /** The start of the run now working in that conversation. */
+  turnStartedAt?: (botId: string, threadId: string) => number | undefined;
 }): BackupWaitingBot[] {
   const found: BackupWaitingBot[] = [], seen = new Set<string>();
   for (const [key, messageId] of asks) {
@@ -25,7 +27,8 @@ export function backupWaitingBotsFrom(asks: Iterable<[string, string]>, deps: {
     const bot = deps.botFor(threadId, message.from?.botId);
     if (!bot) continue;
     seen.add(`${threadId}:${messageId}`);
-    found.push({ botId: bot.id, name: bot.name, threadId, messageId });
+    const turnStartedAt = deps.turnStartedAt?.(bot.id, threadId);
+    found.push({ botId: bot.id, name: bot.name, threadId, messageId, ...(turnStartedAt !== undefined ? { turnStartedAt } : {}) });
   }
   return found;
 }

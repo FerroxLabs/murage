@@ -20,7 +20,7 @@ export interface S2ShimReport {
   /** false when an earlier generation's processes could not be listed in full: nothing is proven */
   priorKnown: boolean;
 }
-export type S2ProcessMiss = "no-listing" | "prior-unknown" | "no-pid" | "old-pid" | "shared-pid" | "not-descendant" | "prior-alive" | "proxy-pid";
+export type S2ProcessMiss = "no-listing" | "prior-unknown" | "no-pid" | "old-pid" | "shared-pid" | "not-descendant" | "prior-alive" | "proxy-pid" | "job-unread" | "job-extra";
 /** r3.5 B8 (e): what the permission proxy said about itself on the broker, against the child the relay started for that mount. */
 export interface S2ProxyReport { reported: () => number | undefined; child: number | undefined; }
 /** Pure rule for B8 (e): the proxy's own report must name exactly the relay's recorded child. A missing report (none on this
@@ -31,12 +31,12 @@ export const S2_PROXY_HELLO_WAIT_MS = 1_000;
 /** Wrapper processes allowed between a shim and the CLI. MAIN's G1 run on the real CLI reports the real depth; lower this to it. */
 export const S2_SHIM_WRAPPER_MAX = 3;
 
-/** Pure rule. `parents` is the one listing (pid -> parent pid of every live process); null when the OS gave no answer. */
+/** Pure rule. `parents` is the one listing (pid -> parent pid of every live process); null when the OS gave no answer. `used`
+ * receives every process on a mount's chain. */
 export function s2ProcessMiss(cli: number, names: readonly string[], report: S2ShimReport, parents: ReadonlyMap<number, number> | null,
-  wrapperMax = S2_SHIM_WRAPPER_MAX): S2ProcessMiss | null {
+  wrapperMax = S2_SHIM_WRAPPER_MAX, used = new Set<number>()): S2ProcessMiss | null {
   if (!parents) return "no-listing";
   if (!report.priorKnown) return "prior-unknown";
-  const used = new Set<number>();
   for (const name of names) {
     const pid = report.shims.get(name);
     if (!pid) return "no-pid";
@@ -55,14 +55,22 @@ export function s2ProcessMiss(cli: number, names: readonly string[], report: S2S
   return null;
 }
 
-/** True only when the rule holds on one listing taken now. One log line (reason only: no pid, name or path) on a miss. */
-export async function claudeS2ProcessWitness(cli: number | undefined, names: readonly string[], report: S2ShimReport, proxy?: S2ProxyReport): Promise<boolean> {
+/** True only when the rule holds on one listing taken now. One log line (reason only: no pid, name or path) on a miss.
+ * `unexplained` (engine-job.ts) is read last, just before the prompt: the chains prove what should run, it finds what should not. */
+export async function claudeS2ProcessWitness(cli: number | undefined, names: readonly string[], report: S2ShimReport, proxy?: S2ProxyReport,
+  jobMembers?: () => number[] | null, unexplained?: (explained: ReadonlySet<number>) => Promise<number[] | null>): Promise<boolean> {
   if (!cli) return false;
-  let miss = s2ProcessMiss(cli, names, report, await processParents().catch(() => null));
+  const chains = new Set<number>();
+  let miss = s2ProcessMiss(cli, names, report, await processParents(jobMembers && { cli, members: jobMembers }).catch(() => null), S2_SHIM_WRAPPER_MAX, chains);
   if (!miss && proxy) {
     const until = Date.now() + S2_PROXY_HELLO_WAIT_MS;
     while (proxy.child && proxy.reported() === undefined && Date.now() < until) await new Promise(resolve => setTimeout(resolve, 20));
     if (s2ProxyMiss(proxy.reported(), proxy.child)) miss = "proxy-pid";
+  }
+  if (!miss && unexplained) {
+    const extra = await unexplained(chains).catch(() => null);
+    if (!extra) miss = "job-unread";
+    else if (extra.length) miss = "job-extra";
   }
   if (miss) console.info(`claude s2r off reason=process-witness miss=${miss}`);
   return !miss;

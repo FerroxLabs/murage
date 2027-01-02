@@ -16,7 +16,7 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { launchVerificationServer, type VerificationServer } from "../scripts/control-murage.ts";
 import { openSse, type SseRecorder } from "./testing/sse.ts";
 import { cookieName, createBrowserHandler, type BrowserDeviceStore } from "../companion/src/browser.ts";
@@ -1130,29 +1130,32 @@ describe("TS-EXPIRED", () => {
 });
 
 describe("TS-DETAIL", () => {
-  afterAll(closeDoors);
-  it("TS-DETAIL the owner's phone previews only its own question. A demo phone opens a prior notice as generic and gets no owner notice", async () => {
+  afterEach(closeDoors);
+  it.each(["prior notice", "paired before the question"])("TS-DETAIL the owner's phone previews only its own question. A demo phone gets a generic notice for its turn and no owner notice (%s)", async pairing => {
     const { DatabaseSync } = await import("node:sqlite");
     const { randomUUID } = await import("node:crypto");
     const { GENERIC_TEXT } = await import("../shared/mobile-push.ts");
     const questions = ["Which garden is open?", "Which orchard is open?"];
     const bot = await boot(questions.map(question => [["text", "Choose.\n\n```murage-question\n" + JSON.stringify({
       questions: [{ question, options: [{ label: "Blue" }, { label: "Green" }] }],
-    }) + "\n```\n"]]), join(WS, "push-turn"));
-    const owner = { deviceId: randomUUID(), bindingId: randomUUID() };
-    const demo = { deviceId: randomUUID(), bindingId: randomUUID(), demo: true as const };
-    const phones = [owner, demo];
+    }) + "\n```\n"]]), join(WS, "push-turn-" + pairing));
+    const { openPhoneDoor } = await import("./testing/paired-phone-door.ts");
+    const door = await openPhoneDoor(fixture.info.url, token());
     const db = new DatabaseSync(join(fixture.info.dataDir, "messages.db"));
     try {
       db.exec("PRAGMA busy_timeout=10000");
       const bind = db.prepare("INSERT INTO push_bindings (binding_id, device_id, publisher_token, created_at, preview_content) VALUES (?,?,?,?,1)");
-      for (const phone of phones) bind.run(phone.bindingId, phone.deviceId, randomUUID(), Date.now());
-      const devices = { ...browserStore(), authenticatePush: (value: string | undefined) => phones.find(phone => phone.bindingId === value) ?? null };
-      const { handlePushBearer } = await import("../companion/src/push-door.ts");
-      const read = (phone: typeof owner, ref: string) => handlePushBearer({ method: "GET", path: `/api/mobile/push/${ref}`, authorization: `Bearer ${phone.bindingId}`, body: null }, {
-        devices, companionToken: token(), harness: request => api(request.headers, "GET", request.path),
-      });
-      // These existing bindings first report their pairing when opening the unsigned question's notices.
+      const register = async (credential: "own" | "demo") => {
+        const phone = await door.pair(credential), bindingId = randomUUID();
+        bind.run(bindingId, phone.deviceId, randomUUID(), Date.now());
+        const detail = door.registry().issuePushTokens(phone.deviceId, bindingId)!.detail;
+        return { phone, bindingId, detail };
+      };
+      const owner = await register("own"), demo = await register("demo");
+      const read = ({ phone, detail }: typeof owner, ref: string) => phone.bearer(detail, "GET", `/api/mobile/push/${ref}`);
+      if (pairing === "paired before the question") {
+        for (const phone of [owner, demo]) expect((await read(phone, "pending")).status).toBe(200);
+      }
       const events = db.prepare("SELECT event_ref FROM push_events WHERE binding_id=? AND thread_id=? AND kind='question'");
       for (const [i, headers] of [unsigned(), signed()].entries()) {
         const target = i === 0 ? bot : (await api(desktop, "POST", "/api/bots", { name: "Orchard", modelSelection: { instanceId: "help", model: "claude-sonnet-5" } })).body.bot;
@@ -1169,7 +1172,7 @@ describe("TS-DETAIL", () => {
         } else expect(other).toBeUndefined();
         expect(await read(demo, row!.event_ref)).toMatchObject({ status: 404, body: { code: "unavailable" } });
       }
-    } finally { db.close(); }
+    } finally { db.close(); await door?.close(); }
   }, 120000);
 });
 

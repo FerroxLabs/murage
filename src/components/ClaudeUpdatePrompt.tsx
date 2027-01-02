@@ -2,11 +2,11 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // Adapted from OpenMausBot 95a94daa (#1840, Apache-2.0). Offered under a
-// failed turn whose Claude Code is too old for the model: Murage runs Claude
-// Code's own updater, or the person copies the command and runs it. Retry
+// failed turn whose Claude Code is too old for the model: Murage installs a verified copy, or the person copies the command and runs it. Retry
 // follows either path, because the update alone does not resend the message.
 // Loaded on first use.
-import { Check, Copy, Download, Loader2, RefreshCw, X } from "lucide-react";
+import { Check, Copy, Download, RefreshCw, X } from "lucide-react";
+import { EngineInstallStop } from "./EngineInstallStop";
 import { useState } from "react";
 
 import { claudeUpdateCommand } from "@/lib/claude-update";
@@ -16,12 +16,12 @@ import { useCopyFeedback } from "@/lib/copy-text";
 import { t } from "@/lib/i18n";
 
 
-type Phase = { kind: "ask" } | { kind: "updating" } | { kind: "updated"; version: string } | { kind: "manual" } | { kind: "failed"; error: string; notStartable?: boolean };
+type Phase = { kind: "ask" } | { kind: "updating" } | { kind: "updated"; version: string; native?: boolean } | { kind: "manual" } | { kind: "failed"; error: string; notStartable?: boolean };
 
 const pill = "flex min-h-9 items-center gap-1.5 rounded-full border border-hairline/40 px-3 py-1 text-[12.5px] text-ink-secondary hover:bg-raised hover:text-ink";
 
 export default function ClaudeUpdatePrompt({ instance, onRetry }: { instance: InstanceInfo; onRetry?: () => void }) {
-  // The engine's own executable, the one the update route runs (audit, Kimi 5).
+  // The engine's own executable, for a manual update (audit, Kimi 5).
   const updateCommand = claudeUpdateCommand(instance.cli);
   const { dispatch } = useStore();
   const [phase, setPhase] = useState<Phase>({ kind: "ask" });
@@ -32,8 +32,8 @@ export default function ClaudeUpdatePrompt({ instance, onRetry }: { instance: In
     setPhase({ kind: "updating" });
     void (async () => {
       try {
-        const { version } = (await api(`/api/instances/${encodeURIComponent(instance.instanceId)}/claude-update`, { method: "POST", body: "{}" })) as { version: string };
-        setPhase({ kind: "updated", version });
+        const { version, native } = (await api(`/api/instances/${encodeURIComponent(instance.instanceId)}/claude-update`, { method: "POST", body: "{}" })) as { version: string; native?: boolean };
+        setPhase({ kind: "updated", version, native });
         try {
           const { instances, listed } = (await api("/api/instances")) as { instances: InstanceInfo[]; listed?: ListOrder };
           dispatch({ type: "instances", instances, listed });
@@ -53,7 +53,6 @@ export default function ClaudeUpdatePrompt({ instance, onRetry }: { instance: In
     <div className="mt-3 text-[13px] text-ink" role="group" aria-label="Update Claude Code">
       {phase.kind === "ask" && (
         <>
-          <p className="leading-relaxed">This model needs a newer Claude Code. Murage can update it for you.</p>
           <div className="mt-2 flex flex-wrap gap-2">
             <button type="button" onClick={update} className="flex min-h-9 items-center gap-1.5 rounded-full bg-accent px-3 py-1 text-[12.5px] font-medium text-white hover:brightness-110">
               <Download size={12} aria-hidden="true" /> Update Claude for me
@@ -63,11 +62,11 @@ export default function ClaudeUpdatePrompt({ instance, onRetry }: { instance: In
         </>
       )}
       {phase.kind === "updating" && (
-        <p className="flex items-center gap-2 text-ink-secondary" aria-live="polite"><Loader2 size={13} className="animate-spin" aria-hidden="true" /> Updating Claude Code. This can take a minute.</p>
+        <EngineInstallStop instanceId={instance.instanceId} onError={error => setPhase({ kind: "failed", error })} />
       )}
       {phase.kind === "updated" && (
         <>
-          <p className="flex items-center gap-1.5" aria-live="polite"><Check size={13} aria-hidden="true" /> Claude Code is now {phase.version}.</p>
+          <p className="flex items-center gap-1.5" aria-live="polite"><Check size={13} aria-hidden="true" /> Claude Code is now {phase.version}{phase.native ? " from Murage’s managed folder" : ""}.</p>
           {retry && <div className="mt-2">{retry}</div>}
         </>
       )}
@@ -75,7 +74,7 @@ export default function ClaudeUpdatePrompt({ instance, onRetry }: { instance: In
         <>
           <p className="mb-1.5 break-words text-danger">{phase.error}</p>
           <div className="mt-2 flex flex-wrap gap-2">
-            <button type="button" onClick={() => dispatch({ type: "toggleAppSettings", open: true, section: "engines" })} className={pill}>Open Models & engines</button>
+            <button type="button" onClick={() => dispatch({ type: "toggleAppSettings", open: true, section: "engines" })} className={pill}>Open Engines</button>
             {retry}
           </div>
         </>

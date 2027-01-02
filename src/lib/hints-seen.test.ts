@@ -96,7 +96,11 @@ describe("hints once", () => {
       if (noChatScreen.has(name)) return false;
       const source = readFileSync(`${dir}${name}`, "utf8");
       const gotos = source.split("\n").filter(line => line.includes(".goto("));
-      const loadsApp = gotos.some(line => !["/__", "about:blank", ".html"].some(harness => line.includes(harness)));
+      const loadsApp = gotos.some(line => {
+        if (name === "engine-choice.human.spec.ts" && line.includes('.goto("http://fixture.invalid/")')) return false;
+        if (name === "look-windows.human.spec.ts" && /\.goto\((win\.url\)|content\)|splashPage\()/.test(line)) return false;
+        return !["/__", "about:blank", ".html"].some(harness => line.includes(harness));
+      });
       if (!loadsApp) return false;
       if (source.includes("help.seen.chat.level-chip")) return false;
       const usesSharedFixture = /import\s*\{[^}]*\btest\b[^}]*\}\s*from\s*["']\.\/fixtures(\.ts)?["']/.test(source) && !source.includes("addInitScript") && !source.includes("newContext");

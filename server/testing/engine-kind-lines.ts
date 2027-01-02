@@ -9,7 +9,7 @@ export const EXPECTED_KIND_LINES: Record<string, string> = {
   idle_timeout: "The model went quiet for too long, so Murage stopped waiting. Try again or switch model.",
   cancelled: "This turn was cancelled before it finished. Send your message again when you are ready.",
   rate_limited: "The AI service asked for a short pause. Wait a moment and try again.",
-  auth: "The AI service did not accept the saved sign-in. Sign in again in Models & engines.",
+  auth: "The AI service did not accept the saved sign-in. Sign in again in Settings.",
   http: "The AI service could not be reached cleanly. Try again in a moment.",
   api: "The AI service reported a problem with this request. Try again or switch model.",
   max_tokens_truncation: "The reply reached the model's length limit and was cut short. Ask for a smaller piece or switch model.",

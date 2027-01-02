@@ -61,3 +61,9 @@ it("PLACE-3-JSON-CLEAN control: decodable copies without the word are not left; 
   copy(1, JSON.stringify({ text: `first line\n${WORD} came by` }));
   expect(capturedCopyHolds([WORD], null)).toBe(true);
 });
+
+it("PLACE-3-JSON pasted message in a retained field", () => {
+  copy(0, JSON.stringify({ text: "kept", actionCheck: { title: `Notes\\n${WORD}` } }));
+  expect(capturedCopyHolds([WORD], [THREAD])).toBe(true);
+  expect(capturedCopyHolds([WORD], ["thread-other"])).toBe(false);
+});

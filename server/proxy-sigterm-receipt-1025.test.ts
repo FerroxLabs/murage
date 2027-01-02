@@ -35,7 +35,7 @@ interface Outcome {status:{code:number|null;signal:string|null};error:string;fin
 // WA-BUSY: K bytes written by the proxy process, half before the stop and half while its final acknowledgement is pending.
 const K=4*1024*1024;
 // The parent runs in its own node so the meter, the receipt ledger and the proxy's IPC are the production ones. The proxy is
-// signalled only after its module has loaded (first receipt + settle); a proxy still alive 3 s after the stop (the engine's
+// signalled only after its module has loaded and the meter has reported; a proxy still alive 3 s after the stop (the engine's
 // CLI_TERM_GRACE_MS) is SIGKILLed as procs.ts does, so a missing handler fails at the exit assertion, never by timeout.
 function stop(file:string,args:string[],mode:Mode):Outcome{
  const code=`import {spawn} from 'node:child_process';import {createServer} from 'node:net';
@@ -60,20 +60,26 @@ function stop(file:string,args:string[],mode:Mode):Outcome{
  const busy=\`import fs from 'node:fs';fs.writeFileSync(\${JSON.stringify(out+'-1')},Buffer.alloc(\${half}));process.send({type:'fixture-busy',half:1});
   process.on('SIGTERM',()=>setImmediate(()=>{fs.writeFileSync(\${JSON.stringify(out+'-2')},Buffer.alloc(\${half}));process.send({type:'fixture-busy',half:2});}));\`;
  if(mode==='busy')hold.push('--import','data:text/javascript,'+encodeURIComponent(busy));
+ const observeEntry=\`import {registerHooks} from 'node:module';import {pathToFileURL} from 'node:url';
+  const entry=pathToFileURL(process.argv[1]).href;
+  registerHooks({load(url,context,next){const loaded=next(url,context);if(url!==entry)return loaded;
+   return {...loaded,source:String(loaded.source)+\${JSON.stringify("\\n;process.send?.({type:'fixture-entry-ready'});\\n")}};}});\`;
+ hold.push('--import','data:text/javascript,'+encodeURIComponent(observeEntry));
  const child=spawn(process.execPath,[...hold,${JSON.stringify(resolve(file))},...args],{env,stdio:['pipe','pipe','pipe','ipc']});
  // 'twice': the launcher's forwarded SIGTERM arrives while the proxy waits for its final acknowledgement (io-child-receipts.ts:115).
  // The parent meter acknowledges inside its message listener; holding that send 300 ms opens the window deterministically.
  if(mode==='twice'){const send=child.send.bind(child);child.send=(m,...rest)=>m?.type==='io-final-ack'?(setTimeout(()=>send(m,...rest),300),true):send(m,...rest);}
- const events=[];let final=false,error='',loaded;const ready=new Promise(r=>loaded=r);
+ const events=[];let final=false,error='',loaded,metering;
+ const entryReady=new Promise(r=>loaded=r),meterReady=new Promise(r=>metering=r);
  // 'busy': the final acknowledgement is held until the fixture reports the second half written (design row WA-BUSY).
  let second,firstHalf;const written=new Promise(r=>second=r),started=new Promise(r=>firstHalf=r);
  if(mode==='busy'){const send=child.send.bind(child);child.send=(m,...rest)=>m?.type==='io-final-ack'?(written.then(()=>send(m,...rest)),true):send(m,...rest);
   child.on('message',m=>{if(m?.type==='fixture-busy'){events.push('half-'+m.half);(m.half===1?firstHalf:second)();}});}
  child.stdout.resume();child.stderr.on('data',c=>error+=c);
  let terminal;const refused=new Promise(r=>terminal=r);
- child.on('message',m=>{if(m.type==='io'&&!m.final)loaded();if(m.type==='io'&&m.final){final=true;events.push('final');if(mode==='twice')child.kill('SIGTERM');}if(m.type==='turn-release-terminal'){events.push('sealed');terminal();if(mode==='sealed')child.kill('SIGTERM');}});
+ child.on('message',m=>{if(m.type==='fixture-entry-ready')loaded();if(m.type==='io'&&!m.final)metering();if(m.type==='io'&&m.final){final=true;events.push('final');if(mode==='twice')child.kill('SIGTERM');}if(m.type==='turn-release-terminal'){events.push('sealed');terminal();if(mode==='sealed')child.kill('SIGTERM');}});
  const exited=new Promise(r=>child.once('exit',(code,signal)=>r({code,signal})));
- if(mode!=='sealed')await ready;if(mode==='busy')await started;await new Promise(r=>setTimeout(r,2500));
+ await Promise.race([exited,Promise.all([entryReady,mode==='sealed'?null:meterReady,mode==='busy'?started:null])]);
  // 'sealed': the proxy's first reply needs a release verdict; the harness is unreachable, so the release refuses and seals
  // (proxy-turn-release.ts close(): exitCode 1); the supervisor's SIGTERM is sent the moment the terminal notice arrives, as
  // the bound-proxy fixture's guard does, so it lands while the sealed child is still closing.

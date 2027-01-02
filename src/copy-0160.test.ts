@@ -30,7 +30,7 @@ describe("0.1.60 copy flags", () => {
 
   it("Settings, Engines says a Box key is missing without an em dash", () => {
     const box = source("../server/drivers/boxagent.ts");
-    expect(box).toContain('"No Box key yet. Add one in App Settings → Computer & browser."');
+    expect(box).toContain('"No Box key yet. Add one in Settings → Computer."');
   });
 
   it("the error screen never says safe", () => {
@@ -67,9 +67,9 @@ describe("0.1.60 copy flags", () => {
         onThisComputer, bot: { autoApprove: true, fullAccess: true, noLimits }, desktop: true,
         onChoose: () => {}, onOption: () => {},
       })).replace(/&#x27;/g, "'");
-      expect(shown).toContain(noLimits
-        ? "This bot, its routines and trigger links run at No limits unless you choose a lower level. The wipe check pauses only for signs of a wipe, such as erasing a disk or your home folder."
-        : en[onThisComputer ? "ux.lcopyb.level.fullHere" : "ux.lcopyb.level.full"]);
+      for (const line of noLimits
+        ? ["This bot, its routines and trigger links run at No limits unless you choose a lower level.", "The wipe check pauses only for signs of a wipe, such as erasing a disk or your home folder."]
+        : [en[onThisComputer ? "ux.lcopyb.level.fullHere" : "ux.lcopyb.level.full"]]) expect(shown).toContain(line);
     }
     for (const key of ["ux.lcopyb.level.unlimitedHere", "ux.lcopyb.level.unlimited", "ux.lcopyb.level.fullHere", "ux.lcopyb.level.full"] as const) {
       expect(en[key]).toContain(key.includes("unlimited")
@@ -87,6 +87,6 @@ describe("0.1.60 copy flags", () => {
     expect(source("./components/LocalComputerSection.tsx")).not.toContain("Safety and storage");
     expect(source("./components/PushToTalk.tsx")).toContain('"Voice typing unavailable. Tap to find out why"');
     expect(source("./lib/local-models-view.ts")).toContain("`Looked for ${where}. Nothing answered.`");
-    expect(source("../server/drivers/openai-compat.ts")).toContain('"No API key yet. Add one in App Settings → Models."');
+    expect(source("../server/drivers/openai-compat.ts")).toContain('"No API key yet. Add one in Settings → API keys."');
   });
 });

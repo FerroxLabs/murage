@@ -27,6 +27,10 @@ describe("the bundled Fuigo", () => {
 });
 
 describe("a sign-in check that did not answer", () => {
+  it("keeps an unanswered Codex version out of missing engines", () => {
+    const row = engineRow({ instanceId: "codex", displayName: "Codex", driverKind: "codex", snapshot: { state: "unavailable", authUnverified: true } });
+    expect(row.state).toBe("checking");
+  });
   it("reads Checking sign-in, never Signed in and ready", () => {
     const row = engineRow({ instanceId: "codex", displayName: "Codex", driverKind: "codex", snapshot: { state: "available", authUnverified: true } });
     expect(row).toMatchObject({ state: "checking", line: "Checking sign-in." });

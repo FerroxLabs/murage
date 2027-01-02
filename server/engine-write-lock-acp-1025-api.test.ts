@@ -57,7 +57,7 @@ posixOnly("EW2 a write lock that lands between the ACP submission fence and the 
         __ew2Write(__ew2Join(process.env.HOME, '.fuigo', 'auth.json'), '{}');
         const __ew2Config = __ew2Join(__ew2Data, 'config.json');
         const __ew2Cfg = JSON.parse(__ew2Read(__ew2Config, 'utf8'));
-        __ew2Cfg.instances = { fuigo: { driver: 'fuigoAgent', config: { cli: __ew2Cli } } };
+        __ew2Cfg.instances = { fuigo: { driver: 'fuigoAgent', config: { cli: __ew2Cli }, environment: { FAKE_ACP_MCP_LIST: 'all:ready', FAKE_ACP_MCP_READY: '1' } } };
         __ew2Write(__ew2Config, JSON.stringify(__ew2Cfg));
       `,
     });

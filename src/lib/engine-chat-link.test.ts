@@ -30,7 +30,7 @@ describe("parseEngineChatLink", () => {
       expect(parseEngineChatLink(`murage://engine/set-up?engine=${word}`)).toEqual({ kind: "set-up", driverKind });
     }
     expect(parseEngineChatLink("murage://plan/chatgpt")).toEqual({ kind: "plan", provider: "chatgpt" });
-    expect(parseEngineChatLink("murage://plan/supergrok")).toEqual({ kind: "plan", provider: "supergrok" });
+    expect(parseEngineChatLink("murage://plan/supergrok")).toEqual({ kind: "sign-in", driverKind: "grokAgent" });
   });
 
   it("refuses everything else", () => {
@@ -74,7 +74,7 @@ describe("what a press shows", () => {
   });
 
   it("plan: Settings at Use a plan you already have, a heading that exists", () => {
-    expect(engineChatLinkStep(parseEngineChatLink("murage://plan/supergrok")!, [])).toEqual({ show: "settings", section: "models", anchor: PLAN_SIGNIN_ANCHOR });
+    expect(engineChatLinkStep(parseEngineChatLink("murage://plan/chatgpt")!, [])).toEqual({ show: "settings", section: "models", anchor: PLAN_SIGNIN_ANCHOR });
     expect(readFileSync(new URL("../components/SubscriptionSignIn.tsx", import.meta.url), "utf8")).toContain(`id="${PLAN_SIGNIN_ANCHOR}"`);
   });
 });

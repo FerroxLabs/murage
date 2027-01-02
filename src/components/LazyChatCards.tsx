@@ -6,6 +6,10 @@
 // published-sites list, the browser checks) rides its own chunk instead of
 // the first paint, the way other first-paint shells load their bodies.
 import { Suspense, type ComponentProps, type ComponentType } from "react";
+import { t } from "@/lib/i18n";
+import { openFiles } from "@/lib/open-files";
+import { useDesktopSurface } from "@/lib/use-surface";
+import type { WorkspaceScopeRef } from "../../shared/workspace-files";
 import { BotCallMessage } from "./BotCallMessage";
 import { LazyFallback } from "./LazyFallback";
 import { LazyBoundary, LOAD_FAILURE, retryableLazy } from "./LazyBoundary";
@@ -63,8 +67,17 @@ function lazyCard<T extends ComponentType<any>>(load: () => Promise<{ default: T
 }
 
 export const BotReviewSheet = lazyCard(() => import("./BotReviewSheet").then(module => ({ default: module.BotReviewSheet })));
+export const StartConnectCard = lazyCard(() => import("./StartConnectCard"));
 export const EngineChoice = lazyCard(() => import("./EngineChoice").then(module => ({ default: module.EngineChoice })));
 export const ArtifactCards = lazyCard(() => import("./ArtifactCards").then(module => ({ default: module.ArtifactCards })));
+
+export function FileBatchLink({ scope, summary }: { scope: WorkspaceScopeRef; summary?: string }) {
+  const desktop = useDesktopSurface();
+  return <span>{summary}{desktop === true && <>{" "}<button type="button"
+    className="min-h-6 rounded px-1.5 text-[12px] text-accent underline focus-visible:outline-2 focus-visible:outline-focus"
+    onClick={() => openFiles(scope)}>{t("workspacePane.files")}</button></>}</span>;
+}
+
 const BotCallActions = lazyCard(() => import("./BotCallCard").then(module => ({ default: module.BotCallActions })));
 export function BotCallCard(props: ComponentProps<typeof BotCallActions>) {
   return <BotCallMessage message={props.message}><BotCallActions {...props} /></BotCallMessage>;

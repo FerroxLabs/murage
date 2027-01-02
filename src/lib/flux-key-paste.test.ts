@@ -256,6 +256,9 @@ describe("the first-run cards do not confirm a key they have not proved", () => 
       .replace(/\/\*[\s\S]*?\*\//g, "")
       .replace(/^\s*\/\/.*$/gm, "");
 
+  const saveFunction = (card: string) => card.match(/^  const save(?:Key)? = async \(\) => \{[\s\S]*?^  \};/m)?.[0] ?? "";
+  const rejectionBranch = (save: string) => save.match(/proof === "rejected"\) \{[\s\S]*?\n      \}/)?.[0] ?? "";
+
   it("answers the key step only through the proof, and never on a refusal", () => {
     const card = source("../components/FirstRunFluxCard.tsx");
     expect(card).toContain("saveAndProveFluxKey(key,");
@@ -267,22 +270,26 @@ describe("the first-run cards do not confirm a key they have not proved", () => 
     expect(card).not.toMatch(/answerSetupStep\("flux", "/);
     // A refusal leaves the step unanswered: the failure is shown and the
     // function returns before anything is recorded.
-    const refusal = card.indexOf('proof === "rejected"');
+    const save = saveFunction(card);
+    const refusal = save.indexOf('proof === "rejected"');
     expect(refusal, "the refusal branch has been renamed or removed").toBeGreaterThan(-1);
-    expect(card.indexOf('answerSetupStep("flux"')).toBeGreaterThan(refusal);
-    expect(card.slice(refusal, refusal + 200)).toContain("FLUX_KEY_REJECTED");
-    expect(card.slice(refusal, refusal + 200)).toMatch(/\n\s+return;\n/);
+    expect(save.indexOf('answerSetupStep("flux"')).toBeGreaterThan(refusal);
+    expect(card.indexOf('answerSetupStep("flux"')).toBeGreaterThan(card.indexOf('proof === "rejected"'));
+    expect(rejectionBranch(save)).toContain("FLUX_KEY_REJECTED");
+    expect(rejectionBranch(save)).toMatch(/\n\s+return;\n/);
   });
 
   it("holds the job card to the same rule, because it takes the same paste", () => {
     const card = source("../components/FirstRunJobsCard.tsx");
     expect(card).toContain("saveAndProveFluxKey(key,");
     expect(card).not.toContain("saveFluxKey(key,");
-    const refusal = card.indexOf('proof === "rejected"');
+    const save = saveFunction(card);
+    const refusal = save.indexOf('proof === "rejected"');
     expect(refusal, "the refusal branch has been renamed or removed").toBeGreaterThan(-1);
     // It must not walk on to the job on a key Flux Router refused.
-    expect(card.indexOf("setStage(afterConnect(job, { ...world, fluxReady: true }))")).toBeGreaterThan(refusal);
-    expect(card.slice(refusal, refusal + 200)).toMatch(/\n\s+return;\n/);
+    expect(save.indexOf("setStage(afterConnect(job, { ...world, fluxReady: true }))")).toBeGreaterThan(refusal);
+    expect(card.indexOf("setStage(afterConnect(job, { ...world, fluxReady: true }))")).toBeGreaterThan(card.indexOf('proof === "rejected"'));
+    expect(rejectionBranch(save)).toMatch(/\n\s+return;\n/);
   });
 });
 

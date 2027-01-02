@@ -115,7 +115,7 @@ it('review 3: shared source is saved before generation release and re-read at di
   let finish!:()=>void;const done=new Promise<void>(resolve=>{finish=resolve;});
   const provenance=new Map([['g',{botId:'source',initiator:routine}]]),pending=new Map(),saved=new Map();
   const saveContinuation=vi.fn((key:any)=>{const captured=provenance.get('g');return done.then(()=>{saved.set(JSON.stringify(key),{actor:'owner-routine',initiator:captured!.initiator});});});
-  const globals={turnGenerationFor:()=> 'g',decisionProvenance:provenance,decisionSharedSaves:pending,saveContinuation,
+  const globals={turnGenerationFor:()=> 'g',decisionProvenance:provenance,decisionSharedSaves:pending,saveContinuationWhenFree:saveContinuation,
     readContinuation:(key:any)=>saved.get(JSON.stringify(key)),settleRoomAsk:vi.fn(),decisionAuthorities:new Map(),decisionRequestTargets:new Map(),decisionQueuePorts:new Map(),
     deleteContinuation:async()=>{},cancelRequests:async()=>{}};
   const {captureDecisionSharedSource,releaseDecisionProvenance}=wiring(['captureDecisionSharedSource','releaseDecisionProvenance'],globals);

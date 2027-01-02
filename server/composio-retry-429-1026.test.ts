@@ -11,8 +11,10 @@
 // fetch is a stub for the broker; no network. The 429 bodies are Flux #853's,
 // byte for byte (FluxMain CONTRACT-REPLY :14665 to QUESTION :14635, Flux head 3eedb5176).
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import * as pagePolicy from "./flux-page-policy.ts";
 
 import { applyManagedBrokerMessage, primeBrokerReadiness, relayConnectedAppCall, resetConnectedAppOperations, resetManagedBrokerState } from "./composio.ts";
+import { dispatch, extension } from "./testing/flux-turn.ts";
 import { resetAppCatalogState } from "./app-catalog.ts";
 import { setBackoffRandomForTests } from "./upstream-backoff.ts";
 import type { RelayReply } from "./connected-app-operations.ts";
@@ -89,6 +91,25 @@ async function run(before?: () => void): Promise<RelayReply> {
   for (let i = 0; i < 200 && !done; i++) await vi.advanceTimersByTimeAsync(1_000);
   return reply;
 }
+
+it("request policy / connected app", async ({ onTestFinished }) => {
+  const policy = vi.spyOn(pagePolicy, "fluxPageHeaderEnabled").mockReturnValue(true);
+  onTestFinished(() => { policy.mockRestore(); });
+  const threadId = "app-thread";
+  dispatch(threadId, { integrations: extension });
+  const url = "https://api.fluxrouter.ai/composio";
+  applyManagedBrokerMessage({
+    type: "murage:managed-composio", access: null, fluxBrokerUrl: url, fluxAccess: { url, token: "b".repeat(64) },
+    legacyUntil: "", legacyClaim: { state: "none" }, accountKind: null, tokenError: null,
+  });
+  await primeBrokerReadiness();
+  const origin = { threadId, botId: "bot-a", generation: "one" };
+  const reply = relayConnectedAppCall({} as never, action as never, undefined, undefined, { botId: origin.botId, origin });
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(failed(await reply)).toBe(false);
+  const calls = fetchMock.mock.calls.filter(([url, init]) => String(url).endsWith("/v1/mcp") && String(init?.body).includes('"tools/call"'));
+  expect(calls.map(([, init]) => new Headers(init.headers).get("x-flux-no-retain"))).toEqual(["1"]);
+});
 
 describe("a connected-app action Flux turned away because too many were running (429, nothing dispatched)", () => {
   it.each(KINDS)("%s: is sent once more after the hold, and the bot gets the app's answer", async (kind) => {

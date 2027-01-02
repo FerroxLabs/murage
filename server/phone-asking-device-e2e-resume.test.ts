@@ -10,11 +10,11 @@ import { DatabaseSync } from "node:sqlite";
 import { join } from "node:path";
 import { describe, expect, it, onTestFailed } from "vitest";
 
-import { registerPhoneFixture, PHONE_B, fixture, desktop, askDir, api, phoneDoor, jobsOn, idle, arm, release, turns, messages, createBot, noLimits, holdTurn, finish, askTwoHeld, restartClean, restartAndRead, nothingSent, heldBy, sendLine, TWO, typedParts, agedRestart, questionRecords, nextSendNumber } from "./testing/phone-asking-device-fixture.ts";
+import { registerAskingDeviceFixture, PHONE_B, fixture, desktop, askDir, api, phoneDoor, jobsOn, idle, arm, release, turns, messages, createBot, noLimits, holdTurn, finish, askTwoHeld, restartClean, restartAndRead, nothingSent, heldBy, sendLine, TWO, typedParts, agedRestart, questionRecords, nextSendNumber } from "./testing/phone-asking-device-fixture.ts";
 
 const posixOnly = describe.skipIf(process.platform === "win32");
 posixOnly("a turn started from a phone uses the asking phone (q1026-askphone)", () => {
-  registerPhoneFixture();
+  registerAskingDeviceFixture();
 
   // MAIN-RULING :43598 (1) and :43603 (1): the sign-in resume copy of the split answer's line is accepted while the thread is busy and
   // waits; a restart comes before the copy starts. Turn start reads the copy's own row (its origin is the source's desktop), so the copy

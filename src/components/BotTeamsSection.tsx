@@ -10,6 +10,8 @@ import { useFrameDraft } from "@/lib/settings-drafts";
 import { useCallback, useEffect, useState } from "react";
 import { api, type Bot } from "@/state/store";
 import { cn } from "@/lib/cn";
+import { sw } from "@/lib/settings-words";
+import { useBotSettingsDraft } from "./bot-settings-drafts";
 import { BOX_SAVE_ROW } from "./ui/BoxShell";
 import { Switch } from "./SettingsPrimitives";
 import {
@@ -61,11 +63,15 @@ export interface TeamsSectionBodyProps {
   onMakeCopy: () => void;
 }
 
+function sharingChanged(view: SharingView, mode: Mode, picked: ReadonlySet<string>) {
+  return mode !== view.sharedWith.mode || mode === "list" && (picked.size !== view.sharedWith.teams.length || view.sharedWith.teams.some(team => !picked.has(team.id)));
+}
+
 /** Rendering only, so each state can be asserted without a store or a DOM. */
 export function TeamsSectionBody(props: TeamsSectionBodyProps) {
   const { name, view, mode, picked, notes, busy, status, losing } = props;
   const others = view.teams.filter(team => team.selectable);
-  const changed = mode !== view.sharedWith.mode || mode === "list" && (picked.size !== view.sharedWith.teams.length || view.sharedWith.teams.some(team => !picked.has(team.id)));
+  const changed = sharingChanged(view, mode, picked);
   const on = view.sharedWith.mode !== "none";
   const load = sharingLoadLine(view.load);
   const modes: Array<[Mode, string]> = [["none", SHARING_COPY.none], ["list", SHARING_COPY.list], ["all", SHARING_COPY.all]];
@@ -188,8 +194,9 @@ export function TeamsSectionBody(props: TeamsSectionBodyProps) {
 
 /** The Teams section for one bot: reads the owner's routes and keeps the
  * choice local until Save. */
-export default function BotTeamsSection({ bot }: { bot: Bot }) {
+export default function BotTeamsSection({ bot, active }: { bot: Bot; active: boolean }) {
   const [view, setView] = useState<SharingView | null>(null);
+  const [ready, setReady] = useState(false);
   const [mode, setMode] = useState<Mode>("none");
   const [picked, setPicked] = useState<Set<string>>(new Set());
   const [notes, setNotes] = useState<{ text: string; saved: string; revision: string; newer?: string } | null>(null);
@@ -199,30 +206,47 @@ export default function BotTeamsSection({ bot }: { bot: Bot }) {
   const [status, setStatus] = useState<{ error: boolean; text: string } | null>(null);
   const [losing, setLosing] = useState<string[]>([]);
 
-  const adopt = useCallback((next: SharingView) => {
+  const changed = !!view && sharingChanged(view, mode, picked);
+  useBotSettingsDraft(sw("settings.center.teams"), changed || notes?.text !== notes?.saved, busy);
+
+  const adopt = useCallback((next: SharingView, keepDraft = false) => {
     setView(next);
-    setMode(next.sharedWith.mode);
-    setPicked(new Set(next.sharedWith.teams.map(team => team.id)));
+    if (!keepDraft) {
+      setMode(next.sharedWith.mode);
+      setPicked(new Set(next.sharedWith.teams.map(team => team.id)));
+    }
     setLosing([]);
     setCopyTeam(current => current && next.teams.some(team => team.id === current && team.selectable) ? current : next.teams.find(team => team.selectable)?.id ?? "");
   }, []);
-  const load = useCallback(async () => {
-    try {
-      const [sharing, general] = await Promise.all([api(`/api/bots/${bot.id}/sharing`), api(`/api/bots/${bot.id}/general-notes`)]);
-      adopt(sharing as SharingView);
-      setNotes({ text: general.text, saved: general.text, revision: general.revision });
-    } catch (error) {
-      setStatus({ error: true, text: error instanceof Error ? error.message : String(error) });
-    }
-  }, [adopt, bot.id]);
-  useEffect(() => { void load(); }, [load]);
+  useEffect(() => {
+    if (!active) { setReady(false); return; }
+    if (ready || busy) return;
+    let cancelled = false;
+    setStatus(null);
+    void Promise.all([api(`/api/bots/${bot.id}/sharing`), api(`/api/bots/${bot.id}/general-notes`)]).then(([sharing, general]) => {
+      if (cancelled) return;
+      const next = sharing as SharingView;
+      // Keep edits only while the saved grants and the identities behind the choices still match.
+      const sameTeam = (id: string) => next.teams.some(team => team.selectable && team.id === id && team.name === view?.teams.find(old => old.id === id)?.name);
+      const keepDraft = changed && next.shareable && (next.enabled || mode === "none")
+        && !sharingChanged(next, view.sharedWith.mode, new Set(view.sharedWith.teams.map(team => team.id)))
+        && [...picked].every(sameTeam);
+      if (!sameTeam(copyTeam)) setCopyTeam("");
+      adopt(next, keepDraft);
+      setNotes(current => current && current.text !== current.saved ? current : { text: general.text, saved: general.text, revision: general.revision });
+      setReady(true);
+    }).catch(error => {
+      if (!cancelled) setStatus({ error: true, text: error instanceof Error ? error.message : String(error) });
+    });
+    return () => { cancelled = true; };
+  }, [active, ready, busy, bot.id, adopt, changed, view, mode, picked, copyTeam]);
 
   const run = async (work: () => Promise<void>) => {
     setBusy(true); setStatus(null);
     try { await work(); } catch (error) { setStatus({ error: true, text: error instanceof Error ? error.message : String(error) }); }
     finally { setBusy(false); }
   };
-  if (!view) return <p role="status" className="text-[13px] text-ink-secondary">{status?.text ?? "Loading teams…"}</p>;
+  if (!ready || !view) return <p role="status" className="text-[13px] text-ink-secondary">{status?.text ?? "Loading teams…"}</p>;
   const save = (running?: "finish" | "stop") => {
     const next = { mode, teamIds: [...picked] };
     const ending = teamsLosingRunningWork(view, next);

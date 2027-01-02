@@ -69,9 +69,9 @@ export class RoomTurnStallRegistry {
 
 /** The room's stall line: the direct turns' "no activity" wording, plus the
  * close receipt a room claim still waits for (RoomPendingStop). */
-export function roomTurnStallMessage(minutes: number): string {
+export function roomTurnStallMessage(minutes: number, tail = "stopping; waiting for the engine to confirm close"): string {
   const unit = minutes === 1 ? "minute" : "minutes";
-  return `error: no activity for ${minutes} ${unit}: stopping; waiting for the engine to confirm close`;
+  return `error: no activity for ${minutes} ${unit}: ${tail}`;
 }
 /** One stopped room claim. Re-observe a bounded close receipt, never re-kill
  * or turn an elapsed deadline into permission to release the owner. */
@@ -84,6 +84,8 @@ export class RoomPendingStop {
   private retrying: Promise<void> | undefined;
   private deps: {
     current: () => boolean;
+    /** The engine already sent this exact turn's end, maybe before this stop existed. */
+    ended?: (turnId: string) => boolean;
     observe?: (turnId: string) => Promise<ProviderStopResult>;
     closed: (turnId: string) => void;
   };
@@ -95,7 +97,9 @@ export class RoomPendingStop {
     this.turnId = turnId;
     this.request = (async () => {
       let result: void | ProviderStopResult = undefined;
-      try { result = await interrupt(); } catch { /* Still owned; observe closure. */ }
+      // an end sent before this request existed counts as terminal() does; from here on terminal() sees it
+      const ended = !this.deps.observe && this.deps.ended?.(turnId) === true;
+      try { result = await (ended ? { closeConfirmed: true as const } : interrupt()); } catch { /* Still owned; observe closure. */ }
       this.requestSettled = true;
       if (!this.accept(result)) this.schedule();
     })();

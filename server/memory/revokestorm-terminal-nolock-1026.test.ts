@@ -11,7 +11,7 @@
 // below stand for ANOTHER worker, so `otherWorker` keeps their time off the turn end's io-meter clock (the JS clock and the native grant
 // expiry move together, as terminal-materialize.test.ts drives ioMeterWallTime); W-TERM-EXPIRED is the case that limit creates.
 import { DatabaseSync } from 'node:sqlite';
-import { beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { database } from '../database.ts';
 import { InternalCapabilities } from '../internal-capabilities.ts';
 import * as native from '../io-meter.ts';
@@ -35,10 +35,14 @@ vi.mock('./consolidate.ts', async original => {
   } };
 });
 
+let observer: DatabaseSync | undefined;
+afterEach(() => { observer?.close(); observer = undefined; });
+
 beforeEach(() => {
   freshDataDir('active');
   new WritetimeFixture(database()).cert(true).ready(THREAD, true);
   probe.path = String((database().prepare('PRAGMA database_list').get() as { file: string }).file);
+  const other = observer = new DatabaseSync(probe.path, { timeout: 0 });
   const handle = database(), prepare = handle.prepare.bind(handle);
   vi.spyOn(handle, 'prepare').mockImplementation((sql: string) => {
     // W-TERM-RACE: another writer completes the job between the turn end's read and its claim (the first statement inside the claim)
@@ -52,8 +56,7 @@ beforeEach(() => {
       return statement;
     }
     if (probe.rolling && sql === 'SELECT * FROM memory_checkpoint_heads WHERE family_id=?') {
-      const other = new DatabaseSync(probe.path, { timeout: 0 });
-      try { other.exec('BEGIN IMMEDIATE'); other.exec('ROLLBACK'); probe.tries.push(true); } catch { probe.tries.push(false); } finally { other.close(); }
+      try { other.exec('BEGIN IMMEDIATE'); other.exec('ROLLBACK'); probe.tries.push(true); } catch { probe.tries.push(false); }
     }
     return prepare(sql);
   });

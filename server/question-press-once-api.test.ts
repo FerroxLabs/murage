@@ -8,8 +8,10 @@ import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { once } from "node:events";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { fixtureDisplayApi } from "./testing/display-fixture.ts";
+import { fixtureFileReceipt } from "./testing/fixture-file-receipt.ts";
 import { noteForgottenPhrases } from "./memory/forgotten-phrases.ts";
 import { raiseLevel } from "./testing/raise-level.ts";
+import { openSse } from "./testing/sse.ts";
 import { launchVerificationServer, type VerificationServer } from "../scripts/control-murage.ts";
 import { assertNoDecisionContinuations } from "./installation-decision-downgrade.ts";
 
@@ -34,6 +36,8 @@ beforeAll(async () => {
     import { registerHooks } from 'node:module';
     import { join } from 'node:path';
     import { setTimeout as delay } from 'node:timers/promises';
+    // The native question uses the Claude control channel without calling any mounted relay.
+    process.env.FAKE_CLAUDE_MCP_CATALOG_ONLY = '1';
     const flag = name => join(process.env.MURAGE_DATA_DIR, name);
     const hold = flag('hold-question-answer');
     const attempts = flag('question-answer-attempts');
@@ -82,8 +86,12 @@ async function asked(name: string) {
   const bot = created.body.bot as { id: string; threadId: string };
   // No limits, as an owner who lets the bot work runs it: the engine's question is the owner's question, answered by a typed reply
   expect((await raiseLevel((method, path, body) => api(method, path, body), bot.id, { fullAccess: true, acknowledgeFullAccess: true, noLimits: true, acknowledgeNoLimits: true })).status).toBe(200);
-  expect((await api("POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: "__fixture_ask_user_question__" })).status).toBe(202);
-  await expect.poll(async () => Boolean(await questionCard(bot.threadId)), { timeout: 15_000 }).toBe(true);
+  const live = await openSse(fixture.info.url + "/api/events", headers);
+  try {
+    expect((await api("POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: "__fixture_ask_user_question__" })).status).toBe(202);
+    const frame = await live.until(frame => frame.kind === "message" && frame.threadId === bot.threadId && frame.message?.card?.questions?.length > 0, 15_000);
+    expect((await questionCard(bot.threadId))?.id).toBe(frame.message.id);
+  } finally { live.close(); }
   return bot;
 }
 const questionRows = (threadId: string) => {
@@ -93,6 +101,19 @@ const questionRows = (threadId: string) => {
 };
 const press = (bot: { id: string; threadId: string }, text: string, sendId: string, extra?: Record<string, string>) =>
   api("POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text, sendId }, extra);
+
+async function heldQuestionReceipt(path: string, pending: ReturnType<typeof press>, signal: AbortSignal) {
+  signal.throwIfAborted();
+  const listener = new AbortController();
+  try {
+    const observed = await Promise.race([
+      fixtureFileReceipt(path).then(() => ({ reached: true })),
+      pending.then(result => ({ reached: false, status: result.status, noticeCode: result.body.noticeCode })),
+      once(signal, "abort", { signal: listener.signal }).then(() => { throw signal.reason; }),
+    ]);
+    expect(observed).toMatchObject({ reached: true });
+  } finally { listener.abort(); }
+}
 
 it.each([["desktop", undefined], ["phone", phone]] as const)("a replayed %s press answers nothing new; the owner's next press answers", async (surface, extra) => {
   const bot = await asked(`Question press ${surface}`);
@@ -198,7 +219,7 @@ const questionReceipt = (threadId: string) => {
   finally { db.close(); }
 };
 
-it.each(["during delivery", "after delivery"] as const)("N1B: native skip %s refuses the retry of part one", async when => {
+it.for(["during delivery", "after delivery"] as const)("N1B: native skip %s refuses the retry of part one", { timeout: 60_000 }, async (when, { signal }) => {
   const bot = await asked(`Native skip ${when}`);
   const firstPress = "native-skip-first-part-fixture";
   expect(reply(await press(bot, "1", firstPress))).toEqual([202, true]);
@@ -214,10 +235,10 @@ it.each(["during delivery", "after delivery"] as const)("N1B: native skip %s ref
   let retry: typeof skip | undefined;
   try {
     if (when === "during delivery") {
-      await expect.poll(() => existsSync(attempts)).toBe(true);
+      await heldQuestionReceipt(attempts, skip, signal);
       expect(questionReceipt(bot.threadId)).toEqual({ state: "answered", delivery: "pending" });
       retry = press(bot, "1", firstPress);
-      await expect.poll(() => existsSync(seen)).toBe(true);
+      await heldQuestionReceipt(seen, retry, signal);
       rmSync(hold);
     }
     expect(await skip).toMatchObject({ status: 200, body: { outcome: "rejected" } });
@@ -228,7 +249,7 @@ it.each(["during delivery", "after delivery"] as const)("N1B: native skip %s ref
     for (const file of held) rmSync(file, { force: true });
     await Promise.allSettled([skip, retry]);
   }
-}, 60_000);
+});
 
 it.each(["answered", "superseded"] as const)("N1B: native retry of part one on an %s record", async state => {
   const bot = await asked(`Native retry ${state}`);
@@ -246,7 +267,7 @@ it.each(["answered", "superseded"] as const)("N1B: native retry of part one on a
     ? [202, undefined, true] : [409, "notRecorded", undefined]);
 }, 60_000);
 
-it("N1B: native retry rechecks its press after waiting for delivery", async () => {
+it("N1B: native retry rechecks its press after waiting for delivery", async ({ signal }) => {
   const bot = await asked("Native retry re-read");
   const firstPress = "native-reread-first-part-fixture";
   expect(reply(await press(bot, "1", firstPress))).toEqual([202, true]);
@@ -256,9 +277,9 @@ it("N1B: native retry rechecks its press after waiting for delivery", async () =
   const final = press(bot, "2", "native-reread-final-part-fixture");
   let retry: typeof final | undefined;
   try {
-    await expect.poll(() => existsSync(attempts)).toBe(true);
+    await heldQuestionReceipt(attempts, final, signal);
     retry = press(bot, "1", firstPress);
-    await expect.poll(() => existsSync(seen)).toBe(true);
+    await heldQuestionReceipt(seen, retry, signal);
     const db = new DatabaseSync(join(fixture.info.dataDir, "messages.db"), { timeout: 5000 });
     try { db.prepare("UPDATE approval_records SET evidence=json_remove(evidence,'$.presses[0]') WHERE thread_id=? AND why='question'").run(bot.threadId); }
     finally { db.close(); }
@@ -272,10 +293,10 @@ it("N1B: native retry rechecks its press after waiting for delivery", async () =
   }
 }, 60_000);
 
-it.each([
+it.for([
   ["joins the final question delivery in flight", false],
   ["times out while final question delivery is still pending", true],
-] as const)("H107: a same-ID retry %s", async (_, timesOut) => {
+] as const)("H107: a same-ID retry %s", { timeout: 60_000 }, async ([, timesOut], { signal }) => {
   const bot = await asked(timesOut ? "Question delivery past deadline" : "Question delivery in flight");
   expect(reply(await press(bot, "1", "held-first-part-fixture"))).toEqual([202, true]);
   const flag = (name: string) => join(fixture.info.dataDir, name);
@@ -288,7 +309,7 @@ it.each([
   const first = press(bot, "2", finalPress);
   let retry: typeof first | undefined;
   try {
-    await expect.poll(() => existsSync(attempts)).toBe(true);
+    await heldQuestionReceipt(attempts, first, signal);
     const started = performance.now();
     const observed: { reply?: ReturnType<typeof reply>; elapsed?: number } = {};
     retry = press(bot, "2", finalPress).then(result => {
@@ -296,7 +317,7 @@ it.each([
       observed.elapsed = performance.now() - started;
       return result;
     });
-    await expect.poll(() => existsSync(seen)).toBe(true);
+    await heldQuestionReceipt(seen, retry, signal);
     if (timesOut) {
       await expect.poll(() => observed.reply, { timeout: 8_000 }).toEqual([503, null]);
       expect(observed.elapsed).toBeGreaterThanOrEqual(4_900);
@@ -314,7 +335,7 @@ it.each([
     await Promise.allSettled([first, retry]);
     for (const file of [attempts, release, seen]) rmSync(file, { force: true });
   }
-}, 60_000);
+});
 
 it.each(["failed", "unconfirmed"] as const)("H107: Send again after final question delivery is %s", async delivery => {
   const bot = await asked(`Unsent final answer ${delivery}`);

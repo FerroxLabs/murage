@@ -16,6 +16,7 @@ import { MEMORY_OPEN_HOLD, RESCUE_MARKER } from "./memory/open-set-aside.ts";
 import { MEMORY_SCHEMA_VERSION } from "./memory/schema.ts";
 import { readMemoryUpgradeStatus } from "../electron/memory-upgrade-status.mjs";
 import { stopWalMaintenance } from "./wal-maintenance.ts";
+import { stopFileWorkers } from "./shutdown-seal.ts";
 
 const MARKER = join(DATA_DIR, "data-version.json");
 const files = () => ["messages.db", "messages.db-wal", "messages.db-shm", "data-version.json", "memory-upgrade-status.json", RESCUE_MARKER].map(name => join(DATA_DIR, name));
@@ -26,6 +27,7 @@ const rescueDirs: string[] = [];
 async function closeAndDrain() {
   closeDatabase();
   expect(await stopWalMaintenance()).toBe(true);
+  expect(await stopFileWorkers()).toBe(true);
 }
 async function reset() {
   await closeAndDrain();

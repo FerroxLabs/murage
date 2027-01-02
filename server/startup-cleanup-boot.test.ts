@@ -85,7 +85,7 @@ it("Try again now through POST /api/deletions/retry answers with the next start 
   expect(pressed.status).toBe(200);
   const body = await pressed.json() as { result: { started: number; line: string } };
   expect(body.result.started, "the press tried the pending deletion").toBe(1);
-  expect(body.result.line).toBe("Nothing changed yet. A folder in use is cleared at the next start, or press Try again now once it is closed.");
+  expect(body.result.line).toBe("Nothing changed yet. Murage will try again at the next start.");
 }, 150_000);
 
 it("finishes the pending deletion after the port opens, with no restart", async () => {
@@ -116,10 +116,8 @@ it("a kill in the middle of the pass loses nothing: the next start finishes the 
   expect(existsSync(desk)).toBe(false);
 }, 300_000);
 
-// delsimple (MAIN-RULING 2026-12-01T17:54:40Z, "nothing in between"): a file a delete had to keep, because the attachment-name index could
-// not yet vouch for it, is decided by the next start's pass, never by the index completing in this process. Hold backfill until the
-// first pass moves the file into deferredAttachments in its journal, then let the same process finish indexing.
-it("a kept attachment stays until the next start, even once the attachment index completes in this process", async () => {
+// MAIN r2295: the index completion settles attachment debts in the same process, including a debt found by the start pass.
+it("keeps an uncertain attachment during startup backfill and clears the debt once its index completes", async () => {
   const { home, data, journal } = plantedHome();
   const first = await boot(home);
   await first.healthMs;
@@ -175,19 +173,21 @@ it("a kept attachment stays until the next start, even once the attachment index
     pending = journalled(journal);
   }
   expect(pending[0]?.deferredAttachments, `the start pass kept the file: attachmentIndexDone=${indexDone()} exists=${existsSync(file)} pending=${pending.length}`).toEqual([FILE]);
+  expect(indexDone()).toBe(false);
+  expect(existsSync(file)).toBe(true);
   writeFileSync(ready, "ready");
   const indexed = Date.now() + 240_000;
   while (!indexDone() && Date.now() < indexed) await sleep(200);
   expect(indexDone(), "the attachment-name index completed in this process").toBe(true);
-  await sleep(5_000);
-  expect(existsSync(file), "nothing in between: the completed index does not remove the file").toBe(true);
-  expect(journalled(journal)).toHaveLength(1);
+  const end = Date.now() + 90_000;
+  while (journalled(journal).length && Date.now() < end) await sleep(100);
+  expect(journalled(journal), "the completed index settles the startup attachment debt without another start").toEqual([]);
+  expect(existsSync(file)).toBe(false);
+  expect(second.child.exitCode).toBeNull();
   await waitForExit(second.child, { signal: "SIGTERM", graceMs: 20_000 });
 
   const third = await boot(home);
   await third.healthMs;
-  const end = Date.now() + 90_000;
-  while (journalled(journal).length && Date.now() < end) await sleep(100);
-  expect(journalled(journal), "the next start finishes it").toEqual([]);
+  expect(journalled(journal), "the next start has no attachment debt").toEqual([]);
   expect(existsSync(file)).toBe(false);
 }, 540_000);

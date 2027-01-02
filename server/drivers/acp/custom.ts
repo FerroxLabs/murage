@@ -16,7 +16,7 @@ import { createAcpDriver, type AcpSupport } from "./core.ts";
 import { engineReach } from "../../flux-engine-reach.ts";
 
 const CONFIGURE_HINT =
-  'a custom ACP engine needs its command: add "config": { "cli": "<your-agent> acp" } to this instance in config.json, or use Settings, Models & engines, Choose location…';
+  'a custom ACP engine needs its command: add "config": { "cli": "<your-agent> acp" } to this instance in config.json, or use Settings, Engines, Choose location…';
 
 const support: AcpSupport = {
   driverKind: "customAcp",

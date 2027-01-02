@@ -11,9 +11,6 @@ import { openCodeDestinationAnswer } from "../../opencode-destination.ts";
 import { applyStop, cleanupEngine, createFixture, waitFor, type FakeEngine, type StopAction } from "./stop-fence-harness.ts";
 import { fixtureBotFolder } from "../../testing/bot-folder-fixture.ts";
 import { setWarmAcpReuseSource } from "../warm-acp-reuse-flag.ts";
-// P15 (MAIN-RULING :35008): an unwritten warmAcpReuse reads ON for Fuigo on Mac and Linux; these MURAGE_ACP_POOL=1 rows test the pool
-// without prompt scope, so they write the OFF they ran under before the flip.
-const legacyPool = () => { process.env.MURAGE_ACP_POOL = "1"; setWarmAcpReuseSource(() => ({ warmAcpReuse: false })); };
 
 const hooks = vi.hoisted(() => ({
   spawns: 0, spawnThrow: false, cleanups: 0, seedCalls: 0,
@@ -61,7 +58,7 @@ vi.mock("../process-tree.ts", async (importOriginal) => {
 });
 
 // Fake ACP engine (copy of the harness engine plus a scripted session/new result). Every received method is appended to methods.log.
-interface CardEngineOpts { errorOn?: string[]; exitOn?: string[]; newResult?: unknown }
+interface CardEngineOpts { errorOn?: string[]; exitOn?: string[]; newResult?: unknown; promptScope?: boolean }
 function makeCardEngine(holdMethods: string[] = [], opts: CardEngineOpts = {}): FakeEngine {
   const root = mkdtempSync(join(tmpdir(), "stop-fence-cards-"));
   const cli = join(root, "engine.mjs");
@@ -70,6 +67,7 @@ import { appendFileSync, existsSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 const R = ${JSON.stringify(root)}, HOLD = new Set(${JSON.stringify(holdMethods)}), ERR = new Set(${JSON.stringify(opts.errorOn ?? [])}), EXIT = new Set(${JSON.stringify(opts.exitOn ?? [])});
 const NEW = ${JSON.stringify(opts.newResult ?? { sessionId: "s1" })};
+const SCOPED = ${opts.promptScope === true};
 const wait = async name => { while (!existsSync(R + "/gate-" + name)) await new Promise(r => setTimeout(r, 20)); };
 if (process.argv.includes("--version")) { console.log("1.19.4"); process.exit(0); }
 writeFileSync(R + "/started", "x");
@@ -81,9 +79,16 @@ createInterface({ input: process.stdin }).on("line", async line => {
   if (HOLD.has(m.method)) { writeFileSync(R + "/held-" + m.method.replace(/\\//g, "_"), "x"); await wait(m.method.replace(/\\//g, "_")); }
   if (EXIT.has(m.method)) process.exit(1);
   if (ERR.has(m.method)) { out({ jsonrpc: "2.0", id: m.id, error: { code: -32000, message: "fixture failure" } }); return; }
-  if (m.method === "initialize") out({ jsonrpc: "2.0", id: m.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true }, authMethods: [] } });
+  if (m.method === "initialize") out({ jsonrpc: "2.0", id: m.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true,
+    ...(SCOPED ? { _meta: { "fuigo/promptScope": 1 } } : {}) }, authMethods: [], ...(SCOPED ? { _meta: { agentVersion: "1.0.51" } } : {}) } });
   else if (m.method === "session/new") out({ jsonrpc: "2.0", id: m.id, result: NEW });
-  else if (m.method === "session/prompt") { out({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "s1", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "ok" } } } }); out({ jsonrpc: "2.0", id: m.id, result: { stopReason: "end_turn" } }); }
+  else if (m.method === "session/prompt") {
+    const promptId = m.params?._meta?.promptId;
+    const scoped = promptId ? { _meta: { promptId, originPromptId: promptId } } : {};
+    out({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "s1", ...scoped, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "ok" } } } });
+    if (SCOPED) out({ jsonrpc: "2.0", method: "_fuigo/session_notification", params: { sessionId: "s1", ...scoped, update: { sessionUpdate: "turn_completed", prompt_id: promptId, background: 0, stop_reason: "end_turn" } } });
+    out({ jsonrpc: "2.0", id: m.id, result: { stopReason: "end_turn" } });
+  }
   else if (m.id !== undefined) out({ jsonrpc: "2.0", id: m.id, result: {} });
 });
 setInterval(() => {}, 1000);
@@ -384,10 +389,10 @@ describe("stop-fence r3.2 Fuigo seed: finishTurnEnv and onFolderPolicyApplied", 
   const trusted = (fromRecord: boolean) => ({ key: folder, folder, sources: [] as string[], decision: "trust", fromRecord });
   /** Park t1 (a finished pooled turn whose park check is held), then start t2 and hold it at the pending-check wait (core.ts parkCheck). */
   async function heldAtParkCheck(engine: FakeEngine, extra: Record<string, unknown>, turn2: Record<string, unknown>) {
-    legacyPool(); process.env.MURAGE_ACP_POOL_IDLE_MS = "600000";
+    setWarmAcpReuseSource(() => ({ warmAcpReuse: true }));
     let releaseTree!: () => void;
     hooks.tree = new Promise<void>((resolve) => { releaseTree = resolve; });
-    const { instance, events } = await boot(engine, { pooledSessions: true, ...extra });
+    const { instance, events } = await boot(engine, { driverKind: "fuigoAgent", pooledSessions: true, ...extra });
     await send(instance, "t1");
     await waitFor(() => expect(completions(events, "t1").length).toBe(1));
     await waitFor(() => expect(hooks.treeEntered).toBeGreaterThan(0));
@@ -415,7 +420,7 @@ describe("stop-fence r3.2 Fuigo seed: finishTurnEnv and onFolderPolicyApplied", 
     await afterStop(instance, engine, events, turnId);
   });
   it("T0d a real send over a prewarm held inside seedFuigoHome: the prewarm never calls spawnArgs, the real seed starts only after the prewarm seed resolves, one more spawn [mutants: cancelPrewarm does not kill; cancelPrewarm ends the gate at once]", async () => {
-    legacyPool(); process.env.MURAGE_ACP_POOL_IDLE_MS = "150"; process.env.MURAGE_WARM_ACTIVITY_WINDOW_MS = "250";
+    setWarmAcpReuseSource(() => ({ warmAcpReuse: true }));
     process.env.MURAGE_PREWARM_WAIT_MS = "100"; process.env.MURAGE_PREWARM_TAKEOVER_MS = "3000";
     hooks.cloudHome = true;
     const engine = engineOf();
@@ -423,10 +428,10 @@ describe("stop-fence r3.2 Fuigo seed: finishTurnEnv and onFolderPolicyApplied", 
     const { instance, events } = await boot(engine, fuigo({ pooledSessions: true, spawnArgs }));
     const order: string[] = [];
     hooks.seed = async () => { order.push("seed"); return seedOutcome(false); };
-    await instance.adapter.sendTurn({ threadId: "t1", text: "go", cwd: folder, folderTrust: trusted(false) } as never);
+    const first = await instance.adapter.sendTurn({ threadId: "t1", text: "go", cwd: folder, folderTrust: trusted(false) } as never);
     await waitFor(() => expect(completions(events).length).toBe(1));
-    await sleep(700); // the idle window runs out: nothing is pooled, the next prewarm may start
-    process.env.MURAGE_ACP_POOL_IDLE_MS = "60000";
+    // The unscoped first process cannot park. Keep the bot active while its engine closes.
+    await instance.adapter.awaitTurnTeardown?.("t1", first.turnId);
     expect(spawnArgs).toHaveBeenCalledTimes(1);
     const seedsBefore = hooks.seedCalls; const spawnsBefore = hooks.spawns;
     let releasePrewarmSeed!: () => void;
@@ -451,7 +456,7 @@ describe("stop-fence r3.2 Fuigo seed: finishTurnEnv and onFolderPolicyApplied", 
     expect(completions(events)[1]?.stopReason).not.toBe("cancelled");
   });
   it("T25b no fresh home, generation 1 with no folder policy grant, pooling on, a reset while a park check is held: finishTurnEnv never runs for the turn, no spawn [mutant: G10 dropped]", async () => {
-    const engine = engineOf();
+    const engine = engineOf([], { promptScope: true });
     const finishTurnEnv = vi.fn();
     const held = await heldAtParkCheck(engine, { finishTurnEnv, spawnArgs: vi.fn(() => ["acp"]) }, {});
     finishTurnEnv.mockClear();
@@ -463,7 +468,7 @@ describe("stop-fence r3.2 Fuigo seed: finishTurnEnv and onFolderPolicyApplied", 
     expect(completions(held.events, "t2")[0]?.stopReason).toBe("cancelled");
   });
   it("T5 a fresh Fuigo home, a reset during the pending park checks: seedFuigoHome is never called, the stopped pair [mutant: G4 dropped]", async () => {
-    const engine = engineOf();
+    const engine = engineOf([], { promptScope: true });
     hooks.seed = async () => seedOutcome(false);
     const held = await heldAtParkCheck(engine, fuigo(), { providerRoute: route, folderTrust: trusted(true) });
     const turnId = await held.finish();
@@ -474,7 +479,7 @@ describe("stop-fence r3.2 Fuigo seed: finishTurnEnv and onFolderPolicyApplied", 
     expect(completions(held.events, "t2")[0]?.stopReason).toBe("cancelled");
   });
   it("T28a generation 1 with a folder policy grant, a reset while a park check is held: onFolderPolicyApplied never called, the stopped pair [mutant: G13a dropped]", async () => {
-    const engine = engineOf();
+    const engine = engineOf([], { promptScope: true });
     const applied = vi.fn();
     const held = await heldAtParkCheck(engine, { folderTrust: true, spawnArgs: vi.fn(() => ["acp"]) }, { folderTrust: trusted(false), onFolderPolicyApplied: applied });
     const turnId = await held.finish();

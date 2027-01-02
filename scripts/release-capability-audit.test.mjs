@@ -2,24 +2,36 @@ import { gitFixture } from '../server/testing/git-fixture.mjs';
 import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import { stringify, parse } from 'yaml';
-import { chmodSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { auditReleaseCapabilities, RELEASE_WORKFLOW as file, RELEASE_ACTIONS, RELEASE_COMMANDS } from './release-capability-audit.mjs';
 import { BROWSER_ASSEMBLY_WORKFLOW, DRAFT_ASSEMBLY_REASON } from './release-assembly-inventory.mjs';
 import { interpreterInvocations } from './release-interpreter-invocations.mjs';
-let root, repository;
-beforeAll(() => { repository = gitFixture(undefined, {contents: false}); root = repository.root; }, 120_000);
+import { trackedFiles } from './release-mutation-audit.mjs';
+let root = fileURLToPath(new URL('../', import.meta.url)), repository, documents, sources;
+beforeAll(() => {
+  if (!existsSync(join(root, '.git')) && !process.env.RELEASE_AUDIT_INDEX) {
+    repository = gitFixture(undefined, {contents: false});
+    root = repository.root;
+  }
+  const files = trackedFiles(root);
+  const isDocument = name => /^\.github\/workflows\/.*\.ya?ml$|(?:^|\/)action\.ya?ml$/.test(name);
+  documents = files.filter(isDocument);
+  sources = files.filter(name => !isDocument(name));
+}, 120_000);
 afterAll(() => repository?.dispose());
-let repositoryReport;
-const auditRepository = () => repositoryReport ??= auditReleaseCapabilities(root);
+const auditDocuments = overrides => auditReleaseCapabilities(root, overrides, documents);
 const clean = () => parse(readFileSync(new URL('../.github/workflows/release.yml',import.meta.url),'utf8'));
 function audit(doc, extras=[]) {
   const others=['.github/workflows/prepare-release.yml','.github/workflows/cla.yml','.github/actions/setup-pnpm/action.yml'].map(name=>[name,readFileSync(new URL(`../${name}`,import.meta.url),'utf8')]);
   return auditReleaseCapabilities(root, new Map([[file,stringify(doc)],...others,...extras]), [file,...others.map(([name])=>name),...extras.map(([name])=>name)]);
 }
-it('all workflow and local action credentials obey the capability boundary', () => {
-  const report = auditRepository();
-  console.log('RELEASE_CAPABILITIES', JSON.stringify(report));
+const partitions = [0, 1, 2, 3];
+it.each(partitions)('all workflow and local action credentials obey the capability boundary, partition %i', partition => {
+  // Every partition sees the full workflow graph and resolves its interpreter targets from the same checkout.
+  const selected = sources.filter((_, position) => position % partitions.length === partition);
+  const report = auditReleaseCapabilities(root, new Map(), [...documents, ...selected]);
+  if (partition === 0) console.log('RELEASE_CAPABILITIES', JSON.stringify(report));
   expect(report.errors).toEqual([]);
   expect(report.workflows.length).toBeGreaterThan(20);
 });
@@ -41,7 +53,7 @@ it('vendor assembly creates drafts and uploads only after refusing a non-draft t
   expect(runs[0].slice(refusal, upload)).not.toMatch(/\b(?:fi|else)\b/);
   expect(runs[1]).toContain('then echo "release $tag already exists: refusing to overwrite"; exit 1; fi');
   expect(JSON.stringify(job)).not.toMatch(/gh\s+release\s+(?:edit|publish)\b|--draft(?:=|\s+)false\b/);
-  const report = auditRepository();
+  const report = auditDocuments();
   expect(report.errors).toEqual([]);
   expect(report.assemblies).toEqual([{file: BROWSER_ASSEMBLY_WORKFLOW, job: 'draft-release', kind: 'assembly', owner: 'browserVendorDraftAssembly', reason: DRAFT_ASSEMBLY_REASON}]);
 });
@@ -55,7 +67,7 @@ it.each([
   const source = readFileSync(new URL(`../${BROWSER_ASSEMBLY_WORKFLOW}`, import.meta.url), 'utf8');
   const mutant = mutate(source);
   expect(mutant).not.toBe(source);
-  const report = auditReleaseCapabilities(root, new Map([[BROWSER_ASSEMBLY_WORKFLOW, mutant]]));
+  const report = auditDocuments(new Map([[BROWSER_ASSEMBLY_WORKFLOW, mutant]]));
   expect(report.assemblies).toEqual([]);
   expect(report.errors.some(error => error.file === BROWSER_ASSEMBLY_WORKFLOW)).toBe(true);
 });
@@ -338,7 +350,7 @@ it.each([
 ])('MAIN forbidden operation goes RED: %s',(_name,name,id,mutate,reason)=>{
  const doc=parse(readFileSync(new URL(`../${name}`,import.meta.url),'utf8'));
  mutate(doc.jobs[id]);
- const report=auditReleaseCapabilities(root,new Map([[name,stringify(doc)]]));
+ const report=auditDocuments(new Map([[name,stringify(doc)]]));
  expect(report.errors.some(e=>e.file===name && e.reason.includes(reason))).toBe(true);
 });
 it.each([

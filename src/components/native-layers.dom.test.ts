@@ -60,6 +60,7 @@ it.each(nativeCases)('D12: actual %s preserves parent identity and consumes only
   act(() => native.dispatchEvent(new Event('close'))); expect(cancel).not.toHaveBeenCalled(); expect(openLayers()).toHaveLength(2);
   expect(press('Escape').defaultPrevented).toBe(false); expect(close).not.toHaveBeenCalled();
   act(() => native.dispatchEvent(new Event('cancel', { cancelable: true })));
+  if (name === 'sign-in') await settle(); // Sign-in awaits the session stop before dismissing.
   expect(cancel).toHaveBeenCalledOnce(); app.rerender(render(false)); await settle();
   expect(openLayers()).toHaveLength(1); expect(openLayers()[0].container).toBe(container); press('Escape', container as HTMLElement); expect(close).toHaveBeenCalledOnce();
 });

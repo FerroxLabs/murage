@@ -177,7 +177,7 @@ export function scopedBotFrame(frame: string, store: Pick<Store, "bots" | "group
 const OWNER_ONLY_TOP = ["tasksEpoch", "tasksSeq", "recordEpoch", "recordSeq", "removed", "removedGroups", "roomClock"] as const;
 /** The numbering names nothing but the owner's stream order, so it goes wherever it sits (a full bot, a sidebar bot, a room, a wrapper). */
 const OWNER_ONLY_ANY = ["tasksEpoch", "tasksSeq", "recordEpoch", "recordSeq"] as const;
-const OWNER_ONLY_ROW = ["turnId", "dispatchedIn"] as const;
+const OWNER_ONLY_ROW = ["turnId", "dispatchedIn", "ownerTurnHelpers"] as const;
 const isRowShape = (value: Record<string, unknown>) => typeof value.id === "string" && typeof value.role === "string";
 export function foreignBody(body: unknown, depth = 0): unknown {
   if (depth > 12 || body === null || typeof body !== "object") return body;

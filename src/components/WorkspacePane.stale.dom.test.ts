@@ -7,7 +7,7 @@
 // - A document that could not be read: the line names the pane's Refresh, so that Refresh reads the document again.
 // - A Markdown save: the editor has no Refresh, so its line says what happened and that Save tries again, and Save does.
 // Real WorkspacePaneSurface, real MarkdownEditor and DocumentSession, real workspaceApi; only fetch answers as the server would.
-import { act, createElement } from "react";
+import { act, createElement, useReducer } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import { StoreProvider, useStore, type Action } from "@/state/store";
@@ -62,6 +62,33 @@ function button(root: HTMLElement, label: string) {
   return found;
 }
 const docError = (root: HTMLElement) => root.querySelector('[data-testid="workspace-document-error"] b')?.textContent ?? null;
+
+it("Save a copy cannot write after Edit fails to reread the document", async () => {
+  const transport = server([readOk("Original"), refused, readOk("")], [refused]);
+  function Pane() {
+    const [pane, dispatch] = useReducer(workspacePaneReducer, actions.reduce(workspacePaneReducer, initialWorkspacePaneState));
+    return createElement(WorkspacePaneSurface, { scope, pane, dispatch, labelForScope: () => "Research bot", api: transport.api, narrow: false });
+  }
+  const actions: WorkspacePaneAction[] = [{ type: "show" }, { type: "open", scope, relativePath: "notes.md", mode: "preview" }];
+  const root = mount(createElement(Pane)).container;
+  await settle();
+  const openCopy = async () => {
+    await click(button(root.querySelector<HTMLElement>('[data-testid="workspace-document"]')!, "More"));
+    await click([...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(item => item.textContent === "Save a copy")!);
+  };
+  await openCopy();
+  const form = () => root.querySelector<HTMLFormElement>('[data-testid="workspace-document"] form');
+  expect(form()).toBeTruthy();
+  await click(button(root, "Edit"));
+  expect(docError(root)).toBe(SERVER);
+  if (form()) await click(button(form()!, "Save a copy"));
+  expect(transport.calls.write).toBe(0);
+  expect(form()).toBeNull();
+  await click(button(root, "Rendered"));
+  if (!form()) await openCopy();
+  await click(button(form()!, "Save a copy"));
+  expect(transport.calls.write).toBe(1);
+});
 
 it("a document the server refused as changed-while-read is read again by the pane's Refresh the line names", async () => {
   const transport = server([refused, readOk("Hello from the folder")]);

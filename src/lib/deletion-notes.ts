@@ -35,17 +35,26 @@ export const OWED_UPDATE_TITLE = "Deleted. Murage tries the rest again after its
 
 /** One line of the owed note as the server sent it: what it covers, which engine it is, and whether it is a copy still owed.
  * `waitsForUpdate`: the helper cannot load on this system, so the copy is tried again only after Murage's next update. */
-export interface OwedLine { text: string; tryAgain: boolean; covers: string[]; label?: string; waitsForUpdate?: true; /** the engine is open: a retry cannot change that, Murage finishes once it closes */ byItself?: true }
+export interface OwedLine { text: string; tryAgain: boolean; covers: string[]; label?: string; code?: string; app?: string; count?: number; waitsForUpdate?: true; /** legacy notice from a server that retries on its own */ byItself?: true }
 export interface OwedNote { title: string; items: string[]; retry: false; owed: true; ids: string[]; covers: string[]; lines: OwedLine[] }
 
 /** The engine copies still owed after a Delete (the server's fixed sentences, one line per engine), kept with the ids of the lines and
  * the obligations they cover. 1.0.7 (Sean, 10-26): this is never a banner over a chat and never offers "Try again now": the next start
  * clears it, and the owner sees it as one quiet line in Settings > Engines and on the Health screen, the only places with Try again now (owedSettingsLines). */
 export function owedNote(notices: unknown): OwedNote | null {
-  const list = (Array.isArray(notices) ? (notices as Array<{ id?: unknown; text?: unknown; tryAgain?: unknown; covers?: unknown; label?: unknown; waitsForUpdate?: unknown; byItself?: unknown } | null>) : [])
-    .filter((item): item is { id?: unknown; text: string; tryAgain?: unknown; covers?: unknown; label?: unknown; waitsForUpdate?: unknown; byItself?: unknown } => Boolean(item) && typeof item!.text === "string" && item!.text !== "");
-  const strings = (value: unknown) => (Array.isArray(value) ? value.filter((entry): entry is string => typeof entry === "string") : []);
-  const lines: OwedLine[] = list.map((item) => ({ text: item.text, tryAgain: item.tryAgain !== false, covers: strings(item.covers), ...(typeof item.label === "string" && item.label ? { label: item.label } : {}), ...(item.byItself === true ? { byItself: true as const } : {}), ...(item.waitsForUpdate === true ? { waitsForUpdate: true as const } : {}) }));
+  type Notice = { id?: unknown; text?: unknown; tryAgain?: unknown; covers?: unknown; label?: unknown; code?: unknown; app?: unknown; count?: unknown; waitsForUpdate?: unknown; byItself?: unknown };
+  const list = (Array.isArray(notices) ? (notices as Array<Notice | null>) : [])
+    .filter((item): item is Notice & { text: string } => !!item && typeof item.text === "string" && item.text !== "");
+  const strings = (value: unknown) => Array.isArray(value) ? value.filter((entry): entry is string => typeof entry === "string") : [];
+  const lines: OwedLine[] = list.map((item) => ({
+    text: item.text, tryAgain: item.tryAgain !== false, covers: strings(item.covers),
+    ...(typeof item.label === "string" && item.label ? { label: item.label } : {}),
+    ...(typeof item.code === "string" ? { code: item.code } : {}),
+    ...(typeof item.app === "string" ? { app: item.app } : {}),
+    ...(typeof item.count === "number" && Number.isSafeInteger(item.count) && item.count > 1 ? { count: item.count } : {}),
+    ...(item.byItself === true ? { byItself: true as const } : {}),
+    ...(item.waitsForUpdate === true ? { waitsForUpdate: true as const } : {}),
+  }));
   if (!lines.length) return null;
   const ids = list.map((item) => (typeof item.id === "string" ? item.id : "")).filter(Boolean);
   const owedLines = lines.filter((line) => line.tryAgain);
@@ -54,39 +63,72 @@ export function owedNote(notices: unknown): OwedNote | null {
 }
 
 /** What a chat or room shows of the deletion note: a note a Delete just made, where the owner is. Never the owed list. */
-export function chatDeletionNote<T extends { title: string; items: string[]; owed?: boolean }>(note: T | null | undefined): T | null {
-  return note && !note.owed ? note : null;
+export function chatDeletionNote<T extends { title: string; items: string[]; owed?: boolean; settingsSuccess?: boolean }>(note: T | null | undefined): T | null {
+  return note && !note.owed && !note.settingsSuccess ? note : null;
+}
+
+type DeletionCopy = (key: `ux.l2b.health.deletion.${"open" | "unchecked" | "held" | "using" | "aside" | "waitingEngine" | "grouped" | "unchanged"}`, params?: Record<string, string | number>) => string;
+
+function deletionReason(line: { label?: unknown; code?: unknown; app?: unknown } | null | undefined, translate: DeletionCopy): string | undefined {
+  if (typeof line?.label !== "string" || !line.label) return;
+  const name = line.label;
+  switch (line.code) {
+    case "engine-open": return translate("ux.l2b.health.deletion.open", { name: typeof line.app === "string" && line.app.trim() || name });
+    case "engine-unchecked": return translate("ux.l2b.health.deletion.unchecked", { name });
+    case "held": return translate("ux.l2b.health.deletion.held", { name });
+    case "using": return translate("ux.l2b.health.deletion.using", { name });
+    case "aside": return translate("ux.l2b.health.deletion.aside", { name });
+    case "other": return translate("ux.l2b.health.deletion.waitingEngine", { name });
+  }
 }
 
 /** The quiet lines Health and Settings > Engines show while engine copies are still owed: the server's own line for each engine, as
  * sent (MAIN 12-01T20:44:38Z: it says what the code does), the copies still being removed first, then those waiting for Murage's next
- * update, then any line that says a copy is gone (a synced folder's note). Empty when nothing is owed. */
-export function owedSettingsLines(note: { owed?: boolean; lines?: OwedLine[] } | null | undefined): string[] {
+ * update, then any line that says a copy is gone (a synced folder's note). */
+export function owedSettingsLines(note: { owed?: boolean; lines?: OwedLine[] } | null | undefined, translate?: DeletionCopy): string[] {
   if (!note?.owed || !note.lines?.length) return [];
   const lines = note.lines;
-  return [...lines.filter((line) => line.tryAgain && !line.waitsForUpdate), ...lines.filter((line) => line.tryAgain && line.waitsForUpdate), ...lines.filter((line) => !line.tryAgain)].map((line) => line.text);
+  return [...lines.filter(line => line.tryAgain && !line.waitsForUpdate), ...lines.filter(line => line.tryAgain && line.waitsForUpdate), ...lines.filter(line => !line.tryAgain)].map(line => {
+    if (!translate) return line.text;
+    const reason = deletionReason(line, translate);
+    if (!reason) return line.text;
+    return line.code === "engine-open" && line.count ? `${reason} ${translate("ux.l2b.health.deletion.grouped", { n: line.count })}` : reason;
+  });
 }
 
 /** The one short line that answers "Try again now" (the server's `result`). An answer without one (an older server) still says it ran.
  * A copy the retry told the owner stays is shown after it, in the words a Delete's note uses. */
-export function retryResultLine(result: unknown): string {
-  const answer = result as { line?: unknown; finished?: unknown; unchanged?: unknown; leftovers?: unknown } | null | undefined;
+export function retryResultLine(result: unknown, translate?: DeletionCopy): string {
+  const answer = result as { started?: unknown; line?: unknown; finished?: unknown; still?: unknown; unchanged?: unknown; leftovers?: unknown } | null | undefined;
   const kept = deletionNote({ leftovers: answer?.leftovers })?.items ?? [];
+  const reasons = translate && Array.isArray(answer?.still) ? answer.still.map(line => deletionReason(line, translate)) : [];
+  if (typeof answer?.started === "number" && answer.started > 0 && Array.isArray(answer.finished) && !answer.finished.length && !kept.length && reasons.length && reasons.every(Boolean)) return reasons.join(" ");
   const line = answer && typeof answer.line === "string" && answer.line ? answer.line
-    : answer && answer.unchanged === true ? "Nothing changed yet. A folder in use is cleared at the next start, or press Try again now once it is closed."
+    : answer?.unchanged === true ? translate?.("ux.l2b.health.deletion.unchanged") ?? "Nothing changed yet."
       : kept.length ? "" : "Tried again just now.";
   return [line, ...kept].filter(Boolean).join(" ");
 }
 
 /** The note shown after a Delete, or null when everything was removed. */
-export function deletionNote(response: { leftovers?: unknown; failed?: unknown } | null | undefined): { title: string; items: string[]; cleanup?: "memory" | "search" | "both" } | null {
+export function deletionNote(
+  response: { leftovers?: unknown; failed?: unknown } | null | undefined,
+  t?: (key: "projectNotice.deleted" | "projectNotice.homeFolder" | "projectNotice.sharedFolder", params?: Record<string, string>) => string,
+): { title: string; items: string[]; cleanup?: "memory" | "search" | "both" } | null {
   const leftovers = Array.isArray(response?.leftovers)
     ? (response!.leftovers as unknown[]).filter((item): item is DeletionLeftover =>
       Boolean(item) && typeof (item as DeletionLeftover).what === "string" && typeof (item as DeletionLeftover).where === "string")
     : [];
   const clearing = (place: string) => leftovers.find(item => item.what === "Removed; finishing cleanup" && item.where === `local ${place}; Murage retries automatically`);
   const memory = clearing("memory"), search = clearing("search index");
-  const items = leftovers.filter(item => item !== memory && item !== search).map(item => `${item.what}, in ${item.where}.`);
+  const shared = "Files this conversation made there, and the engine's history for that folder";
+  const items = leftovers.filter(item => item !== memory && item !== search).map(({ what, where }) => {
+    if (t && what === shared) {
+      if (where === "your home folder") return t("projectNotice.homeFolder");
+      const folder = /^the folder "(.*)" you chose$/s.exec(where);
+      if (folder) return t("projectNotice.sharedFolder", { folder: folder[1] });
+    }
+    return `${what}, in ${where}.`;
+  });
   if (memory || search) {
     const cleanup = memory && search ? "both" : memory ? "memory" : "search";
     const where = cleanup === "both" ? "memory and search" : cleanup;
@@ -95,7 +137,7 @@ export function deletionNote(response: { leftovers?: unknown; failed?: unknown }
   // Files not removed yet (an engine the owner has open, a file in use) are not a line here: the next start clears them, and an
   // engine copy still owed is the quiet line in Settings > Engines (1.0.7, Sean 10-26: never a banner over the chat for it).
   if (!items.length) return null;
-  return { title: "Deleted. Murage will finish removing these when it can:", items };
+  return { title: t && leftovers.some(item => item.what === shared) ? t("projectNotice.deleted") : "Deleted. Murage will finish removing these when it can:", items };
 }
 
 /** The one sentence shown when a Delete of a conversation fails. The server's

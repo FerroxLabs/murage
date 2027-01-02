@@ -35,12 +35,17 @@ describe("plan sign-in card", () => {
   });
 
   // 1.0.21: the plain sentence says what "unofficial" meant; no uppercase badge beside it (Sean's live 1.0.20 walk).
-  it("says in plain words that xAI has not published this sign-in, and that the user's own CLI logins are left alone", () => {
-    const grok = row({ provider: "supergrok" });
-    expect(grok).toContain("Continue with Grok");
-    expect(grok).not.toContain("uppercase");
-    expect(grok).toContain(en["modelSignIn.grok.note"]);
+  it("starts no sign-in of its own for Grok (GrokPlan.dom.test.ts has the button), and leaves the user's own Codex login alone", () => {
+    for (const state of ["signed-out", "needs-sign-in"] as const) expect(row({ provider: "supergrok", state })).not.toContain("<button");
+    expect(row({ provider: "supergrok", state: "needs-sign-in" })).toContain(en["modelSignIn.grok.ended"]);
+    expect(row({ provider: "supergrok", state: "connected" })).toContain("Sign out");
     expect(row({ provider: "chatgpt" })).toContain("leaves your Codex sign-in alone");
+  });
+
+  it("names the replacement when a short code expires", () => {
+    const html = row({ provider: "supergrok", state: "waiting", device: { renewed: true, userCode: "NEXT", verificationUrl: "https://example.org" } });
+    expect(html).toContain(en["modelSignIn.device.renewed"]);
+    expect(html).toContain("NEXT");
   });
 
   it("maps every error to a line, with provider wording for a refused account", () => {
@@ -61,6 +66,12 @@ describe("model picker line for engines that cannot use a plan", () => {
   // these words load with the open picker (src/lib/settings-copy.ts)
   beforeAll(() => { Object.assign(en, picker); });
   const signIn = { id: "signin-chatgpt", enabled: true, signIn: { provider: "chatgpt", state: "connected", unofficial: false } } as PublicProviderConnection;
+  it("shows a pause without a provider date only while the account is unavailable", () => {
+    const paused = { ...signIn, signIn: { ...signIn.signIn!, retryAt: Date.now() + 60_000 } };
+    expect.soft(row({ provider: "chatgpt", state: "connected" }, paused)).toContain(picker["picker.status.used"]);
+    expect.soft(signInPickerNote("codex", [paused], paused.id)).toBe(picker["picker.status.used"]);
+    expect(signInPickerNote("codex", [paused], paused.id, paused.signIn.retryAt)).toBe("");
+  });
   it("names Claude Code plainly, and says nothing where the plan is listed", () => {
     expect(signInPickerNote("claudeAgent", [signIn])).toBe(picker["modelPicker.signIn.claude"]);
     expect(signInPickerNote("piAgent", [signIn])).toBe(picker["modelPicker.signIn.noConnections"]);

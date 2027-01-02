@@ -28,7 +28,7 @@ afterEach(async () => {
   if (scratch) await removeTempDir(scratch); scratch = undefined;
 });
 
-for (const mode of ['cx3', 'cx5'] as const) it(mode === 'cx3' ? 'CX3 reopened native ask answered after a revoke: one R at codex.ask.reopened, closer driver, one close, K2 kind-unjoined 0' : 'CX5/CX6 hook allow refused on the socket: one R at hook.socket.codex joined by codex.hook.deliver, closer driver, one close, K2 kind-unjoined 0', async () => {
+for (const mode of ['cx3', 'cx5', 'stop'] as const) it(mode === 'stop' ? 'Stop retires a reopened native ask after revocation without a new refusal' : mode === 'cx3' ? 'CX3 reopened native ask answered after a revoke: one R at codex.ask.reopened, closer driver, one close, K2 kind-unjoined 0' : 'CX5/CX6 hook allow refused on the socket: one R at hook.socket.codex joined by codex.hook.deliver, closer driver, one close, K2 kind-unjoined 0', async () => {
   const before = new Set(fencedRefusals());
   const unjoinedBefore = kindUnjoined.count;
   const watch = watchEscapes();
@@ -68,12 +68,21 @@ for (const mode of ['cx3', 'cx5'] as const) it(mode === 'cx3' ? 'CX3 reopened na
   // card (same seam pi-posture-switch overrides); reaching the reopen needs a card the real guard only raises for a changed wipe-class input.
   let reopened: () => void = () => {};
   const reopenedP = mode === 'cx5' ? Promise.resolve() : new Promise<void>(resolve => { reopened = resolve; });
-  if (mode === 'cx3') { installNativeReleaseReader((_identity, _updated, replay) => replay === undefined, () => { reopened(); return true; }); cleanups.push(() => installNativeReleaseReader(() => false)); }
+  if (mode !== 'cx5') { installNativeReleaseReader((_identity, _updated, replay) => replay === undefined, () => { reopened(); return true; }); cleanups.push(() => installNativeReleaseReader(() => false)); }
   const sent = await instance.adapter.sendTurn({ ...fixtureBoundTurn({ threadId: 't', text: 'fake-only', cwd, releaseBinding: cf.binding }), stopLine: true as const, permissionNow: () => d.readTurnPolicy({ threadId: 't', generation: 'g' })!.permission, noLimits: true as const } as any);
   await recorder.until(e => e.type === 'request.opened' && e.turnId === sent.turnId);
   await Promise.all(deliveries);
   await reopenedP;
   await new Promise(resolve => setImmediate(resolve));
+  if (mode === 'stop') {
+    cf.replace();
+    await instance.adapter.interruptTurn('t');
+    const end = await recorder.until(e => e.type === 'turn.completed' && e.turnId === sent.turnId);
+    expect(end, "stop retirement").toMatchObject({ stopReason: "cancelled" });
+    expect(fencedRefusals().filter(r => !before.has(r))).toEqual([]);
+    expect(watch.escaped).toEqual([]);
+    return;
+  }
   if (mode === 'cx3') {
     cf.replace();
     await instance.adapter.respondToRequest('t', requestIds[0]!, { behavior: 'deny' });

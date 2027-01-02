@@ -33,7 +33,7 @@
 // within seconds. If the second half does not go off, the first half proved
 // nothing and the run says so.
 import { expect, test } from "./fixtures";
-import { chiefHasSpoken } from "./first-run-chief";
+import { chiefHasSpoken, prepareLegacyChecklist } from "./first-run-chief";
 import { HARNESS_URL, desktopHeaders } from "./rig";
 
 /** The card this is about, as the server keys it (`shared/setup-card.ts`). */
@@ -88,6 +88,7 @@ async function reachTheJobs(): Promise<void> {
 // crash on mount. That trap cost four diagnostic runs in this harness.
 test.use({
   app: async ({ page }, use) => {
+    await prepareLegacyChecklist();
     page.on("pageerror", (error) => console.error(`PAGE ERROR: ${error.message}`));
     page.on("console", (message) => {
       if (message.type() === "error") console.error(`CONSOLE ERROR: ${message.text().slice(0, 300)}`);

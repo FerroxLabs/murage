@@ -1,0 +1,6 @@
+// @vitest-environment jsdom
+// Copyright 2026 Ferrox Labs
+// SPDX-License-Identifier: AGPL-3.0-or-later
+import { sendCases } from "./first-run-composer-fixture";
+
+sendCases();

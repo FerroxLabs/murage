@@ -33,7 +33,7 @@ const frames = (threadId: string) => (existsSync(dataFile(`${INSTANCE}-dump`)) ?
 const handoffChip = async (threadId: string) => (await messages(threadId)).find((m: any) => m.tool?.handoff)?.tool.handoff as { id: string; state: string; pack?: string } | undefined;
 
 beforeAll(async () => {
-  fixture = await launchVerificationServer(process.env, undefined, { instrumentationSource: `
+  fixture = await launchVerificationServer(process.env, undefined, { env: { FAKE_CLAUDE_DUMP_EACH_TURN: "1" }, instrumentationSource: `
     // the 1.0.25 memory core, as the booted pack row (delegation-pack-paused-1025-api.test.ts) runs it
     process.env.MURAGE_MEMCORE='1';
     const fs=await import('node:fs'); const path=await import('node:path');

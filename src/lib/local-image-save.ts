@@ -53,7 +53,7 @@ export function saveLocalImage(options: { shown: Ready; renew: () => Promise<Loc
       return new Blob(chunks, { type: ready.asset.mime });
     } finally {
       clearTimeout(timer); cancelAttempt = undefined; controller.abort();
-      void reader?.cancel().catch(() => {}); try { reader?.releaseLock(); } catch { /* Pending read is already detached and observed. */ }
+      void reader?.cancel().catch(() => {});
       chunks = [];
     }
   };

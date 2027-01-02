@@ -83,11 +83,11 @@ export function readTurnPolicy(identity: TurnIdentity): TurnPolicy | undefined {
 export function readTurnAuthority(identity: TurnIdentity): { actor: string; level: string; origin: string } | undefined { return implementation.readTurnAuthority(identity); }
 /** Terminalize matching requests including unpresented handles; late completions cannot reopen them. */
 export function cancelRequests(scope: RequestCancellation, state: 'cancelled' | 'expired' | 'superseded'): Promise<void> { return implementation.cancelRequests(scope, state); }
-/** Called only after S4 authenticates the owner. Route to the oldest durable
- * open question (FIFO <=8), parse digits/labels and only permitted free text,
+/** Called only after S4 authenticates the owner. Resolve the displayed question
+ * (legacy ordinary replies use FIFO), parse digits/labels and only permitted free text,
  * and use answerApproval for delivery. Otherwise return send with FIFO refs:
  * S4 dispatches the instruction normally and calls relistQuestions afterwards. */
-export function answerQuestionReply(threadId: string, text: string, press?: string, fingerprint?: string, mayRecoverLegacySend?: () => boolean, claimSend?: (line: string) => void, skipFreshQuestion?: boolean, beforeAnswer?: (asker: unknown) => void, partAsker?: unknown): Promise<QuestionReplyResult> { return implementation.answerQuestionReply(threadId, text, press, fingerprint, mayRecoverLegacySend, claimSend, skipFreshQuestion, beforeAnswer, partAsker); }
+export function answerQuestionReply(threadId: string, text: string, press?: string, fingerprint?: string, mayRecoverLegacySend?: () => boolean, claimSend?: (line: string) => void, skipFreshQuestion?: boolean, beforeAnswer?: (asker: unknown) => void, partAsker?: unknown, questionHandle?: string, stop?: boolean): Promise<QuestionReplyResult> { return implementation.answerQuestionReply(threadId, text, press, fingerprint, mayRecoverLegacySend, claimSend, skipFreshQuestion, beforeAnswer, partAsker, questionHandle, stop); }
 /** Re-emit the pending FIFO text after an ordinary send; never create a new record or permission card. */
 export function relistQuestions(threadId: string): Promise<void> { return implementation.relistQuestions(threadId); }
 /** Recheck deny revision at the service execution boundary using the registered
@@ -99,6 +99,9 @@ export function relistQuestions(threadId: string): Promise<void> { return implem
 export function executeService<T>(handle: RequestHandle, execute: (call: ServiceCall) => Promise<T>): Promise<ServiceExecution<T>> { return implementation.executeService(handle, execute); }
 /** Capture the exact live parent via ProvenanceReader and persist before releasing it. Reject mismatched bot/thread or unproven parent; never overwrite a conflicting key. */
 export function saveContinuation(key: ContinuationKey, parent: TurnIdentity): Promise<void> { return implementation.saveContinuation(key, parent); }
+/** The same for work that starts later by itself (a teammate's answer). The proof is taken now, while the parent runs; a busy file only delays its write,
+ * for the parent may have ended by then and nobody could give the proof again. */
+export function saveContinuationWhenFree(key: ContinuationKey, parent: TurnIdentity): Promise<void> { return implementation.saveContinuationWhenFree(key, parent); }
 /** Read only durable wake/job provenance. Missing/unknown data stays non-owner; S4 revalidates audience and routine source and rebinds recipientGeneration before dispatch. */
 export function readContinuation(key: ContinuationKey): ContinuationProvenance | undefined { return implementation.readContinuation(key); }
 /** Delete the durable intent provenance when its wake/job is consumed or cancelled; repeated deletion is harmless. */

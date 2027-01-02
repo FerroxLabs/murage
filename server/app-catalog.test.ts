@@ -280,6 +280,23 @@ describe("degrading cleanly to today's broker (raw pages, no contract)", () => {
 });
 
 describe("the disk cache: first paint, stale while it revalidates", () => {
+  it("finds words beyond the short description after a cold offline launch", async () => {
+    const apps = fakeCatalogApps();
+    const description = "Read and organize messages in your mailbox. ".repeat(3) + "Find attachments";
+    apps[0]!.blurb = description;
+    useBroker(fakeCatalogBroker(apps, { contract: 1 }));
+    await listToolkits(managed());
+    const target = backend();
+    resetAppCatalogState();
+    const before = broker.calls.length;
+    const saved = cachedCatalog({ cacheKey: target.cacheKey })!.cards.find(app => app.slug === "gmail");
+    expect(saved?.blurb).not.toContain("attachments");
+    expect(saved?.blurbFull).toBe(description);
+    const matches = await searchCatalog(target, "attachments");
+    expect(matches.items.map(app => app.slug)).toEqual(["gmail"]);
+    expect(broker.calls.length).toBe(before);
+  });
+
   it("paints from disk in under a second while the broker hangs", async () => {
     useBroker(fakeCatalogBroker());
     await listToolkits(managed());
@@ -372,6 +389,7 @@ describe("audit round 1", () => {
     expect(cachedCatalog(target)).toMatchObject({ source: "cache", total: 1_600 });
     applyManagedBrokerMessage({ ...message, fluxAccess: { url: BROKER, token: "f".repeat(64) } });
     expect(catalogBackend(managed())).toMatchObject({ kind: "broker", cacheKey });
+    expect(cachedCatalog(catalogCacheTarget(managed()))).toMatchObject({ source: "cache", total: 1_600 });
   });
 
   it("A4: a failed background check reaches the panel with its reason and Retry, and is not retried on every open", async () => {

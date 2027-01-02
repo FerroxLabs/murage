@@ -27,7 +27,7 @@ afterEach(() => vi.unstubAllGlobals());
 describe("in a reply", () => {
   it("draws a button with the bot's words, never an href, for each shape", () => {
     desktop();
-    for (const [href, kind] of [["murage://engine/sign-in?engine=claude", "sign-in"], ["murage://engine/set-up?engine=kimi", "set-up"], ["murage://plan/chatgpt", "plan"], ["murage://plan/supergrok", "plan"]]) {
+    for (const [href, kind] of [["murage://engine/sign-in?engine=claude", "sign-in"], ["murage://engine/set-up?engine=kimi", "set-up"], ["murage://plan/chatgpt", "plan"], ["murage://plan/supergrok", "sign-in"]]) {
       const html = markdown(`[Go on](${href})`);
       expect(html, href).toContain(`data-engine-chat-link="${kind}"`);
       expect(html, href).toContain("Go on");

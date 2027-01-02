@@ -14,7 +14,10 @@ const api = async (method: string, path: string, body?: unknown) => {
 };
 const touch = (file: string) => { mkdirSync(dirname(file), { recursive: true }); writeFileSync(file, "fixture media"); return file; };
 beforeAll(async () => {
-  fixture = await launchVerificationServer();
+  fixture = await launchVerificationServer(process.env, undefined, { instrumentationSource: `
+    import { systemLoad } from ${JSON.stringify(new URL("./system-load.ts", import.meta.url).href)};
+    systemLoad.overloaded = () => false;
+  ` });
   const proof = await (await fetch(`${fixture.info.url}/api/desktop-secret`)).json() as { secret: string };
   headers = { "x-murage-surface": "desktop", "x-murage-surface-secret": proof.secret };
 }, 30_000);
@@ -47,12 +50,12 @@ for (const wholeBot of [false, true]) it(`the isolated server deletes a ${wholeB
     const topic = touch(join(root, "memory", "topic.md"));
     return { bot, routine: routine.body.routine, attachment: join(fixture.info.dataDir, "attachments", attachment.split(/[\\/]/).at(-1)!), picture: join(fixture.info.dataDir, "attachments", pictureName), audio, generated, topic };
   };
-  const doomed = await make("Removed fixture"), kept = await make("Kept fixture");
-  // Deletion defers attachment cleanup until the reference index is complete.
+  // Finish the initial attachment backfill before the fixture admits owner turns.
   const db = new DatabaseSync(join(fixture.info.dataDir, "messages.db"), { readOnly: true });
   try {
     await expect.poll(() => db.prepare("SELECT done FROM transcript_index_state WHERE name='attachment_name'").get()?.done, { timeout: 30_000 }).toBe(1);
   } finally { db.close(); }
+  const doomed = await make("Removed fixture"), kept = await make("Kept fixture");
   const removed = await api("DELETE", `/api/bots/${doomed.bot.id}${wholeBot ? "" : `/tasks/${doomed.bot.threadId}`}`);
   expect(removed.status).toBe(200);
   expect(removed.body.failed).toBeUndefined();

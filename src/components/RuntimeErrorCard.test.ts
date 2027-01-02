@@ -65,6 +65,16 @@ it.each([
 });
 
 const approvedCopy: Record<string, { text: string }> = approved.strings;
+it.each(["en", "de", "es", "fr", "hi", "ja", "pt-br", "zh"])("shows the unavailable selection in %s", async locale => {
+  await setLocale(locale);
+  const [visible] = render({ message: "team::model: unavailable", errorKind: "model_unavailable" }).split("<details");
+  const line = locale === "en" ? "{model}: unavailable" : (locales[locale] as Record<string, string>)["imageSettings.modelUnavailable"]!;
+  expect(visible).toContain(rendered(line.replace("{model}", "team::model")));
+  const [withReason] = render({ message: "team::model: unavailable\nModel mismatch", errorKind: "model_unavailable" }).split("<details");
+  expect(withReason).toContain(rendered(line.replace("{model}", "team::model")));
+  expect(withReason).not.toContain("Model mismatch");
+});
+
 it.each(["en", "de", "es", "fr", "hi", "ja", "pt-br", "zh"])("SR11c uses the approved recovery copy in %s", async locale => {
   await setLocale(locale);
   try {
@@ -99,7 +109,7 @@ describe("runtime error recovery", () => {
     // with no bot name, and with developer text after the code
     const unnamed = render({ message: "MEMORY_SESSION_RESET_UNAVAILABLE: this engine must end its retained session before authorized replay", onRetry: () => {} }).split("<details")[0]!;
     // a setting must change first: the copy says where, and never advises Retry
-    expect(unnamed).toContain(rendered("The bot's current engine can't start a fresh conversation, which this message needs. Choose a different engine for the bot in Models & engines, or start a new conversation with the bot."));
+    expect(unnamed).toContain(rendered("The bot's current engine can't start a fresh conversation, which this message needs. Choose a different engine for the bot in Settings, or start a new conversation with the bot."));
     expect(unnamed).not.toContain("Select Retry");
     expect(unnamed).not.toContain("starting a fresh conversation and needed a moment longer");
     expect(unnamed).not.toContain("MEMORY_SESSION_RESET_UNAVAILABLE");
@@ -147,7 +157,7 @@ describe("runtime error recovery", () => {
     ]) {
       const markup = render({ ...props, onRetry: () => {} });
       expect(markup).not.toContain("resource-busy");
-      expect(markup).toContain("Models &amp; engines");
+      expect(markup).toContain("Open Settings");
     }
   });
 });
@@ -350,7 +360,7 @@ describe("typed engine failures", () => {
 // version check that timed out sent the person to the one place that could
 // not help.
 describe("local setup failures", () => {
-  const providerAdvice = /Models &amp; engines|pick another model|Provider settings|configured model|choose another/;
+  const providerAdvice = /Open Settings|pick another model|Provider settings|configured model|choose another/;
 
   it.each([
     ["browser", "agent-browser command timed out", "The built-in browser could not start"],
@@ -410,7 +420,7 @@ describe("local setup failures", () => {
     ]) {
       const markup = render({ ...props, onRetry: () => {} });
       expect(markup, JSON.stringify(props)).not.toContain("local-setup");
-      expect(markup, JSON.stringify(props)).toContain("Models &amp; engines");
+      expect(markup, JSON.stringify(props)).toContain("Open Settings");
     }
   });
 

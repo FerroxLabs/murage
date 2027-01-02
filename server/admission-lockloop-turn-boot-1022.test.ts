@@ -31,6 +31,18 @@ const tick=setInterval(()=>{
   if(Date.now()-lastQuiet>=100){lastQuiet=Date.now();ioBudget.admissionIdle();}
 },5);
 tick.unref();
+// Capture the real refresh callback and its due time, including a timer armed before turn.started.
+let scheduled;
+const arm=ioBudget.armAdmission.bind(ioBudget);
+ioBudget.armAdmission=function(){
+  const schedule=globalThis.setTimeout;
+  globalThis.setTimeout=(run,delay)=>{
+    const handle=schedule(run,delay);
+    scheduled={handle,run,dueAt:Date.now()+Math.max(1,delay)};
+    return handle;
+  };
+  try{return arm();}finally{globalThis.setTimeout=schedule;}
+};
 const real=ioBudget.noteForegroundActivity.bind(ioBudget);
 ioBudget.noteForegroundActivity=function(){
   // only the call made by the turn.started case of foldRuntimeEvent: its caller frame is the server/index.ts line right after case "turn.started"
@@ -38,18 +50,28 @@ ioBudget.noteForegroundActivity=function(){
   const site=/server\\/index\\.ts:(\\d+):\\d+/.exec(String(new Error().stack));
   if(mode!=='storm'||turn||!site||!(indexLines[Number(site[1])-2]??'').includes('case "turn.started":'))return real();
   mode='turn';hold(); // the turn begins inside a held window; the storm's background callers stop
-  const misses=ioBudget.admissionHealth().lockTimeouts,at=Date.now();
-  real();
-  turn={site:indexLines[Number(site[1])-1].trim(),stormMisses:misses-stormMisses0,missed:ioBudget.admissionHealth().lockTimeouts-misses,verdictAfterMiss:String(S()[7]),publishedMs:-1,armedBackoffMs:Reflect.get(ioBudget,'admissionDelay'),refreshArmed:ioBudget.admissionRefresh().armed};
-  setTimeout(release,150);
-  const poll=setInterval(()=>{
-    if(turn.publishedMs<0&&!held&&S()[7]===0n)turn.publishedMs=Date.now()-at;
-    if(Date.now()-at>=4000){clearInterval(poll);lockloopFs.writeFileSync(dir+'/lockloop-turn.json',JSON.stringify(turn));}
-  },2);
+  // Advance only this refresh sequence on a controlled clock. The lock's performance clock stays real.
+  const realNow=Date.now,at=realNow(),misses=ioBudget.admissionHealth().lockTimeouts;
+  let now=at;
+  Date.now=()=>now;
+  try{
+    real();
+    const refresh=ioBudget.admissionRefresh();
+    turn={site:indexLines[Number(site[1])-1].trim(),stormMisses:misses-stormMisses0,missed:ioBudget.admissionHealth().lockTimeouts-misses,verdictAfterMiss:String(S()[7]),publishedMs:null,armedBackoffMs:Reflect.get(ioBudget,'admissionDelay'),refreshArmed:refresh.armed};
+    while(scheduled&&scheduled.handle===ioBudget.admissionTimer&&scheduled.dueAt<=at+1000){
+      const next=scheduled;
+      now=Math.max(now,next.dueAt);
+      if(now>=at+150)release();
+      clearTimeout(next.handle);
+      next.run();
+      if(!held&&S()[7]===0n&&ioBudget.admissionRefresh().fires>refresh.fires){turn.publishedMs=now-at;break;}
+    }
+  }finally{Date.now=realNow;release();}
+  lockloopFs.writeFileSync(dir+'/lockloop-turn.json',JSON.stringify(turn));
 };
 `;
 
-it("W-TURN-BOOT a real turn.started inside a held ledger window after a commit storm: the miss is no ERROR and the backed-off refresh republishes ACTIVE within 1 s", async () => {
+it("W-TURN-BOOT turn.started inside a held ledger window republishes ACTIVE within 1 s", async () => {
   const session = await launchVerificationServer(process.env, undefined, { turnLog: { replies: ["fixture reply"] }, instrumentationSource: STORM });
   const env = { MURAGE_URL: session.info.url };
   const call = async (args: string[]) => await runControlMurage([...args, "--url", session.info.url], { env }) as any;
@@ -63,15 +85,15 @@ it("W-TURN-BOOT a real turn.started inside a held ledger window after a commit s
     const out = join(session.info.dataDir, "lockloop-turn.json");
     for (let i = 0; i < 100 && !existsSync(out); i++) await new Promise(resolve => setTimeout(resolve, 100));
     expect(existsSync(out), "turn.started (the case in index.ts foldRuntimeEvent) called ioBudget.noteForegroundActivity during the storm").toBe(true);
-    const turn = JSON.parse(readFileSync(out, "utf8")) as { site: string; stormMisses: number; missed: number; verdictAfterMiss: string; publishedMs: number; armedBackoffMs: number; refreshArmed: boolean };
+    const turn = JSON.parse(readFileSync(out, "utf8")) as { site: string; stormMisses: number; missed: number; verdictAfterMiss: string; publishedMs: number | null; armedBackoffMs: number; refreshArmed: boolean };
     const errors = readFileSync(session.info.logPath, "utf8").slice(logStart).split("\n").filter(line => /\bERROR AdmissionLockTimeout\b/.test(line));
     console.log(`[LOCKLOOP-MEASURE] boot turn: ${JSON.stringify(turn)} errorLines ${errors.length}`);
     expect(turn.stormMisses, "setup: the storm's held windows made the background sections miss before the turn").toBeGreaterThanOrEqual(4);
     expect(turn.missed, "setup: turn.started's own admission section missed the held ledger lock").toBeGreaterThanOrEqual(1);
     expect(turn.verdictAfterMiss, "setup: the miss failed closed (ACTIVE not yet published)").toBe("1");
     expect(errors, "a ledger-lock miss during the storm and the turn is a rate-limited WARN, never an ERROR line").toEqual([]);
-    expect(turn.publishedMs, "the turn's ACTIVE verdict was published once the hold ended").toBeGreaterThan(0);
-    expect(turn.publishedMs, "the turn's ACTIVE verdict was published within 1 s of the turn beginning inside a held window").toBeLessThanOrEqual(1_000);
+    expect(turn.publishedMs ?? Infinity, "the refresh published ACTIVE after lock release within 1 s of turn.started").toBeLessThanOrEqual(1_000);
+    expect(turn.publishedMs, "setup: publication followed the held window").toBeGreaterThanOrEqual(150);
     // the storm's misses were each reset by a section that took the lock, so the refresh the turn's miss armed (read from the server's own
     // IoBudget right after the real handler returned) waits the first backoff step, never a backoff grown to 2 s by already-resolved misses
     expect(turn.refreshArmed, "the turn's miss left the admission refresh armed").toBe(true);

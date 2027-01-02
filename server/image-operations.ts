@@ -23,7 +23,7 @@ import type { LocalOutputReceipt } from "../shared/output-publication.ts";
 import { completeImageOutput, outputReceipt, outputReceiptsForRun, retainImageOutput, type ImageOutputCompletion, type CompleteImageOptions } from "./output-publication.ts";
 import { conversationImageAttachments } from "./image-reference-resolver.ts";
 import { recordRenderPrompt } from "./image-library.ts";
-import { turnOfProvider } from "./memory/lineage-write.ts";
+import { turnSources } from "./memory/lineage-write.ts";
 import { murageToolOnThisServer } from "./murage-tool-surface.ts";
 
 export interface ImageActor { authority?: ServiceAuthority; botId: string; threadId: string; generation: string; assertActive: () => void; signal: AbortSignal;
@@ -35,8 +35,8 @@ export interface ImageActor { authority?: ServiceAuthority; botId: string; threa
 const turnOf = (actor: ImageActor): string | undefined => actor.turnId ?? producerTurnId(actor.authority?.identity);
 type ImageSource = Pick<CompleteImageOptions, "turnId" | "parents" | "began">;
 const sourceOf = (actor: ImageActor): ImageSource => {
-  const turnId = turnOf(actor), source = turnOfProvider(actor.threadId, turnId);
-  return { turnId, parents: source?.parents, began: source?.turnLsn };
+  const turnId = turnOf(actor);
+  return { turnId, ...turnSources(actor.threadId, turnId) };
 };
 
 

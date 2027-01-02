@@ -10,8 +10,7 @@
 //    receipt only when a card carries botAuthority). GUARD row, green on base by construction: the owner's answer runs the own-write create
 //    (index.ts, decision ['run'], level patched from the creator's ceiling with fullAccess false), not /api/internal/create-bot's active
 //    branch. That branch needs an owner-seen pass, and no server code attaches botAuthority to a card on this tree (merge 1f6267ee88), so it
-//    is reached only by a No limits turn (serviceNoLimits), whose new bot takes the creator's No limits. Its call stays pinned in
-//    server/testing/botcreate-spec/writers.json, so adding ownerCreated there fails bot-create-outside-1019.sites.test.ts.
+//    is reached only by a No limits turn (serviceNoLimits), whose new bot takes the creator's No limits.
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";

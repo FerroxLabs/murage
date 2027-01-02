@@ -1,6 +1,6 @@
 import { removeTempDirSync } from "../server/testing/cleanup.ts";
 import { gitFixture } from '../server/testing/git-fixture.mjs';
-import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -12,19 +12,31 @@ import { parse } from 'yaml';
 import { BROWSER_ASSEMBLY_WORKFLOW, DRAFT_ASSEMBLY_REASON } from './release-assembly-inventory.mjs';
 
 const root = new URL('../', import.meta.url);
-let repository;
+let auditRoot = fileURLToPath(root);
+let repository, archivedCheckout;
 const runnerIndex=process.env.RELEASE_AUDIT_INDEX;
 // The supplied index describes this checkout. Nested gitFixture repositories
 // have their own indexes and must never inherit the checkout's path list.
-beforeAll(() => { delete process.env.RELEASE_AUDIT_INDEX; repository = gitFixture(undefined, {contents: false}); }, process.platform === 'win32' ? Math.max(120_000, 150_000) : 120_000);
-afterAll(() => { repository?.dispose(); if(runnerIndex!==undefined)process.env.RELEASE_AUDIT_INDEX=runnerIndex; });
+beforeAll(() => {
+  delete process.env.RELEASE_AUDIT_INDEX;
+  repository = gitFixture(['package.json']);
+  if (existsSync(join(auditRoot, '.git'))) return;
+  archivedCheckout = gitFixture(undefined, {contents: false});
+  auditRoot = archivedCheckout.root;
+}, process.platform === 'win32' ? Math.max(120_000, 150_000) : 120_000);
+afterAll(() => {
+  repository?.dispose();
+  archivedCheckout?.dispose();
+  if (runnerIndex !== undefined) process.env.RELEASE_AUDIT_INDEX = runnerIndex;
+});
 const read = file => readFileSync(new URL(file, root), 'utf8');
 const temporary = [];
 afterEach(() => temporary.splice(0).forEach(dir => removeTempDirSync(dir)));
 
-function checkSites(overrides = new Map()) {
+let repositoryReport;
+function checkSites() {
   const files=runnerIndex?readFileSync(runnerIndex,'utf8').split('\0').filter(Boolean):undefined;
-  const report = auditReleaseMutations(repository.root, overrides, files);
+  const report = repositoryReport ??= auditReleaseMutations(auditRoot, new Map(), files);
   expect(report.errors, JSON.stringify(report.errors)).toEqual([]);
   return report;
 }

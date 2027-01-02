@@ -10,13 +10,13 @@ entries:
       - Set a budget for each bot
       - Stop a bot when it costs too much
     answer: >
-      Partly. Settings, Usage shows this month's use by bot, a project can have a work budget in
+      Partly. Settings, Usage and cost shows this month's use by bot, a project can have a work budget in
       minutes, and memory learning has a monthly limit. There is no money cap for one bot.
     limits: >
       No money cap per bot. Watch Usage, give a project a work budget, or keep the bot on Ask so it
       checks with you first.
     ask_your_bot: Ask your bot to set up a weekly routine that reminds you to review Usage.
-    settings_path: Settings → Usage → This month by bot
+    settings_path: Settings → Usage and cost → This month by bot
     platforms: [all]
     engines: [all]
     anchors:
@@ -33,13 +33,13 @@ entries:
       - When does my plan limit reset?
       - Where can I check plan usage?
     answer: >
-      Settings, Usage shows the plan use last reported by an engine, when it was checked,
+      Settings, Usage and cost shows the plan use last reported by an engine, when it was checked,
       and the reported reset time. Use Refresh to check again.
     limits: >
       Readings are available when Codex reports them. Other engines and Murage Cloud may
       show no reading. A reset time does not confirm that more use is available.
     ask_your_bot: Ask your bot to remind you to check your engine account when no reading is available.
-    settings_path: Settings → Usage
+    settings_path: Settings → Usage and cost
     platforms: [all]
     engines: [codex]
     anchors:

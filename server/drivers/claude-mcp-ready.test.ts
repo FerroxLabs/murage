@@ -211,19 +211,22 @@ describe("Claude turns wait for their required MCP servers", () => {
     expect(Date.now() - started).toBeGreaterThanOrEqual(8_000);
     expect(dumped.prompt.message.content).not.toContain("[Murage:");
     expect(controls().some((c) => c.request.subtype === "mcp_reconnect")).toBe(false);
-    // The wait explains itself.
-    const chip = recorder.events.find((e) => e.type === "item.started" && (e as { itemId?: string }).itemId === `mcp-wait-${turnId}`);
-    expect(chip).toMatchObject({ title: "Loading connected apps" });
+    const chips = recorder.events.filter(event => "itemId" in event && event.itemId === `mcp-wait-${turnId}`);
+    expect(chips).toMatchObject([
+      { type: "item.started", itemType: "tool", origin: "murage", title: expect.stringContaining("connected apps") },
+      { type: "item.completed", itemType: "tool", ok: true },
+    ]);
     // The CLI's own hold is off and its connect timeout is the reconnect bound.
     expect(dumped.env).toMatchObject(claudeMcpStartupEnv());
   }, 60_000);
 
-  it("finishes the reply with one plain notice when connected apps cannot connect within the recovery deadline", async () => {
+  it.each([["", false], [" (failed from the first status)", true]] as const)("finishes the reply with one plain notice when connected apps cannot connect within the recovery deadline%s", async (_name, failedAtOnce) => {
     // MAIN 11:08Z permits retiring a tool transport for either audience. The same single reconnect and recovery deadline still apply.
-    // Report failure on the first status even if CLI startup consumed the wait for a pending connection.
-    const killFile = join(scratch, "kill");
-    process.env.FAKE_CLAUDE_MCP_KILL_FILE = killFile;
-    writeFileSync(killFile, "murage_connectors");
+    if (failedAtOnce) {
+      const killFile = join(scratch, "kill");
+      process.env.FAKE_CLAUDE_MCP_KILL_FILE = killFile;
+      writeFileSync(killFile, "murage_connectors");
+    }
     process.env.FAKE_CLAUDE_MCP_READY_MS = JSON.stringify({ murage_connectors: -1 });
     process.env.FAKE_CLAUDE_MCP_RECONNECT_MS = JSON.stringify({ murage_connectors: -1 });
     process.env.MURAGE_MCP_REQUIRED_WAIT_MS = "1500";
@@ -282,6 +285,82 @@ describe("Claude turns wait for their required MCP servers", () => {
       expect(prompt.prompt.message.content).not.toContain("did not finish loading");
     }
   }, 60_000);
+
+  it("sends a cold prompt once when the first status omits the approvals broker", async () => {
+    const history = join(scratch, "prompts.jsonl");
+    vi.stubEnv("FAKE_CLAUDE_DUMP_HISTORY", history);
+    vi.stubEnv("FAKE_CLAUDE_DUMP_EACH_TURN", "1");
+    vi.stubEnv("FAKE_CLAUDE_MCP_READY_MS", "{}");
+    vi.stubEnv("FAKE_CLAUDE_MCP_CATALOG_ONLY", "1");
+    vi.stubEnv("FAKE_CLAUDE_MCP_STATUS", "omit-broker-once");
+    const { turnId } = await instance.adapter.sendTurn({ cwd: fixtureBotFolder(), threadId: "cold", text: "Build",
+      noLimits: true, integrations: { agents: browser } });
+    const done = await completed(turnId);
+    const prompts = existsSync(history) ? readFileSync(history, "utf8").trim().split("\n") : [];
+    expect([done.ok, controls().filter(c => c.request.subtype === "mcp_status").length, prompts.length]).toEqual([true, 2, 1]);
+    expect(JSON.parse(prompts[0]!).mcpAtPrompt.muragebox).toBe("connected");
+    expect(controls().some(c => c.request.subtype === "mcp_reconnect")).toBe(false);
+  });
+
+  it.each([["chat", 1400], ["routine", 3200]] as const)("delivers late approvals to a %s before the first step", async (kind, ready) => {
+    vi.stubEnv("MURAGE_MCP_REQUIRED_WAIT_MS", "500");
+    vi.stubEnv("MURAGE_MCP_RECOVERY_MS", "2400");
+    vi.stubEnv("MURAGE_MCP_BOUND_STARTING_WAIT_MS", "5000");
+    vi.stubEnv("FAKE_CLAUDE_MCP_READY_MS", JSON.stringify({ muragebox: ready }));
+    const { turnId } = await instance.adapter.sendTurn({ cwd: fixtureBotFolder(), threadId: kind, text: "Build",
+      noLimits: true, ...(kind === "routine" ? { background: true, usageFeature: "routine" as const } : {}), integrations: { agents: browser } });
+    const done = await completed(turnId);
+    expect({ ok: done.ok, broker: existsSync(dump) && seen().mcpAtPrompt.muragebox }).toEqual({ ok: true, broker: "connected" });
+    expect(seen().prompt.message.content).toContain("The approvals connection is ready");
+    expect(done.toolsUnavailable).toBeUndefined();
+    expect(recorder.events.some(e => e.turnId === turnId && e.type === "item.started" && e.title?.includes("couldn't use the approvals"))).toBe(false);
+  });
+
+  it("keeps a confirmed connector when routine approvals outlast recovery", async () => {
+    const killFile = join(scratch, "kill");
+    writeFileSync(killFile, "murage_connectors");
+    vi.stubEnv("FAKE_CLAUDE_MCP_KILL_FILE", killFile);
+    vi.stubEnv("MURAGE_MCP_REQUIRED_WAIT_MS", "500");
+    vi.stubEnv("MURAGE_MCP_RECOVERY_MS", "2400");
+    vi.stubEnv("MURAGE_MCP_BOUND_STARTING_WAIT_MS", "5000");
+    vi.stubEnv("FAKE_CLAUDE_MCP_READY_MS", JSON.stringify({ muragebox: 3200 }));
+    const { turnId } = await instance.adapter.sendTurn({ cwd: fixtureBotFolder(), threadId: "reconnected", text: "Build",
+      noLimits: true, background: true, usageFeature: "routine", integrations: { composio } });
+    const done = await completed(turnId);
+    expect(done.ok).toBe(true);
+    expect(allControls().some(c => c.reconnected === "murage_connectors")).toBe(true);
+    const { mcpAtPrompt, prompt } = seen();
+    expect(mcpAtPrompt).toMatchObject({ murage_connectors: "connected", muragebox: "connected" });
+    expect(prompt.message.content).toContain("The approvals connection is ready");
+    expect({
+      promptWarning: prompt.message.content.includes("connected apps"),
+      notices: recorder.events.filter(e => e.turnId === turnId && e.type === "item.started" && e.itemType === "tool" && e.toolKind === "notice"),
+      missing: done.toolsUnavailable,
+    }).toEqual({ promptWarning: false, notices: [], missing: undefined });
+  });
+
+  it("holds a No limits routine back when the approvals broker never becomes ready", async () => {
+    vi.stubEnv("MURAGE_MCP_RECOVERY_MS", "2000");
+    vi.stubEnv("MURAGE_MCP_REQUIRED_WAIT_MS", "500");
+    vi.stubEnv("FAKE_CLAUDE_MCP_READY_MS", JSON.stringify({ muragebox: -1 }));
+    const { turnId } = await instance.adapter.sendTurn({ cwd: fixtureBotFolder(), threadId: "broker", text: "Build",
+      noLimits: true, background: true, usageFeature: "routine", integrations: { agents: browser } });
+    const done = await completed(turnId);
+    const notices = recorder.events.filter(e => e.type === "item.started" && e.title?.includes("couldn't use the approvals"));
+    expect({ ok: done.ok, sent: existsSync(dump), notices }).toEqual({ ok: false, sent: false, notices: [] });
+    expect(done.stopReason).toBe("mcp_unavailable");
+    expect(recorder.events.find(e => e.type === "runtime.error")).toMatchObject({ message: expect.stringMatching(/approvals/i) });
+  });
+
+  it("finishes a routine without a skipped approvals line when the broker catches up", async () => {
+    vi.stubEnv("MURAGE_MCP_REQUIRED_WAIT_MS", "500");
+    vi.stubEnv("FAKE_CLAUDE_MCP_READY_MS", JSON.stringify({ muragebox: 900 }));
+    const { turnId } = await instance.adapter.sendTurn({ cwd: fixtureBotFolder(), threadId: "recovered", text: "Build",
+      noLimits: true, background: true, usageFeature: "routine", integrations: { agents: browser } });
+    expect(await completed(turnId)).toMatchObject({ ok: true });
+    expect(seen().mcpAtPrompt.muragebox).toBe("connected");
+    expect(recorder.events.some(e => e.type === "item.started" && e.title?.includes("couldn't use the approvals"))).toBe(false);
+  });
 
   it("a lasting outage ends startup after one retry and cannot replay a partial reply", async () => {
     const input = join(scratch, "received.jsonl");
@@ -432,23 +511,16 @@ describe("Claude turns wait for their required MCP servers", () => {
   // required server's own start (200 ms here) and the bot hears once which tools were still loading.
   /** The one line the bot gets for optional tools still connecting (toolsStillLoadingNotice), spelled out so this file runs unchanged on the base sha. */
   const LOADING_LINE = "[Murage: the tools for browser were still loading when this turn started.";
-  // 1.0.26 G04m (MAIN r141(4)): the cold required-MCP wait asked the CLI only every 250 ms while a required server was
-  // pending, so the prompt went out up to 250 ms after it connected. It asks every 50 ms now (the bounds are unchanged),
-  // and the prompt still never reaches the CLI before the server is connected.
-  it("G04m-POLL: a cold turn asks again within 100 ms while a required server is pending, and never prompts before it connects", async () => {
+  // mcp-readiness.test.ts checks the 50 ms schedule with a virtual clock, independently of CLI IPC.
+  it("G04m-POLL: a cold turn checks readiness again before sending its prompt", async () => {
     process.env.FAKE_CLAUDE_MCP_READY_MS = JSON.stringify({ murage_connectors: 1_500 });
     const { turnId } = await instance.adapter.sendTurn({ cwd: fixtureBotFolder(), threadId: "t-g04m-poll", text: "hi", integrations: { composio } });
     const done = await completed(turnId);
     expect(done).toMatchObject({ ok: true });
     const dumped = seen();
     expect(dumped.mcpAtPrompt.murage_connectors).toBe("connected");
-    expect(dumped.promptAtMs).toBeGreaterThanOrEqual(1_500);
-    // Status asks sent while the mount was still pending (the fake reports it connected from 1 500 ms on).
-    const asks = controls().filter((c) => c.request.subtype === "mcp_status").map((c) => c.at);
-    const pendingAsks = asks.filter((at) => at < 1_500);
-    expect(pendingAsks.length).toBeGreaterThanOrEqual(2);
-    const gaps = pendingAsks.slice(1).map((at, i) => at - pendingAsks[i]);
-    expect(Math.max(...gaps)).toBeLessThan(100);
+    const asksBeforePrompt = controls().filter(c => c.request.subtype === "mcp_status" && c.at <= dumped.promptAtMs);
+    expect(asksBeforePrompt.length).toBeGreaterThanOrEqual(2);
   }, 60_000);
 
   /** Far below the 3 s the deleted wait held every such turn, with room for a busy box. */
@@ -561,20 +633,17 @@ describe("Claude turns wait for their required MCP servers", () => {
     // REPLACES "a custom server still failed after two kept turns recycles the process, and the next turn starts it fresh" (ruling 1):
     // there is no kept process left to recycle: every failed barrier relaunches cold, so no count builds up.
     process.env.FAKE_CLAUDE_DUMP_EACH_TURN = "1";
-    process.env.FAKE_CLAUDE_MCP_RECONNECT_MS = JSON.stringify({ venice: -1 });
-    process.env.MCP_TIMEOUT = "300";
+    vi.stubEnv("FAKE_CLAUDE_MCP_RECONNECT_NEEDS_CRED", "1");
     const killFile = join(scratch, "kill");
     process.env.FAKE_CLAUDE_MCP_KILL_FILE = killFile;
-    try {
-      await turnOn("t-opt-dead", "one");
-      const pids = [pidOf()];
-      for (const text of ["two", "three", "four"]) {
-        writeFileSync(killFile, "venice");
-        expect(await turnOn("t-opt-dead", text)).toMatchObject({ ok: true });
-        pids.push(pidOf());
-      }
-      expect(new Set(pids).size).toBe(pids.length);
-    } finally { delete process.env.MCP_TIMEOUT; }
+    await turnOn("t-opt-dead", "one");
+    const pids = [pidOf()];
+    for (const text of ["two", "three", "four"]) {
+      writeFileSync(killFile, "venice");
+      expect(await turnOn("t-opt-dead", text)).toMatchObject({ ok: true });
+      pids.push(pidOf());
+    }
+    expect(new Set(pids).size).toBe(pids.length);
   }, 60_000);
 
   it("a server back between failures keeps its process: a fresh one per failed turn, the same one while it is up", async () => {
@@ -602,15 +671,17 @@ describe("Claude turns wait for their required MCP servers", () => {
     process.env.FAKE_CLAUDE_DUMP_EACH_TURN = "1";
     process.env.FAKE_CLAUDE_MCP_READY_MS = JSON.stringify({ murage_connectors: 0 });
     process.env.FAKE_CLAUDE_MCP_RECONNECT_MS = JSON.stringify({ murage_connectors: 2_500 });
-    const killFile = join(scratch, "kill");
-    process.env.FAKE_CLAUDE_MCP_KILL_FILE = killFile;
     const first = await instance.adapter.sendTurn({ cwd: fixtureBotFolder(), threadId: "t-warm-chip", text: "one", integrations: { composio } });
     await completed(first.turnId);
-    writeFileSync(killFile, "murage_connectors");
+    const firstPid = pidOf();
+    const reconnects = () => controls().filter(c => c.request.subtype === "mcp_reconnect" && c.request.serverName === "murage_connectors").length;
+    const before = reconnects();
     const second = await instance.adapter.sendTurn({ cwd: fixtureBotFolder(), threadId: "t-warm-chip", text: "two", integrations: { composio } });
     const done = await completed(second.turnId);
     expect(done).toMatchObject({ ok: true });
     expect(done.toolsUnavailable).toBeUndefined();
+    expect(pidOf()).toBe(firstPid);
+    expect(reconnects() - before).toBe(1);
     const ofTurn = recorder.events.filter((e) => e.turnId === second.turnId);
     const turnStarted = ofTurn.filter((e) => e.type === "turn.started");
     expect(turnStarted).toHaveLength(1);

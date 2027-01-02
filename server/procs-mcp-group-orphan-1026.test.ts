@@ -70,7 +70,8 @@ describe.skipIf(process.platform !== "linux")("GH08: an engine's MCP server in i
     const late = `const { spawn } = require("node:child_process"); const { writeFileSync } = require("node:fs");
 process.on("SIGTERM", () => {
   const server = spawn(process.execPath, ["-e", ${JSON.stringify(server("honours"))}], { detached: true, stdio: ["pipe", "pipe", "ignore"] });
-  server.stdout.once("data", () => { writeFileSync(${JSON.stringify(file)}, String(server.pid)); setTimeout(() => process.exit(143), 100); });
+  writeFileSync(${JSON.stringify(file)}, String(server.pid));
+  server.once("exit", () => process.exit(143));
 });
 process.stdout.write("up\\n");
 setInterval(() => {}, 1000);`;
@@ -273,22 +274,33 @@ if (!$p) { ${retry ? "" : "POSIX::setsid() > 0 or die;"} $|=1; print "$$\\n"; sl
 <STDIN>;`], options());
     const held = Number((await once(child.stdout, "data"))[0]);
     const kill = process.kill.bind(process);
-    const hold = vi.spyOn(process, "kill").mockImplementation((pid, sig) =>
-      retry && pid === -child.pid! && sig !== 0 ? true : kill(pid, sig));
-    const exited = once(child, "exit");
-    child.stdin.end();
-    await exited;
-    if (retry) expect(await awaitCliTreeStopped(child, 0)).toBe(false);
-    hold.mockRestore();
-    // The replacement leader also exits, leaving a non-leader in its group.
-    const other = spawn("perl", ["-e", 'defined(my $p = fork) or die; exit if $p; $|=1; print "$$\\n"; sleep 30'], { detached: true });
-    const [data] = await Promise.all([once(other.stdout, "data"), once(other, "exit")]);
-    const worker = Number(data[0]);
-    const spy = vi.spyOn(process, "kill").mockImplementation((pid, sig) => kill(pid === -child.pid! ? -other.pid! : pid, sig));
+    let replacement = 0, worker = 0, reusePending = false;
+    const spy = vi.spyOn(process, "kill").mockImplementation((pid, sig) => {
+      if (pid !== -child.pid!) return kill(pid, sig);
+      if (replacement) return sig === 0 ? kill(-replacement, 0) : kill(worker, sig);
+      if (retry && (reusePending || sig !== 0)) return true;
+      return kill(pid, sig);
+    });
     try {
-      expect(group(worker)).toBe(other.pid);
+      const exited = once(child, "exit");
+      child.stdin.end();
+      await exited;
+      if (retry) expect(await awaitCliTreeStopped(child, 0)).toBe(false);
       expect(alive(held)).toBe(true);
-      if (retry) { clean(held); await once(child, "close"); }
+      if (retry) {
+        // Closing the pipes can precede the worker's exit; only reuse the number after both.
+        reusePending = true;
+        const closed = once(child, "close");
+        clean(held);
+        await closed;
+        await expect.poll(() => alive(held)).toBe(false);
+      }
+      const other = spawn("perl", ["-e", 'defined(my $p = fork) or die; exit if $p; $|=1; print "$$\\n"; sleep 30'], { detached: true });
+      const [data] = await Promise.all([once(other.stdout, "data"), once(other, "exit")]);
+      worker = Number(data[0]);
+      expect(group(worker)).toBe(other.pid);
+      replacement = other.pid!;
+      spy.mockClear();
       await forceCliTreeStopped(child);
       expect(alive(worker)).toBe(true);
       expect(spy.mock.calls.filter(([pid, sig]) => pid === -child.pid! && (!retry || sig !== 0))).toEqual([]);

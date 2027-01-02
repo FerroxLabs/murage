@@ -116,6 +116,8 @@ posixOnly("Codex asks while it keeps working (QW Q3, 173)", () => {
   it("opens one card, queues the answer while Codex works, and runs it once when Codex settles", async () => {
     const bot = await makeBot("Codex worker", "working");
     const card = await openCard(bot, "find the right source");
+    // F29: the question is open and Codex works on, so the computer stays awake.
+    expect((await request("GET", "/api/automation-admission")).body.working).toBe(true);
     expect(card.card).toMatchObject({
       title: "Your bot has a question",
       answerAsSend: true,

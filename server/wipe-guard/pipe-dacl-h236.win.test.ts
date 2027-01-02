@@ -118,11 +118,13 @@ describe.runIf(process.platform === 'win32')('H236 Windows guard pipe (real addo
     // W1: all ten pipes are still open; one separate process reads every DACL back.
     const { user, sddls } = readDacls(guards.map(guard => guard.socket));
     expect(sddls).toHaveLength(10);
+    // Windows writes the computer's built-in Administrator (RID 500) by its short name.
+    const own = (sid: string) => sid === user || sid === 'LA' && /^S-1-5-21-[\d-]+-500$/.test(user);
     for (const [index, guard] of guards.entries()) {
       const dacl = parseDacl(sddls[index]!);
-      const aces = dacl.aces.map(ace => `${ace.type}:${ace.aceFlags.includes('ID') ? 'inherited' : 'explicit'}:${ace.sid === user ? 'USER' : ace.sid}`);
+      const aces = dacl.aces.map(ace => `${ace.type}:${ace.aceFlags.includes('ID') ? 'inherited' : 'explicit'}:${own(ace.sid) ? 'USER' : ace.sid}`);
       // Every ACE is an explicit allow for the user or SYSTEM (SY / S-1-5-18).
-      expect({ start: guard.start, protectedDacl: dacl.flags.includes('P'), userPresent: dacl.aces.some(ace => ace.sid === user),
+      expect({ start: guard.start, protectedDacl: dacl.flags.includes('P'), userPresent: dacl.aces.some(ace => own(ace.sid)),
         broad: aces.filter(ace => !/^A:explicit:(USER|SY|S-1-5-18)$/.test(ace)) }, `${dacl.raw}`)
         .toEqual({ start: guard.start, protectedDacl: true, userPresent: true, broad: [] });
     }

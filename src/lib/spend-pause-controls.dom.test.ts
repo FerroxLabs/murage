@@ -7,7 +7,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { SpendPauseStatus } from "../../shared/spend-pause";
 
 const f = vi.hoisted(() => ({ api: vi.fn(), refresh: vi.fn(), pause: null as SpendPauseStatus | null }));
-vi.mock("@/state/store", () => ({ api: f.api }));
+vi.mock("@/state/store", () => ({ api: f.api, useStore: () => ({ state: { config: null } }) }));
 vi.mock("@/components/today/MonthCard", () => ({
   useMonthReading: () => ({ show: true, pause: f.pause, total: { state: "pending" }, state: { limitUsd: 100 }, refresh: f.refresh }),
   monthLine: () => "Spending pending",

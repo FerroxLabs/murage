@@ -971,6 +971,12 @@ function spawnWorker(): void {
     }
     if (active !== m || m.failed) return;
     const result = { busy: Number(pass.busy ?? 1), log: Number(pass.log ?? -1), checkpointed: Number(pass.checkpointed ?? -1) };
+    // The whole log is copied while a deletion is still owed: restart the log now, not at the next retry, whoever asked for the copy (the
+    // worker's own clock, tick, or a scrub whose time ran out before its copy was through). A read at that very moment can keep the old log;
+    // the restart's own commit then brings the next pass, which comes here again. A settle still under way makes its own nudge.
+    if (!pass.cancelled && !settling && owed.length && fullyCopied(result)) {
+      void mine.nudge().then(() => { if (active === m) settleOwed(); }).catch(() => {});
+    }
     if (!pass.cancelled) m.lastResult = result;
     if (pass.kind !== "requested" || pass.reqId === null) return;
     const pending = m.waiting.get(pass.reqId);
@@ -1153,17 +1159,25 @@ function within<T>(promise: Promise<T>, ms: number, fallback: T): Promise<T> {
   });
 }
 
+function fullyCopied(result: PassiveResult): boolean {
+  return result.log >= 0 && result.busy === 0 && result.log === result.checkpointed;
+}
+
 export interface SettleOptions {
   nudge?: boolean;
   /** Wall-clock time (Date.now) by which every wait in this call must be over. */
   deadlineAt?: number;
 }
 
+/** Nudging settles under way (settleWal). */
+let settling = 0;
+
 /** Copies the whole log into the database file; with `nudge`, then writes one tiny frame so the log restarts and shrinks.
  * True when it got as far as it was asked to; false means "not yet" (a reader pins the log, a lock, the worker is gone, the
  * deadline passed). Every await is bounded by `deadlineAt`. */
 export async function settleWal(options: SettleOptions = {}): Promise<boolean> {
   const left = () => (options.deadlineAt === undefined ? Infinity : options.deadlineAt - Date.now());
+  if (options.nudge) settling++;
   try {
     const m = active;
     // No checkpointer, no checkpoint: this module never runs one on the server thread (the revoke drain's bounded own copy,
@@ -1172,12 +1186,12 @@ export async function settleWal(options: SettleOptions = {}): Promise<boolean> {
     if (!m || !m.ready || m.failed) return false;
     if (options.nudge) scrubLimit(true);
     const result = await within(checkpointPassive(), left(), UNAVAILABLE);
-    if (result.log < 0 || result.busy !== 0 || result.log !== result.checkpointed) return false;
+    if (!fullyCopied(result)) return false;
     if (!options.nudge) return true;
     if (!ports) return false;
     return await within(ports.nudge(), left(), false);
   } catch { return false; }
-  finally { if (options.nudge) scrubLimit(); }
+  finally { if (options.nudge) { settling--; scrubLimit(); } }
 }
 
 /** After a deletion has committed: gets the deleted text out of messages.db's log within `ms`. True once it is provably gone;

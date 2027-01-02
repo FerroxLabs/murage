@@ -14,6 +14,7 @@ import { describe, expect, it } from "vitest";
 
 import { sectionsForSurface, settingsSectionRedirect } from "./SettingsModal";
 import { SETTINGS_SECTIONS } from "@/lib/settings-sections";
+import { resolveSettingsSection, type SettingsAlias, type SettingsPage } from "@/lib/settings-pages";
 
 const source = readFileSync(fileURLToPath(new URL("./SettingsModal.tsx", import.meta.url)), "utf8");
 
@@ -69,9 +70,10 @@ describe("which settings a surface may see", () => {
     // A stale `appSettingsSection` — set on the desktop, or restored from
     // state — must not render a withheld pane just because the nav no longer
     // offers it.
-    for (const id of ["companion", "memory", "rules", "webSearch", "models", "backups", "skills"]) {
+    for (const id of ["companion", "remote", "browser", "computer", "memory", "rules", "webSearch", "models", "subscriptions", "providers", "engines", "localModels", "whoPays", "backups", "skills"] as const satisfies readonly (SettingsPage | SettingsAlias)[]) {
+      const { section } = resolveSettingsSection(id);
       // A page with a file of its own gates every card through deviceGate (settings/pages/page-kit.tsx).
-      const file = readFileSync(new URL("./settings/page-registry.tsx", import.meta.url), "utf8").match(new RegExp(`${id}: \\(\\) => import\\("\\./pages/(\\w+)"\\)`))?.[1];
+      const file = readFileSync(new URL("./settings/page-registry.tsx", import.meta.url), "utf8").match(new RegExp(`${section}: \\(\\) => import\\("\\./pages/(\\w+)"\\)`))?.[1];
       if (file) expect(readFileSync(new URL(`./settings/pages/${file}.tsx`, import.meta.url), "utf8"), `${id} renders without a surface check`).toContain("deviceGate(");
       else expect(source, `${id} renders without a surface check`).toContain(`desktop === true && section === "${id}"`);
     }

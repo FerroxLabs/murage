@@ -13,7 +13,9 @@
 // On the late tip (fix/1020-redact-residual-fable) only two call sites use it: the error row the host writes
 // (index.ts runtime.error) and the read of a room the owner runs (ownerOnlyTranscript). The broad reply/tool
 // fallback of owner2 (ownerView over every field) is NOT taken: see fableclose-b/rd/DECISIONS.md.
-import { LABEL_FLOOR, ownerValueShapeIn, redactCredentialShapesInText, redactText } from "./redact.ts";
+import { LABEL_FLOOR, ownerValueShapeIn, redactCredentialShapesInText, redactSecretsInText, redactText } from "./redact.ts";
+import type { RuntimeEvent, Subtask } from "./contracts.ts";
+import type { GroupRecord } from "./store.ts";
 import { ENGINE_ERROR_KIND_PREFIX, engineErrorCategory, engineKindReason } from "../shared/provider-error.ts";
 import { MASKED_VALUE_BOUNDS, lightValue, mixedValue, normValue, skeletonValue, type MaskedClass, type MaskedValueView } from "./harness/masked-values.ts";
 
@@ -65,6 +67,30 @@ export function ownerDisplayFailedCheck(facts: OwnerDisplayFacts): keyof OwnerDi
 export function ownerOnlyRead(facts: OwnerDisplayFacts): boolean {
   if (ownerOnlyDisplay(facts)) return true;
   return facts.room === true && facts.ownerPrincipal === true && facts.notOwnerTurn === false && facts.pairedChannel === false;
+}
+
+export function ownerHelperRoom(group: GroupRecord, member: (id: string) => { partitionedAt?: number } | null | undefined): boolean {
+  return !group.dm && !group.channelProject && !group.dmAudience && !group.partitionedFor && group.memberIds.length > 0
+    && group.memberIds.every(id => { const bot = member(id); return bot != null && bot.partitionedAt === undefined; });
+}
+
+/** Use the collector's host identities and validated shape, with the original helper text. */
+export function ownerSubtaskRows(event: Extract<RuntimeEvent, { type: "turn.subtask" }>, rows: readonly Subtask[], maskedValues: MaskedValueView | undefined, scrub: (text: string) => string): Subtask[] {
+  const raw = event.subtasks ?? [event.subtask];
+  return rows.map((row, i) => {
+    const source = raw[i];
+    const text = (key: "ownerLabel" | "label" | "activity" | "result", max: number) => {
+      const value = source && Object.getOwnPropertyDescriptor(source, key)?.value;
+      if (typeof value !== "string") return undefined;
+      const shaped = redactSecretsInText(value);
+      let masked = shaped;
+      try { masked = maskRepeatsInPlace(shaped, maskedValues, true, 8); } catch { /* Keep shape masking if the repeat scan fails. */ }
+      return scrub(masked).slice(0, max);
+    };
+    const label = text("ownerLabel", 160) ?? text("label", 160) ?? row.label;
+    const activity = text("activity", 240), result = text("result", 240);
+    return { ...row, label, ...(activity ? { activity } : {}), ...(result ? { result } : {}) };
+  });
 }
 
 /** s-display (3): the owner reads the engine's own words with credential shapes masked in place, whatever the turn's scan latched;
@@ -303,8 +329,8 @@ function ownerZoneText(raw: string, maskedValues: (() => MaskedValueView | undef
  * or masked whole for one value in it). No list, or no credential-grade value in it, leaves the shape-masked text as it is.
  * q1024-maskfix (Sean 2026-11-28: a 3,850-char reply saved as one marker, a 6-char word masked): only what is key-like is masked
  * (keyLike); a short window of a longer value is shown, and the whole reply is never one marker. */
-function maskRepeatsInPlace(text: string, view: MaskedValueView | undefined, stored = false): string {
-  const grade = view && credentialGradeView(view, stored);
+function maskRepeatsInPlace(text: string, view: MaskedValueView | undefined, stored = false, minRepeatLength = 0): string {
+  const grade = view && credentialGradeView(view, stored, minRepeatLength);
   if (!grade) return text;
   const alone: MaskedValueView = { ...grade, carry: "" };
   const hit = (part: string, carry = "") => repeatedClass(carry ? { ...grade, carry } : alone, part) !== undefined;
@@ -389,8 +415,8 @@ function maskSpreadRepeats(text: string, carry: string, hit: (part: string, carr
  * holds a credential shape, or right after a credential label: MAIN-RULING 2026-11-26T23:37:25Z W9), with gram windows of those
  * values only. Option B's unsure values with no credential label before them (a URL, an id), however long, are not in it: the owner
  * reads them word for word. */
-function credentialGradeView(view: MaskedValueView, stored = false): MaskedValueView | undefined {
-  const values = view.values.filter(value => (stored ? value.stored : value.shape) === true);
+function credentialGradeView(view: MaskedValueView, stored: boolean, minRepeatLength: number): MaskedValueView | undefined {
+  const values = view.values.filter(value => value.norm.length >= minRepeatLength && (stored ? value.stored : value.shape) === true);
   if (!values.length) return undefined;
   const { MIXED_GRAM, ANY_GRAM } = MASKED_VALUE_BOUNDS, mixed = new Set<string>(), any = new Set<string>();
   for (const { norm } of values) for (let at = 0; at + Math.min(MIXED_GRAM, ANY_GRAM) <= norm.length; at++) {

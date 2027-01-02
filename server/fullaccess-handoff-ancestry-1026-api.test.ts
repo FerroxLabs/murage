@@ -37,6 +37,16 @@ async function ok(method: string, path: string, body?: unknown, status = 200, au
 beforeAll(async () => {
   fixture = await launchVerificationServer(process.env, undefined, { instrumentationSource: `
     const path=await import('node:path');
+    const fs=await import('node:fs');
+    const { recordAutomationAncestry }=await import(${JSON.stringify(new URL('./automation-ancestry.ts', import.meta.url).href)});
+    const fill=path.join(process.env.MURAGE_DATA_DIR,'fill-ancestry');
+    const waitForFill=setInterval(()=>{
+      if(!fs.existsSync(fill))return;
+      clearInterval(waitForFill);
+      for(let i=0;i<1023;i++)recordAutomationAncestry('fixture-fill-'+i,false);
+      fs.writeFileSync(fill+'.done','');
+    },20);
+    waitForFill.unref();
     process.env.FAKE_CLAUDE_PERM_TOOL='Bash';
     process.env.FAKE_CLAUDE_PERM_INPUT_FILE=path.join(process.env.MURAGE_DATA_DIR,'q26-input','command.json');
   ` });
@@ -135,32 +145,24 @@ it('A2 delegate route: the same chain by a delegation keeps the next teammate\'s
 it('W4 no record: the owner\'s own turn whose ledger record was evicted (1,024 newer chats) asks a marked teammate: the mark stays and cards', async () => {
   const [a, b] = [await fullAccessBot('Q26 W4 mid'), await fullAccessBot('Q26 W4 mate')];
   await unprovenSend(b, 'q26 w4 words nobody proved to the mate');
-  const fillers: any[] = [];
-  for (let i = 0; i < 4; i++) {
-    const bot = (await ok('POST', '/api/bots', { name: `Q26 W4 fill ${i}`, modelSelection: { instanceId: 'verification', model } }, 201)).bot;
-    await ok('PATCH', `/api/bots/${bot.id}`, { computer: 'off', browser: false, composio: false, autoReview: 'off' });
-    fillers.push(bot);
-  }
+  const filler = (await ok('POST', '/api/bots', { name: 'Q26 W4 fill', modelSelection: { instanceId: 'verification', model } }, 201)).bot;
+  await ok('PATCH', `/api/bots/${filler.id}`, { computer: 'off', browser: false, composio: false, autoReview: 'off' });
   rmSync(fixture.fixtureDumpPath, { force: true });
   const lead = '__fixture_hold_authority__ q26 w4 lead';
   await ok('POST', `/api/bots/${a.id}/messages`, { threadId: a.threadId, text: lead }, 202);
   const aTurn = await heldTurn(lead);
   const ledger = () => Object.keys(JSON.parse(readFileSync(join(fixture.info.dataDir, 'automation-ancestry.json'), 'utf8')).threads ?? {});
   if (!ledger().includes(a.threadId)) throw new Error('setup: the held owner turn has no ledger record to evict');
-  // The owner's sends admit one turn on each of 1,024 new chats, each newer than A's: the ledger keeps the newest 1,024 chats, so A's
-  // record is dropped. Four senders, one per bot, take the next chat until 1,024 are answered; each send waits for its chat's reply
-  // (a turn runs about a dozen engine and tool processes, so more at once exhausts the test container's memory).
-  let next = 0;
-  await Promise.all(fillers.map(async (bot) => {
-    for (let i = next++; i < 1024; i = next++) {
-      const task = (await ok('POST', `/api/bots/${bot.id}/tasks`, { title: `fill ${i}` }, 201)).task;
-      const body = { threadId: task.threadId, text: `q26 w4 fill ${i}` };
-      await expect.poll(async () => (await api('POST', `/api/bots/${bot.id}/messages`, body)).status, { timeout: 120000, interval: 250 }).toBe(202);
-      await expect.poll(async () => (await ok('GET', `/api/threads/${task.threadId}/messages?limit=20`)).messages.some((m: any) => m.role === 'bot'), { timeout: 120000, interval: 250 }).toBe(true);
-    }
-  }));
-  await Promise.all(fillers.map((bot) => idle(bot.id)));
-  if (ledger().includes(a.threadId)) throw new Error('setup: 1,024 newer chats did not evict the held owner turn\'s ledger record');
+  // Fill with the live ledger's writer while A is held. A real admitted send makes the last entry and crosses the eviction boundary.
+  const fill = join(fixture.info.dataDir, 'fill-ancestry');
+  writeFileSync(fill, '');
+  await expect.poll(() => existsSync(fill + '.done'), { timeout: 30000 }).toBe(true);
+  expect(ledger()).toHaveLength(1024);
+  expect(ledger()).toContain(a.threadId);
+  await ok('POST', `/api/bots/${filler.id}/messages`, { threadId: filler.threadId, text: 'q26 w4 last fill' }, 202);
+  await expect.poll(() => ledger().includes(filler.threadId), { timeout: 30000 }).toBe(true);
+  expect(ledger()).not.toContain(a.threadId);
+  await idle(filler.id);
   const before = (await decisionsOf(b.id)).length;
   void handOff('ask', aTurn.token, a, b, '__fixture_permission_tool__ q26 w4 handed', 0).catch(() => undefined);
   const row = await firstRow(b, before);

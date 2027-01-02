@@ -20,6 +20,8 @@ export const SPOKEN_NO = [
 ];
 /** Said when a line was not an answer. */
 export const ANSWER_NOT_CLEAR = "Please say yes or no, or use the buttons.";
+/** Said once for a question only its own card answers. */
+export const ANSWER_ON_SCREEN = "You can answer it on screen.";
 /** Said for a yes to a request whose Allow is remembered for the bot. */
 export const ANSWER_NEEDS_BUTTON = "That one needs the Allow button on its card in the chat. You can say no now to deny it.";
 
@@ -45,6 +47,11 @@ export interface AskedAloud {
    *  goes backward); absent until then, and again after a hold or once the
    *  call has said anything else. */
   promptEndedAt?: number;
+  /** When its prompt last began to be read out; absent until then, and again
+   *  once another request's prompt took its turn (`displaced`) or a hold. */
+  promptBeganAt?: number;
+  /** Another request was put to the owner after it: it is asked again. */
+  displaced?: boolean;
   /** The call's own reminder of this request, exactly as it is said. */
   reminder?: string;
   /** When the owner was last told how to answer (performance.now()). */
@@ -56,6 +63,30 @@ export interface AskedAloud {
  *  heard again before an answer counts. */
 export function speechStarted(asked: AskedAloud | null, text?: string): void {
   if (asked && (text === undefined || text !== asked.reminder)) asked.promptEndedAt = undefined;
+}
+
+/** The call is about to say `text`. An open question can be answered from the
+ *  start of its own prompt, until another request's prompt is said. */
+export function questionPrompted(question: AskedAloud | null, text: string, other?: AskedAloud | null): void {
+  if (!question?.prompt) return;
+  const own = text.includes(question.prompt);
+  if (!own && !(other?.prompt && text.includes(other.prompt))) return;
+  question.promptEndedAt = undefined;
+  question.promptBeganAt = own ? performance.now() : undefined;
+  question.displaced = !own;
+}
+
+/** What a spoken line is to the open question. It takes an answer from the
+ *  start of its prompt, also when the microphone cannot say when speech began,
+ *  and leaves every other line to the conversation.
+ *  "again": its prompt was cut and the line is no answer, so it is read once more. */
+export function questionLine(asked: AskedAloud, clear: boolean, beganAt: number | undefined): "answer" | "again" | "speech" {
+  const begun = asked.promptBeganAt;
+  if (begun === undefined || (beganAt !== undefined && beganAt < begun)) return "speech";
+  if (clear) return "answer";
+  if (asked.promptEndedAt !== undefined || asked.remindedAt !== undefined) return "speech";
+  asked.remindedAt = performance.now();
+  return "again";
 }
 
 /** `text`, kept as the reminder of this request. */
@@ -93,6 +124,14 @@ export function askAgain(asked: AskedAloud, clear: boolean, noOnly = false): str
   asked.remindedAt = performance.now();
   const reminder = noOnly ? ANSWER_NEEDS_BUTTON : ANSWER_NOT_CLEAR;
   return remind(asked, unheard ? `${reminder} ${asked.prompt}` : reminder);
+}
+
+/** The one label `said` names, however speech recognition writes it. */
+export function spokenChoice(labels: readonly string[], said: string): string | undefined {
+  if (labels.includes(said)) return said;
+  const words = isMarkedQuestion(said) ? "" : plain(said);
+  const named = words ? labels.filter(label => plain(label) === words) : [];
+  return named.length === 1 ? named[0] : undefined;
 }
 
 /** The owner's decision in `said`, or null when it is not one. Filler may stand

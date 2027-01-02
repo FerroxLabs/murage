@@ -212,7 +212,7 @@ export class BrowserExtensionIntegration {
         panel: context => {
           const bot = this.options.bot(context.botId); if (!bot) return undefined;
           const title = bot.tasks?.find(task => task.threadId === context.threadId)?.title?.trim();
-          const lines = browserActivityStore()?.list({ botId: context.botId, bindingId: context.bindingId }).slice(-20) ?? [];
+          const lines = browserActivityStore()?.list({ botId: context.botId, bindingId: context.bindingId }, 20) ?? [];
           return { ...(title ? { conversation: title } : {}), ...(botColorHex(bot.color) ? { botColor: botColorHex(bot.color)! } : {}), full: bot.browserApproval === "full", ...(this.approvals.hasWaiting(context.bindingId) ? { phase: "waiting" as const } : {}),
             activity: lines.map(line => ({ time: new Date(line.at).toISOString().slice(11, 16), text: extensionActivityText(line) })) };
         },

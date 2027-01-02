@@ -37,9 +37,9 @@ vi.mock("./BotRoleControl", () => ({ BotRoleControl: () => null }));
 vi.mock("./BotIntakeCard", () => ({ BotSetupAction: () => null }));
 vi.mock("./LearningOverviewLine", () => ({ LearningOverviewLine: () => null }));
 import { NeedsYouPageBody } from "./needs/NeedsYouPageBody";
-import { OverviewHeadPart } from "./bot-pages/BotOverviewPage";
+import { OverviewRolePart } from "./bot-pages/BotOverviewPage";
 const needsYou = () => createElement(NeedsYouPageBody, { tab: "decisions", onTabChange: () => {}, health: undefined } as never);
-const overview = (id: string) => createElement(OverviewHeadPart, { ctx: { bot: { id, name: id, threadId: "t" }, section: "overview", desktop: true, hasTeammates: false } } as never);
+const overview = (id: string) => createElement(OverviewRolePart, { ctx: { bot: { id, name: id, threadId: "t" }, section: "overview", desktop: true, hasTeammates: false, state: { bots: [] } } } as never);
 
 let host: HTMLDivElement, root: Root;
 const flush = async () => { for (let i = 0; i < 5; i++) await act(async () => { await Promise.resolve(); }); };

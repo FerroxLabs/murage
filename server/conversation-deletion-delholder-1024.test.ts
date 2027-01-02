@@ -86,7 +86,10 @@ describe("W1/W3 (the process list as the system gives it)", () => {
 
   it("W1a: the owner's Claude Code on the default ~/.claude, working elsewhere with nothing of it open, does not keep the deletion pending", async () => {
     const elsewhere = fresh("project");
-    const got = await deleteWith((_home, user) => ownerCli({ HOME: user }, { cwd: elsewhere, files: [join(elsewhere, "notes.md")] }));
+    let home = "";
+    const got = await deleteWith((at, user) => { home = at; ownerCli({ HOME: user }, { cwd: elsewhere, files: [join(elsewhere, "notes.md")] }); });
+    // W6: Windows cannot show a process's open files, so there the same CLI does hold the home and the deletion waits for it.
+    if (process.platform === "win32") return void expect({ failed: got.report.failed, pending: got.pending }).toEqual({ failed: [home], pending: 1 });
     expect(got.report.failed, "a CLI that only has HOME set holds nothing of the home").toEqual([]);
     expect(got.pending).toBe(0);
     expect(got.canaries).toEqual([]);

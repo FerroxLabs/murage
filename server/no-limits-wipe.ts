@@ -136,7 +136,7 @@ const AFTER_BODY = new RegExp(String.raw`^[ \t]+${SHELL_WORD}((?:[ \t]+${SHELL_W
 /** A variable in an argument word, also inside double quotes (`"don't" "$D" "won't"`: an apostrophe there opens nothing). */
 const ARG_PART = /"(?:[^"\\]|\\[\s\S])*"|'[^']*'|\\[\s\S]|\$(?:\{(\w+)\}|(\w+))/g;
 const QUOTED_PART = /\\[\s\S]|\$(?:\{(\w+)\}|(\w+))/g;
-function withPositionals(text: string, start: number, end: number, body: string, isWipe: (direct: string) => AlwaysAskHit | null): string {
+function withPositionals(text: string, start: number, end: number, body: string, isWipe: (direct: string) => AlwaysAskHit | null, whole: boolean): string {
   if (/(?:^|[\s;&|(])shift\b|\$\{#?(?:\d+|[@*#])[^}\d]/.test(body)) return body;
   const after = AFTER_BODY.exec(text.slice(end, end + 4096));
   if (!after?.[1]) return body;
@@ -146,7 +146,14 @@ function withPositionals(text: string, start: number, end: number, body: string,
     if (name === undefined) return word;
     if (!empty.has(name)) {
       let card = true;
-      try { if (empty.size < 8) card = isWipe(`${prefix}rm -rf "$${name}"/*${tail}`) !== null; } catch { /* fail closed */ }
+      try {
+        if (empty.size < 8) {
+          const hit = isWipe(`${prefix}rm -rf "$${name}"/*${tail}`);
+          // $HOME asks because it is the home folder, not because it is empty: `"$HOME/x"` is not `/x`. Only where the whole command is
+          // read and says nothing else about HOME: `read HOME` can empty it.
+          card = hit !== null && !(whole && name === "HOME" && hit.rule === "delete-home" && !/HOME/.test(prefix + tail));
+        }
+      } catch { /* fail closed */ }
       empty.set(name, card);
     }
     return empty.get(name) ? "" : word;
@@ -190,7 +197,7 @@ export function obfuscatedWipe(text: string, isWipe: (decoded: string, pwsh?: tr
       const found = value?.[1] ?? value?.[2];
       // `sh -c "$p" sh /tmp/x` passes its words on as `$1`...; eval, or a word that goes on past `$p`, keeps none (fail closed)
       const end = match.index! + match[0].length, closed = !match[1] || text[end] === match[1];
-      const literal = found !== undefined && closed && !match[0].startsWith("eval") ? withPositionals(text, match.index!, end + match[1]!.length, found, isWipe) : found;
+      const literal = found !== undefined && closed && !match[0].startsWith("eval") ? withPositionals(text, match.index!, end + match[1]!.length, found, isWipe, depth === 0) : found;
       const hit = literal !== undefined ? isWipe(literal) ?? obfuscatedWipe(literal, isWipe, depth + 1) : null;
       if (hit) return hit;
     }
@@ -222,7 +229,7 @@ export function obfuscatedWipe(text: string, isWipe: (decoded: string, pwsh?: tr
     // The suffix in script.sh is not a shell command. A later -c belongs to the script's arguments.
     for (const match of [...text.matchAll(/(?<!\.)\b(?:ba|z|da|k)?sh\s+-c\s+(?:"((?:[^"\\]|\\[\s\S])*)"|'([^']*)')/g)].slice(0, 8)) {
       const [, double, single] = match;
-      const hit = seen(withPositionals(text, match.index!, match.index! + match[0].length, double !== undefined ? double.replace(/\\([\\"$`\n])/g, "$1") : single!, isWipe));
+      const hit = seen(withPositionals(text, match.index!, match.index! + match[0].length, double !== undefined ? double.replace(/\\([\\"$`\n])/g, "$1") : single!, isWipe, depth === 0));
       if (hit) return hit;
     }
     // a literal payload decoded where it runs (`$(echo cm0g... | base64 -d)`, `os.system(b64decode("..."))`): a wipe once decoded

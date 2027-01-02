@@ -40,7 +40,7 @@ import { useConnectivity } from "@/lib/connectivity";
 import { engineNotice, lastResult, leadLine, routinesRanToday, todayEngine, todayModel, type DoneRow, type TodayAction } from "@/lib/today-model";
 import { needsLines, NEEDS_LINE_CAP, withoutAnswered, type NeedsLine } from "@/lib/today-needs";
 import { dayTimeline } from "@/lib/today-day";
-import { workingNow, type WorkingItem } from "@/lib/working-now";
+import { displayRoster, workingBotIds, workingNow, type WorkingItem } from "@/lib/working-now";
 import { quietHoursActive, resolveNotificationPreferences } from "../../../shared/notification-preferences";
 import { ClientsCard, MonthCard, useClientsTag, useMonthTag } from "@/components/shell/lane-slots";
 import type { RoutineRun } from "@/lib/routines";
@@ -109,10 +109,10 @@ function useMinuteClock(): number {
 /** How long the line about a stopped bot stays once nothing works any more. */
 const STOPPED_MS = 12_000;
 
-/** The reported cost card has something to show: a routine reported one this week, or there are too many to total. */
+/** The card also counts runs with no reported cost. */
 const COST_DAYS = 7;
 const costKnown = (runs: readonly RoutineRun[], now: number): boolean =>
-  runs.length >= 2_000 || runs.some((run) => typeof run.cost === "number" && (run.finishedAt ?? run.scheduledFor) >= new Date(now).setHours(0, 0, 0, 0) - COST_DAYS * 86_400_000);
+  runs.length >= 2_000 || runs.some((run) => (run.finishedAt ?? run.scheduledFor) >= new Date(now).setHours(0, 0, 0, 0) - COST_DAYS * 86_400_000);
 
 export interface TodayViewProps {
   needs: NeedsSummary;
@@ -138,6 +138,7 @@ export function TodayView({ needs, health, firstRun, chiefBotId, remote }: Today
   const [stopped, setStopped] = useState("");
   const [needsExpanded, setNeedsExpanded] = useState(false);
   const [needsHeld, setNeedsHeld] = useState(false);
+  const live = state.connected && !state.rosterPending;
   const hold = useBoardHold();
   useEffect(() => {
     if (!stopped) return;
@@ -154,7 +155,8 @@ export function TodayView({ needs, health, firstRun, chiefBotId, remote }: Today
     return () => { live = false; };
   }, [firstRun, state.connected]);
 
-  const visibleBots = useMemo(() => state.bots.filter((bot) => !bot.hidden), [state.bots]);
+  const roster = useMemo(() => displayRoster(state.bots, live), [state.bots, live]);
+  const visibleBots = useMemo(() => roster.filter((bot) => !bot.hidden), [roster]);
   const botNames = useMemo(() => Object.fromEntries(state.bots.map((bot) => [bot.id, bot.name])), [state.bots]);
   const chief = todayChiefId(state.bots, chiefBotId);
   // First run hides the Tell box, but setup still needs the same chat destination.
@@ -214,13 +216,14 @@ export function TodayView({ needs, health, firstRun, chiefBotId, remote }: Today
 
   const timeline = useMemo(() => dayTimeline(state.routines, now), [state.routines, now]);
   const loaded = state.routinesLoaded === true;
-  const working = workingNow(state.bots);
+  const working = useMemo(() => workingNow(roster), [roster]);
+  const workingBots = useMemo(() => workingBotIds(working), [working]);
   // H105: "Nothing ran yet today" is a claim about the routine runs: no lead until /api/routines has answered once
   const lead = model.firstRun || !loaded ? "" : leadSentence(leadLine({
     needs: needsShown && !needs.stale ? kept.count ?? 0 : 0,
-    working: working.length,
+    working: workingBots.size,
     ...routinesRanToday(state.routineRuns, new Date(now)),
-    quiet: engine?.state === "ready" && (!needsShown || (kept.count === 0 && !needs.stale)),
+    quiet: live && engine?.state === "ready" && (!needsShown || (kept.count === 0 && !needs.stale)),
   }));
 
   const act = (action: TodayAction | undefined): (() => void) | undefined => {
@@ -242,7 +245,6 @@ export function TodayView({ needs, health, firstRun, chiefBotId, remote }: Today
   const cannotAnswer = problem?.action === "engines" ? visibleBots.filter((bot) => bot.modelSelection?.instanceId === engine?.id).length : 0;
   const tags: TodayTag[] = model.tags.filter((tag) => tag !== problem).map((tag) => own.get(tag.key) ?? { key: tag.key, tone: tag.tone, text: tag.text, ...(act(tag.action) ? { onClick: act(tag.action) } : {}) });
 
-  const workingBots = new Set(working.map((item) => item.botId));
   const watch = (item: WorkingItem) => nav.openChat(item.botId, item.threadId);
   const stop = (item: WorkingItem) => {
     // The same interrupt as the chat's own Stop: no waiting message runs after it. It names its turn, so the next one in this chat is not stopped for it. A stopped turn cannot be put back, so there is no Undo: the line says where the work went.
@@ -321,20 +323,20 @@ export function TodayView({ needs, health, firstRun, chiefBotId, remote }: Today
     if (working.length || stopped) add("working", <WorkingNowCard items={working} quiet={lines.all.filter(line => line.kind === "quiet")} now={now} avatar={face} note={stopped} onWatch={watch} onStop={stop} stoppable={stoppable} />);
     if (dayShows(timeline, loaded)) {
       add("day", <YourDay timeline={timeline} now={now} botNames={botNames} chiefName={chiefName} onOpenRoutines={nav.openRoutines} loaded={loaded}
-        idle={state.hydrated && state.connected && working.length === 0} avatar={face} onTry={tryRoutine} />);
+        idle={state.hydrated && live && working.length === 0} avatar={face} onTry={tryRoutine} />);
     }
     if (done.length && detailed) {
       add("done", lazyBlock(DoneDetailedChunk.retry, <DoneDetailedChunk.Component rows={done} runs={state.routineRuns} bots={state.bots} instances={state.instances} onOpen={openDone} onOpenResults={openResults} />,
-        waiting("today-done", t("ux.l2a.today.done.title"))));
+        waiting("today-done", t("learningScreen.results.heading"))));
     } else if (done.length) add("done", <DoneTodayCard rows={done} onOpen={openDone} onOpenResults={openResults} />);
     else if (last) add("done", <DoneTodayCard last rows={[last]} when={(row) => whenLabel(row.at, now)} onOpen={openDone} onOpenResults={openResults} />);
     if (detailed && costKnown(state.routineRuns, now)) {
-      add("cost", lazyBlock(SpendCardChunk.retry, <SpendCardChunk.Component runs={state.routineRuns} now={now} onOpenUsage={nav.openUsage} />, waiting("today-cost", t("ux.l2a.today.runCost.title"))));
+      add("cost", lazyBlock(SpendCardChunk.retry, <SpendCardChunk.Component botNames={botNames} runs={state.routineRuns} now={now} onOpenUsage={nav.openUsage} />, waiting("today-cost", t("ux.l2a.today.runCost.title"))));
     }
     add("team", (
       <div className="lk-stack">
         {detailed ? lazyBlock(TeamTodayChunk.retry, (
-          <TeamTodayChunk.Component bots={state.bots} routines={state.routines} runs={state.routineRuns} now={now}
+          <TeamTodayChunk.Component bots={roster} routines={state.routines} runs={state.routineRuns} now={now}
             onOpen={(botId) => nav.openChat(botId)} onHire={() => setHireOpen(true)}>
             <MonthCard onOpenUsage={nav.openUsage} />
           </TeamTodayChunk.Component>
@@ -351,8 +353,8 @@ export function TodayView({ needs, health, firstRun, chiefBotId, remote }: Today
   };
 
   // Hold layout changes, but never freeze an all-clear after the badge changes.
-  const above = useStill({ lead, tags, problem, backingUp: backup.pending, count: kept.count }, hold.over !== null);
-  const head = above.count === kept.count ? above : { lead, tags };
+  const above = useStill({ lead, tags, problem, backingUp: backup.pending, count: kept.count, stale: needs.stale, working: workingBots.size }, hold.over !== null);
+  const head = live && above.count === kept.count && above.stale === needs.stale && above.working === workingBots.size ? above : { lead, tags };
 
   return (
     <main aria-labelledby="today-greeting" data-view="today" className={`${BOX_FRAME} @container/lk-page h-full min-w-0 flex-1 bg-app text-ink`}>
@@ -385,7 +387,7 @@ export function TodayView({ needs, health, firstRun, chiefBotId, remote }: Today
               {tellBot && <TellChiefBox chief={tellBot} onOpenChat={nav.openChat} />}
               {lazyBlock(PendingJobs.retry, <PendingJobs.Component />)}
               {lazyBlock(BoardParts.retry, (
-                <BoardParts.Component>{(parts) => <parts.TodayBoard cards={cardsOf(parts)} hold={hold} view={detailed ? "detailed" : "calm"} />}</BoardParts.Component>
+                <BoardParts.Component>{(parts) => <parts.TodayBoard cards={cardsOf(parts)} hold={hold} live={live} view={detailed ? "detailed" : "calm"} />}</BoardParts.Component>
               ), <div className="lk-card"><Skeleton shape="rows" label={t("ux.l2a.door.today")} /></div>)}
               {/* The star ask's founder note (C): desktop only, after the 3rd good task on day 3+, until starred or closed. Under
                   the owner's own work, so it never pushes a card. */}

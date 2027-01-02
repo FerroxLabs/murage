@@ -84,10 +84,11 @@ it('H1 records a current-turn executable wrapper before judging the submitted co
 });
 
 it('native deletion paths retain catastrophe checks without manufactured shell evidence',()=>{
- expect(visibleDeleteTarget('/w/notes','/home/fixture','/w')).toBeNull();
- expect(visibleDeleteTarget('/','/home/fixture','/w')).toBe('delete-root');
- expect(visibleDeleteTarget('/home/fixture','/home/fixture','/w')).toBe('delete-home');
+ const posix={platform:'linux'} as const;
+ expect(visibleDeleteTarget('/w/notes','/home/fixture','/w',posix)).toBeNull();
+ expect(visibleDeleteTarget('/','/home/fixture','/w',posix)).toBe('delete-root');
+ expect(visibleDeleteTarget('/home/fixture','/home/fixture','/w',posix)).toBe('delete-home');
  // Fixture repair: cwd is not itself a registered project. Name the
  // intended protected project explicitly and retain the catastrophe assertion.
- expect(visibleDeleteTarget('/w',{home:'/home/fixture',cwd:'/w',project:'/w'})).toBe('delete-system-folder');
+ expect(visibleDeleteTarget('/w',{...posix,home:'/home/fixture',cwd:'/w',project:'/w'})).toBe('delete-system-folder');
 });

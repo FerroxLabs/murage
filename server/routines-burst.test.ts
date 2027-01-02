@@ -138,6 +138,18 @@ describe("routine bursts at the top of the hour", () => {
     expect(h.manager.listRuns().filter(run => run.status === "running").length).toBe(8);
   });
 
+  it("a short start spread keeps the minute budget for automatic work", async () => {
+    const h = fleet({ dispatchStaggerMs: 1_000, maxConcurrentAutomaticRuns: 2, automaticCapCeiling: 8 });
+    addRoutines(h.manager, 10);
+    h.setNow(TOP + 1_000);
+    await h.manager.tick();
+    expect(h.started).toHaveLength(2);
+    h.setNow(TOP + 3_000);
+    for (const run of h.manager.listRuns().filter(r => r.status === "running")) h.manager.failThread(run.threadId!, "done for the test");
+    await h.manager.tick();
+    expect(h.manager.listRuns().filter(r => r.status === "running")).toHaveLength(2);
+  });
+
   it("a restart in the middle of the spread starts the rest once, never a second copy", async () => {
     const first = fleet({ dispatchStaggerMs: 60_000 });
     addRoutines(first.manager, 30);

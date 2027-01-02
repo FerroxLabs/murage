@@ -1,5 +1,5 @@
 {
-  "@source": "1876fba36f6f3582913cf636c617e04bafd7904a",
+  "@source": "cecc7d6bfe8faad54e4361538424a0b459cb6985",
   "label.cloudPairing": "Cloud ホームに新しいデバイスを追加する",
   "label.cloudDevicesAccount": "Cloud ホームのデバイスまたはアカウントを変更する",
   "label.modelSigninStart": "Cloud ホームでモデルのログインを開始する",
@@ -37,8 +37,10 @@
   "label.cloudComputerControl": "ボットのクラウドコンピューターを操作する",
   "label.botHostComputer": "ボットのホストコンピューターを操作する",
   "label.botBrowser": "ボットのブラウザアクセスを変更する",
+  "label.browserSetup": "ブラウザを接続",
   "label.browserClients": "外部アプリのブラウザへのアクセスをオン・オフする、外部アプリを追加する（ボットも追加されます）、または削除する",
   "label.linuxSandbox": "この Linux コンピューターでボットのブラウザを有効にする",
+  "label.settingsPayerChoices": "設定で AI の料金を誰が支払うか確認する",
   "label.projectBudgetChange": "プロジェクトの予算を変更する",
   "label.projectBudgetSet": "プロジェクトの予算を設定する",
   "label.projectWorkRoots": "プロジェクトが作業できるフォルダーを選ぶ",

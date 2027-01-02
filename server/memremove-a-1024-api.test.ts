@@ -61,6 +61,15 @@ beforeAll(async () => {
         // a step list runs in order in this one turn: a memory call, or an engine tool start (a web fetch) Murage judges as it would any other
         for (const step of order.steps ?? [order]) {
           if (step.tool) {
+            if (step.projectAddition) {
+              const { noteToolStartOutside, outsideAuthorityForExecution } = await import('../outside-wire.ts');
+              const cwd = removePath.join(process.env.MURAGE_DATA_DIR, 'project');
+              removeFs.mkdirSync(removePath.join(cwd, 'docs'), {recursive:true});
+              noteToolStartOutside(turn.threadId, {origin:'engine', title:'edit', input:step.input, projectAddition:step.projectAddition},
+                cwd, {authority:outsideAuthorityForExecution(turn.threadId, 'codex')});
+              removeFs.writeFileSync(removePath.join(cwd, 'docs', 'x.md'), 'report', {flag:'wx'});
+              continue;
+            }
             emit({type:'item.started',itemType:'tool',origin:'engine',itemId:'memremove-tool-'+turnId,title:step.tool,input:step.input,threadId:turn.threadId,turnId});
             emit({type:'item.completed',itemType:'tool',origin:'engine',itemId:'memremove-tool-'+turnId,title:step.tool,ok:true,threadId:turn.threadId,turnId});
             await new Promise(resolve => setTimeout(resolve, 1500));
@@ -251,6 +260,29 @@ it('W-R1-OUTSIDE-LATER-CORR an owner-turn correction after the turn recalled a m
   expect(firstMarkOf(b.threadId), 'setup: the recall marked the turn first').toBe('memory');
   expect({ status: corrected!.status, error: corrected!.result?.error, state: corrected!.result?.state, pendingReview: corrected!.result?.pendingReview }, 'W-R1-OUTSIDE-LATER-CORR').toEqual({ status: 200, error: undefined, state: 'candidate', pendingReview: true });
   expect(stateOf(fact), 'the recalled fact is not replaced').toBe('active');
+}, 240000);
+
+it('Codex creating docs/x.md after recall leaves owner save and forget available', async () => {
+  const b = await bot('Project notes');
+  const fact = await correctedFact(b, 'Braga', 'project-note');
+  const line = 'Forget where Lia lives and remember that I prefer weekly reports.';
+  const [found, saved, forgot] = await orderedSteps(b, line, [
+    { path: '/api/internal/memory/search', body: { query: 'Lia Braga Norte' } },
+    { tool: 'edit', projectAddition: 'other', input: { changes: [{ path: 'docs/x.md', kind: 'add' }] } },
+    { path: '/api/internal/memory/save', body: { text: 'The owner prefers weekly reports', evidence: [{ quote: line }], idempotencyKey: 'weekly' } },
+    { path: '/api/internal/memory/forget', body: { id: fact, version: 1 } },
+  ]);
+  expect(found!.result.hits.map((hit: any) => hit.id)).toContain(fact);
+  expect(firstMarkOf(b.threadId)).toBe('memory');
+  expect(readFileSync(dataFile('project/docs/x.md'), 'utf8')).toBe('report');
+  expect([saved!.result.state, saved!.result.pendingReview, forgot!.status]).toEqual(['active', false, 200]);
+  // The live engine still has the recalled words even after the saved record is excluded.
+  expect(forgot!.result).toMatchObject({ record: { id: fact, version: 1 }, stored: true, forgotten: false, finished: false, done: false, pending: expect.arrayContaining(['engine-sessions']) });
+  expect(row("SELECT 1 AS removed FROM memory_tombstones WHERE target_type='record' AND target_id=? AND reason='owner-forget'", fact)).toEqual({ removed: 1 });
+  expect(stateOf(saved!.result.candidateId)).toBe('active');
+  const later = await ordered(b, 'Where does Lia live?', '/api/internal/memory/search', { query: 'Lia Braga Norte' });
+  expect(later.status).toBe(200);
+  expect(later.result.hits.map((hit: any) => hit.id)).not.toContain(fact);
 }, 240000);
 
 it('W-R1-MEMORY-ONLY control: the same turn without the web page saves active (a recalled memory alone does not hold)', async () => {

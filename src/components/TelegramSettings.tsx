@@ -6,7 +6,9 @@ import { copyTextOrThrow } from "@/lib/copy-text";
 import { isCloudOrigin } from "@/lib/cloud-workspace";
 import { cloudSaveFailure } from "@/lib/channel-credentials";
 import type { SettingsMode } from "@/lib/settings-mode";
-import { HowThisWorks, SetupArea } from "./SettingsPrimitives";
+import { sw } from "@/lib/settings-words";
+import { HowThisWorks, InAdvanced, SetupArea } from "./SettingsPrimitives";
+import type { ChannelReading } from "./settings/pages/ChannelsPage";
 
 interface PairCode { code: string; expiresAt: number; username?: string; botIdentityId: string }
 
@@ -73,7 +75,7 @@ export function TelegramHowThisWorks({ configured, paired, replaceable, cloud = 
   </>;
 }
 
-export function TelegramSettings({ mode }: { mode?: SettingsMode } = {}) {
+export function TelegramSettings({ mode, onReading }: { mode?: SettingsMode; onReading?: (reading: ChannelReading) => void } = {}) {
   const [status, setStatus] = useState<TelegramStatus | null>(null);
   // The paired Cloud window: the token goes to the Cloud home (PUT /api/config through the pinned proxy, which asks the owner and
   // retries it once), never this computer's credential bridge, and with one try so a busy answer never asks the owner again.
@@ -106,11 +108,17 @@ export function TelegramSettings({ mode }: { mode?: SettingsMode } = {}) {
     setStatus(next); if (next.paired) setPair(null); setRefreshError(null);
     return true;
   };
-  const refresh = async (version: number) => { const next = telegramStatusFrom(await api("/api/telegram/status")); applyStatus(next, version); return next; };
-  const refreshAfterRevoke = (version: number) => refresh(version).catch(() => {
-    if (version === actionVersion.current) setRefreshError(refreshFailed);
-    return null;
-  });
+  const refresh = async (version: number) => {
+    try {
+      const next = telegramStatusFrom(await api("/api/telegram/status"));
+      applyStatus(next, version);
+      return next;
+    } catch (error) {
+      if (version === actionVersion.current) setRefreshError(refreshFailed);
+      throw error;
+    }
+  };
+  const refreshAfterRevoke = (version: number) => refresh(version).catch(() => null);
   const run = async (action: string, work: (version: number) => Promise<unknown>) => {
     if (gate.current) return; gate.current = true; const version = ++actionVersion.current; setBusy(action); setError(null); setNotice(null);
     if (action !== "load") draft.update({ failed: null });
@@ -127,6 +135,12 @@ export function TelegramSettings({ mode }: { mode?: SettingsMode } = {}) {
   const expiresAt = pair?.expiresAt ?? status?.pairingExpiresAt;
   const expired = !status?.paired && Boolean(status?.pairingExpired || (expiresAt && expiresAt <= now));
   const waiting = Boolean(status && !["retry", "blocked", "pair-required"].includes(status.resumeState ?? "") && !status.paired && !expired && (pair || status.pending || status.enabled || status.connecting));
+  const attention = Boolean(status && status.uncertain + (status.rejected ?? 0) > 0);
+  useEffect(() => {
+    if (refreshError) onReading?.({ connected: null, manage: Boolean(status?.configured), attention });
+    else if (status) onReading?.({ connected: status.paired && status.enabled && !status.error && !["retry", "blocked", "verifying"].includes(status.resumeState ?? ""),
+      manage: status.configured, detail: telegramHealthLabel(status, expired, waiting), attention });
+  }, [status, expired, waiting, refreshError, attention, onReading]);
   useEffect(() => {
     if (!shouldPollTelegramStatus(status)) return;
     let active = true;
@@ -162,6 +176,8 @@ export function TelegramSettings({ mode }: { mode?: SettingsMode } = {}) {
     const active = document.activeElement;
     // A tab the owner moved to by keyboard keeps focus: the Apps page shows this screen as its Messaging tab.
     if (active?.closest('[role="tab"]')) return;
+    // A delayed status must leave a deep link or a keyboard choice on its setting.
+    if (active?.closest("[data-settings-page-body]")) return;
     if (active && active !== tokenInput.current && active.closest("input, textarea, select, [contenteditable]:not([contenteditable=false])")) return;
     tokenInput.current?.focus();
   }, [status, busy, linked]);
@@ -240,10 +256,10 @@ export function TelegramSettings({ mode }: { mode?: SettingsMode } = {}) {
   const simple = mode === "simple";
   const botFather = <a href="https://t.me/BotFather" target="_blank" rel="noreferrer" className="text-accent underline">BotFather</a>;
   const tokenField = <label className="mt-3 block text-[12px] text-ink-secondary">Bot token
-    <input ref={tokenInput} data-setting-control="telegram-settings-title" type="password" autoComplete="off" placeholder={status?.configured ? "Token saved" : "Paste your bot token"} value={token} disabled={Boolean(busy) || tokenLocked} onChange={event => draft.write(event.target.value)}
+    <input ref={tokenInput} data-setting-control={status || error ? "telegram-settings-title" : undefined} type="password" autoComplete="off" placeholder={status?.configured ? "Token saved" : "Paste your bot token"} value={token} disabled={Boolean(busy) || tokenLocked} onChange={event => draft.write(event.target.value)}
       className="mt-1 w-full rounded-lg border border-hairline/40 bg-inset px-3 py-2 text-[13px] text-ink disabled:opacity-50" />
   </label>;
-  const refreshButton = <button type="button" disabled={Boolean(busy)} onClick={() => void run("refresh", refresh)} className="rounded-lg border border-hairline/40 px-3 py-2 text-[12px] text-ink disabled:opacity-50">Refresh status</button>;
+  const refreshButton = <button type="button" data-channel-recovery={attention && !status?.canResume || undefined} disabled={Boolean(busy)} onClick={() => void run("refresh", refresh)} className="rounded-lg border border-hairline/40 px-3 py-2 text-[12px] text-ink disabled:opacity-50">Refresh status</button>;
   const saveButton = <button type="button" disabled={Boolean(busy) || tokenLocked || !status || !token.trim()} onClick={() => void save()} className="rounded-lg bg-control px-3 py-2 text-[12px] text-ink disabled:opacity-50">{busy === "save" ? "Saving…" : replaceable ? "Replace token" : "Save token"}</button>;
   const clearButton = status?.configured && !linked && <button type="button" data-testid="telegram-clear-token" disabled={Boolean(busy)} onClick={() => void clearToken()} className="rounded-lg border border-hairline/40 px-3 py-2 text-[12px] text-danger disabled:opacity-50">{busy === "clear" ? "Clearing…" : "Clear saved token"}</button>;
   const cancelDraft = piped && token && <button type="button" disabled={Boolean(busy)} onClick={() => draft.write("")} className="rounded-lg border border-hairline/40 px-3 py-2 text-[12px] text-ink disabled:opacity-50">Cancel draft</button>;
@@ -263,13 +279,16 @@ export function TelegramSettings({ mode }: { mode?: SettingsMode } = {}) {
   </div>;
   // The save's outcome: this run's, else one kept on the draft (a save that ended after Settings left and came back).
   const failure = error ?? failed;
-  const tail = <>
-    {status?.resumeMessage && <p role="status" className="mt-3 text-[12px] text-ink-secondary">{status.resumeMessage}</p>}
-    {status?.canResume && <button type="button" disabled={Boolean(busy)} onClick={() => void run("resume", async version => { await api("/api/telegram/resume", { method: "POST", body: "{}" }); await refresh(version); })} className="mt-3 rounded-lg bg-accent px-3 py-2 text-[12px] text-accent-ink disabled:opacity-50">{busy === "resume" ? "Reconnecting…" : "Retry now"}</button>}
-    {status?.paired && <p className="mt-3 text-[12px] text-success">{piped ? "Connected. Message your bot in Telegram to talk to your Chief." : "Connected. Send your bot a message in Telegram to talk to your Chief. Use owner-only buttons to allow once or deny pending actions. Other reviews stay in Murage."}</p>}
-    {(status?.pending ?? 0) > 0 && <p role="status" className="mt-2 text-[12px] text-ink-secondary">Telegram work is pending. A confirmed delivery will not be sent twice.</p>}
+  const deliveryWarnings = <>
     {(status?.uncertain ?? 0) > 0 && <p role="alert" className="mt-2 text-[12px] text-warning">A message delivery is uncertain. Check Telegram before sending it again.</p>}
     {(status?.rejected ?? 0) > 0 && <p role="alert" className="mt-2 text-[12px] text-danger">A message could not be delivered. It will not be retried automatically.</p>}
+  </>;
+  const tail = <>
+    {status?.resumeMessage && <p role="status" className="mt-3 text-[12px] text-ink-secondary">{status.resumeMessage}</p>}
+    {status?.canResume && <button type="button" data-channel-recovery={attention || undefined} disabled={Boolean(busy)} onClick={() => void run("resume", async version => { await api("/api/telegram/resume", { method: "POST", body: "{}" }); await refresh(version); })} className="mt-3 rounded-lg bg-accent px-3 py-2 text-[12px] text-accent-ink disabled:opacity-50">{busy === "resume" ? "Reconnecting…" : "Retry now"}</button>}
+    {status?.paired && <p className="mt-3 text-[12px] text-success">{piped ? sw("settings.channels.telegramPaired") : "Connected. Send your bot a message in Telegram to talk to your Chief. Use owner-only buttons to allow once or deny pending actions. Other reviews stay in Murage."}</p>}
+    {(status?.pending ?? 0) > 0 && <p role="status" className="mt-2 text-[12px] text-ink-secondary">Telegram work is pending. A confirmed delivery will not be sent twice.</p>}
+    {onReading ? <InAdvanced slot="telegram-warnings">{deliveryWarnings}</InAdvanced> : deliveryWarnings}
     {status?.deliveryRetryAt && <p role="status" className="mt-2 text-[12px] text-ink-secondary">A reply is queued for a scheduled delivery retry.</p>}
     {failure && !failure.alert && <p role="status" className="mt-2 text-[12px] text-ink-secondary">{failure.text}</p>}
     {((failure?.alert) || refreshError || status?.error) && <p role="alert" className="mt-2 text-[12px] text-danger">{(failure?.alert ? failure.text : null) ?? refreshError ?? "Telegram reported a connection problem. Refresh status or review your setup."}</p>}
@@ -299,10 +318,9 @@ export function TelegramSettings({ mode }: { mode?: SettingsMode } = {}) {
   const midSetup = Boolean((status?.configured && !status.paired) || pair || expired);
   return <section aria-labelledby="telegram-settings-name" className="rounded-xl border border-hairline/40 bg-card p-4">
     <h3 id="telegram-settings-name"className="text-[15px] font-semibold text-ink">Telegram</h3>
-    <p className="mt-1 text-[12px] leading-relaxed text-ink-secondary">Message your Chief from Telegram.</p>
     <p role="status" className="mt-3 text-[12px] font-medium text-ink">{telegramHealthLabel(status, expired, waiting)}</p>
     {simple ? (status?.configured ? <>
-      <SetupArea id="telegram-setup-area" mode="simple" label={status?.configured ? "Manage" : "Set up Telegram"} forceOpen={midSetup} controlAnchor="telegram-settings-title" focusFirst={false}>
+      <SetupArea id="telegram-setup-area" mode={onReading ? "advanced" : "simple"} label={status?.configured ? "Manage" : "Set up Telegram"} forceOpen={midSetup} controlAnchor="telegram-settings-title" focusFirst={false}>
         {tokenField}
         {lockedLine}
         {replaceLine}

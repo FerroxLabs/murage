@@ -36,7 +36,7 @@ for (const outcome of ['timeout', 'exited']) test(`BF-B2: ${outcome} during upgr
     utilityProcess:{fork:(_entry,_args,options)=>{proc.environment=options.env;return proc;}},
     receiveDesktopSurfaceSecret:()=>false,receiveBrowserControlHold:()=>false,receiveBrowserLifecycleCleanup:()=>false,syncBrowserConnection:()=>{},
     pollServerIdentity: async () => ({ outcome }),SERVER_BOOT_TIMEOUT_MS:25,SERVER_BOOT_SLOW_LIMIT_MS:25,portAvailable: async () => true,compileCacheEnvironment:()=>({}),desktopMark:()=>{},
-    desktopDataOwner:owner,desktopDataDir:"/canonical/installation",closedControlDirectory,assertDesktopStartupActive:()=>{},desktopShutdownStarted:false,
+    desktopDataOwner:owner,desktopRequestedDataDir:"/canonical/installation",desktopDataDir:"/canonical/installation",closedControlDirectory,assertDesktopStartupActive:()=>{},desktopShutdownStarted:false,
     trackOwnedServerChild:(child)=>({exit:new Promise(()=>{}),stop: async () => { events.push("child stopped"); while (queue.length) queue.shift()(); }}),
     // The app locale handed to the server for channel replies (U25); none in this fixture.
     systemLanguage:()=>undefined,
@@ -100,7 +100,7 @@ test('SE21: a blocked memory upgrade shows its code and LOG_DIR/server.log on th
   const ctx = vm.createContext({
     path, MEMORY_INDEX_STOPPED, memoryUpgradeBlockedSentence, showsNewerDataScreen, readDataVersion: () => null,
     memoryUpgradeBlocked: { state: 'blocked', code: 'MEMORY_MIGRATION_FAILED' }, LOG_DIR: '/fixture/logs',
-    app: { getVersion: () => '1.0.0', getLocale: () => 'en', on() {} }, desktopDataDir: null, desktopDataOwner: null,
+    app: { getVersion: () => '1.0.0', getLocale: () => 'en', getPath: () => '/fixture/user-data', on() {} }, desktopRequestedDataDir: null, desktopDataDir: null, desktopDataOwner: null,
     recoveryWindow: null, backupScheduleHost: null, updateRecoveryWords: () => ({}), readPersistedSkin: () => null, nativeTheme: {},
     BrowserWindow: Window, electronIpcMain: { handle() {}, removeHandler() {} }, dialog: {}, __dirname: '/fixture',
     openInstallationRecoveryWindow: options => { opened.push(options.context); return openInstallationRecoveryWindow(options); },

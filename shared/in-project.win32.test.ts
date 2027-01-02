@@ -6,7 +6,7 @@
 // and a named stream, the \\?\ and \\.\ prefixes, a loopback admin share)
 // reach the same file as the plain spelling, and the hook self-guard holds
 // every one of them at every boundary: the in-project check, the broker's
-// verdict at No limits, and Antigravity's relay self-check.
+// guard for an unproven turn, and Antigravity's relay self-check.
 //
 // Two readers prove "the same file". Node namespaces every path as verbatim
 // (`\\?\`), so to it `hooks.json.` and `hooks.json ` do not exist (ENOENT):
@@ -137,8 +137,9 @@ describe.runIf(process.platform === "win32")("the Win32 spellings of a hook file
     if (walked.ok) expect(walked.hits.map((hit) => hit.path).sort()).toEqual([".agents/hooks.json", ".agents/plugins"]);
   });
 
-  it("the broker holds every spelling at No limits, and the key text carries the plain real path", () => {
+  it("the broker holds each protected spelling on an unproven turn and approves ordinary files on an owner's No limits turn", () => {
     const plainOf = (path: string) => win32Canonical(path).replace(/\//g, "\\").toLowerCase();
+    const owner = { stopLine: null, fullAccessOrigin: "owner" } as const;
     for (const form of formsOf(hooks)) {
       const input = { TargetFile: form, CodeContent: "{}" };
       const found = realKeyPaths(input, [form], project);
@@ -154,7 +155,7 @@ describe.runIf(process.platform === "win32")("the Win32 spellings of a hook file
       const found = realKeyPaths(plain, [form], project);
       expect(found.cannot, form).toBeNull();
       expect(found.paths.map(plainOf), form).toContain(source.toLowerCase());
-      expect(autoVerdict(full, "write_to_file", `write_to_file ${form}`, { stopLine: null, call: { toolCall: { name: "write_to_file", input: plain } }, realPaths: found.paths }), form).toMatchObject({ source: "no-limits" });
+      expect(autoVerdict(full, "write_to_file", `write_to_file ${form}`, { ...owner, call: { toolCall: { name: "write_to_file", input: plain } }, realPaths: found.paths }), form).toMatchObject({ approve: expect.any(String), source: "no-limits" });
     }
   });
 

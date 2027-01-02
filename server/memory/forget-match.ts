@@ -77,8 +77,90 @@ const joins = (edge: string, next: string): boolean => DIGIT.test(edge) ? DIGIT.
 export const shortSourceSpans = (text: string, words: readonly string[]): Array<[number, number]> => spansWhere(text, words, (hay, at, word) =>
   !joins(charAt(word, 0), charBefore(hay, at)) && !joins(charBefore(word, word.length), charAt(hay, at + word.length)));
 
+type Span = readonly [number, number];
+type Matcher = (text: string) => ReadonlyArray<Span>;
+const JSON_STRING = /"[^"\\]*(?:\\.[^"\\]*)*"/g;
+const PIECE = /\\u[dD][89abAB][0-9a-fA-F]{2}\\u[dD][c-fC-F][0-9a-fA-F]{2}|\\u[0-9a-fA-F]{4}|\\["\\/bfnrt]|[^]/gu;
+
+/** `text` with its escapes read once. `at` maps each byte offset of `value` that starts or ends a character to its byte offset in `text`. */
+function decodeOnce(text: string): { value: string; at: number[] } {
+  let value = "", from = 0, to = 0;
+  const at = [0];
+  for (const [piece] of text.matchAll(PIECE)) {
+    const read = piece.length > 1 && piece[0] === "\\" ? JSON.parse(`"${piece}"`) as string : piece;
+    value += read; from += Buffer.byteLength(piece); to += Buffer.byteLength(read);
+    at[to] = from;
+  }
+  return { value, at };
+}
+
+/** The contents of every JSON string with an escape in it, as [start, end) of `text`, inside an object or array that parses as a whole,
+ *  just as it stands. `roomPayload`: a trailing comma is allowed (readForForget). */
+function jsonStrings(text: string, roomPayload: boolean): Array<[number, number]> {
+  const found: Array<[number, number]> = [];
+  let depth = 0, from = 0;
+  for (const { 0: token, index } of text.matchAll(/"[^"\\]*(?:\\.[^"\\]*)*"|[{}[\]]/g)) {
+    if (token[0] === '"') continue;
+    if (token === "{" || token === "[") { if (!depth++) from = index; continue; }
+    if (!depth || --depth) continue;
+    const json = text.slice(from, index + 1);
+    try { JSON.parse(!roomPayload ? json : json.replace(/"[^"\\]*(?:\\.[^"\\]*)*"|,(?=\s*[}\]])/g, part => part === "," ? "" : part)); } catch { continue; }
+    for (const { 0: quoted, index: start } of json.matchAll(JSON_STRING)) if (quoted.includes("\\")) found.push([from + start + 1, from + start + quoted.length - 1]);
+  }
+  return found;
+}
+
+/** The one reader of message text for a Forget (MAIN r1712): find wide, erase narrow. The words are looked for in the text as it stands, in
+ *  the decoded value of each JSON string, and in the text with its escapes read. `erase`: the words stand literally in the text, or in the
+ *  decoded value of a JSON string (whole escapes, so the JSON stays valid). `doubt`: every other place they were found; nothing tells a line
+ *  break from a folder name there, so the text stays as it is, the item is not sent, and the Forget says what is left.
+ *  `structured`: `text` is JSON its reader parses, so only its strings may change. `roomPayload`: `text` is the payload Murage stored for a
+ *  room request (room-requests.ts), whose arguments may end in a comma. Any other text is JSON only if it is valid as it stands: in
+ *  ["notes\randy.txt",] nobody can tell a file name from a line break. Spans are bytes of `text`. */
+export function readForForget(text: string, spansOf: Matcher, structured = false, roomPayload = false): { erase: Span[]; doubt: Span[] } {
+  const raw = [...spansOf(text)];
+  if (!structured && !text.includes("\\")) return { erase: raw, doubt: [] };
+  const erase: Span[] = [], found: Span[] = [...raw], strings: Array<{ from: number; to: number; ends: Set<number> }> = [];
+  const parts = structured ? [...text.matchAll(JSON_STRING)].map(({ 0: quoted, index }): [number, number] => [index + 1, index + quoted.length - 1]) : jsonStrings(text, roomPayload);
+  let last = 0, bytes = 0;
+  for (const [start, end] of parts) {
+    const from = bytes += Buffer.byteLength(text.slice(last, start)), { value, at } = decodeOnce(text.slice(start, end));
+    const read = readForForget(value, spansOf, false, roomPayload), place = ([a, b]: Span): Span => [from + at[a]!, from + at[b]!];
+    erase.push(...read.erase.map(place)); found.push(...read.doubt.map(place));
+    bytes += Buffer.byteLength(text.slice(start, end)); last = end;
+    strings.push({ from, to: bytes, ends: new Set(at.filter(offset => offset !== undefined).map(offset => from + offset)) });
+  }
+  // a literal match that runs past one string goes too, unless it would cut an escape in half
+  const splits = (at: number) => strings.some(part => at > part.from && at < part.to && !part.ends.has(at));
+  if (!structured) for (const span of raw) if (!strings.some(part => span[0] >= part.from && span[1] <= part.to) && !splits(span[0]) && !splits(span[1])) erase.push(span);
+  for (let view = decodeOnce(text), seen = text; view.value !== seen;) {
+    for (const [a, b] of spansOf(view.value)) found.push([view.at[a]!, view.at[b]!]);
+    seen = view.value;
+    const next = decodeOnce(seen), at = view.at;
+    view = { value: next.value, at: next.at.map(offset => at[offset]!) };
+  }
+  return { erase: erase.sort((a, b) => a[0] - b[0] || a[1] - b[1]), doubt: found.filter(([a, b]) => !erase.some(([from, to]) => from <= a && to >= b)) };
+}
+/** What to take out of a text written only after the Forget, on its way to an engine, where nothing holds it back for the owner: `erase`, and
+ *  the words wherever they stand literally, also inside JSON whose decoded value reads them otherwise. */
+export const spansInNewText = (text: string, spansOf: Matcher): Span[] => text.includes("\\")
+  ? [...readForForget(text, spansOf).erase, ...spansOf(text)].sort((a, b) => a[0] - b[0] || a[1] - b[1]) : [...spansOf(text)];
+/** Whether a text a bot would read holds the words in any reading: it is then held back or left out, never changed. */
+export const foundForForget = (text: string, spansOf: Matcher): boolean => { const read = readForForget(text, spansOf); return read.erase.length + read.doubt.length > 0; };
+
+// A record rewrite without a way to report a doubtful quote must leave the pass unfinished.
+export function messageSpans(text: string, spansOf: Matcher): Span[] {
+  const { erase, doubt } = readForForget(text, spansOf);
+  if (doubt.length) throw Object.assign(new Error("MEMORY_NOTEBOOK_NOT_CLEANED"), { status: 503 });
+  return erase;
+}
+
 /** Whether `text` holds one of the words as a whole word (wordSpans). */
-export const holdsWords = (text: string, words: readonly string[]): boolean => wordSpans(text, words).length > 0;
+export function holdsWords(text: string, words: readonly string[], uncertain?: () => void): boolean {
+  const { erase, doubt } = readForForget(text, value => wordSpans(value, words));
+  if (doubt.length) uncertain?.();
+  return erase.length > 0;
+}
 
 /** `text` with each whole-word match replaced by "[forgotten]" (or `marker`): what alsoSaid shows of a removed line. */
 export function maskSpans(text: string, spans: ReadonlyArray<readonly [number, number]>, marker = "[forgotten]"): string {
@@ -87,7 +169,11 @@ export function maskSpans(text: string, spans: ReadonlyArray<readonly [number, n
   for (const [start, end] of spans) { if (start < at) { at = Math.max(at, end); continue; } masked += bytes.subarray(at, start).toString("utf8") + marker; at = end; }
   return masked + bytes.subarray(at).toString("utf8");
 }
-export const maskWords = (text: string, words: readonly string[]): string => maskSpans(text, wordSpans(text, words));
+export function maskWords(text: string, words: readonly string[], left?: () => void): string {
+  const read = readForForget(text, value => wordSpans(value, words));
+  if (read.doubt.length) left?.();
+  return maskSpans(text, read.erase);
+}
 
 /** Only a distinctive record line can name part of another line. Count the words without list marks or padding. */
 export function matchesInsideLine(line: string): boolean {

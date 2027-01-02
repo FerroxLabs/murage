@@ -12,12 +12,13 @@ import { findEngineCliCandidates } from "../procs.ts";
 import { probeFolder } from "../probe-folder.ts";
 import { withWslNote } from "./wsl-launch.ts";
 import { MODEL_CATALOG_REFRESH_MS } from "../model-catalog-refresh.ts";
-/** An empty catalogue is read again after this long, at most EMPTY_CATALOG_RETRIES times before the 24 h age applies. */
+/** An empty catalogue is read again after this long, at most EMPTY_CATALOG_RETRIES times before the six-hour age applies. */
 export const EMPTY_CATALOG_RETRY_MS = 1500;
 export const EMPTY_CATALOG_RETRIES = 5;
 import { filterFluxRows } from "../flux-surface.ts";
 import { withoutRetiredModels } from "../../shared/retired-anthropic-models.ts";
-import { runInLocalProbeScope } from "../drivers/local-inject.ts";
+import { localEngineSupport, localPickerModel } from "../../shared/local-models.ts";
+import { localHost, runInLocalProbeScope } from "../drivers/local-inject.ts";
 import { decorateMemoryInstance } from "./memory-adapter.ts";
 import { decorateHoldInstance, InstanceHolds, type HoldResult } from "./instance-holds.ts";
 import { decorateAskNoteInstance } from "./ask-note-adapter.ts";
@@ -82,6 +83,8 @@ const SERVER_PLATFORMS = new Set(["darwin", "win32", "linux"]);
 /** The install descriptor with the server's own OS on it. */
 export function withServerPlatform(install: EngineInstall | undefined, platform: string = process.platform): EngineInstall | undefined {
   if (!install) return undefined;
+  // Only the Terminal recipe has checked this executable for device-code support.
+  if (process.env.MURAGE_CLOUD_ROLE !== "home" && install.signInCommand === "codex login --device-auth") install = { ...install, signInCommand: "codex login" };
   return SERVER_PLATFORMS.has(platform) ? { ...install, platform: platform as "darwin" | "win32" | "linux" } : install;
 }
 
@@ -145,7 +148,7 @@ export class ProviderRegistry {
       try { listener(); } catch (error) { console.warn(`engine catalogue listener: ${error instanceof Error ? error.message : String(error)}`); }
     }
   }
-  private catalogRefreshes = new WeakMap<ProviderInstance, { attemptedAt: number; pending?: Promise<void>; emptyRetries?: number }>();
+  private catalogRefreshes = new WeakMap<ProviderInstance, { attemptedAt: number; pending?: Promise<void>; pendingDueOnly?: boolean; emptyRetries?: number; localChanged?: boolean }>();
 
   private readonly now: () => number;
   /** Murage's own sessions wait on an instance while a deleted conversation is removed from its engine's files. */
@@ -269,7 +272,7 @@ export class ProviderRegistry {
       const live = decorateConsumingMcpInstance(created);
       // Outermost: every engine call for a draft-only bot is judged here before any other wrapper runs (draft-only-adapter.ts).
       const decorated = decorateDraftOnlyInstance(decorateOwnerTurnInstance(decorateAskNoteInstance(decorateHoldInstance(decorateMemoryInstance(live), this.holds))));
-      this.catalogRefreshes.set(decorated, { attemptedAt: this.now() });
+      this.catalogRefreshes.set(decorated, { attemptedAt: decorated.deferredCatalog ? -Infinity : this.now() });
       return [instanceId, { instanceId, builtFrom, live: decorated }];
     } catch (e) {
       return [instanceId, {
@@ -348,19 +351,36 @@ export class ProviderRegistry {
     return [...this.byId.values()].flatMap((e) => (e.live ? [e.live] : []));
   }
 
+  /** Settings has newer local answers than both the retained catalogues and any scan already in flight. */
+  localModelsChanged(): void {
+    this.epoch++;
+    for (const instance of this.instances()) {
+      const state = this.catalogRefreshes.get(instance);
+      if (state && localEngineSupport(instance.driverKind) !== "none") state.localChanged = true;
+    }
+  }
+
   private refreshCatalog(instance: ProviderInstance, dueOnly = false): Promise<void> {
     if (!instance.refreshModels || instance.enabled === false) return Promise.resolve();
     const state = this.catalogRefreshes.get(instance) ?? { attemptedAt: -Infinity };
-    if (state.pending) return state.pending;
+    if (state.pending) {
+      // Background discovery does not probe saved local servers on the owner's behalf.
+      const needsLocalProbe = !dueOnly && state.pendingDueOnly && localEngineSupport(instance.driverKind) !== "none";
+      if (!state.localChanged && !needsLocalProbe) return state.pending;
+      const reread = () => this.refreshCatalog(instance, dueOnly);
+      return state.pending.then(reread, reread);
+    }
     // CATALOG-BOOT-EMPTY-NO-RETRY: an engine whose catalogue is still empty (its first read at boot found nothing) is due again after
     // a short pause, a few times only, so the boot engine pass and the minute poll can recover it without a key save.
-    // A full catalogue keeps the 24 h age.
+    // A full catalogue keeps the six-hour age.
     const empty = !instance.models?.options?.length;
     if (!empty) state.emptyRetries = 0;
-    const emptyDue = empty && (state.emptyRetries ?? 0) < EMPTY_CATALOG_RETRIES && this.now() - state.attemptedAt >= EMPTY_CATALOG_RETRY_MS;
-    if (dueOnly && !emptyDue && this.now() - state.attemptedAt < MODEL_CATALOG_REFRESH_MS) return Promise.resolve();
+    const emptyDue = !instance.deferredCatalog && empty && (state.emptyRetries ?? 0) < EMPTY_CATALOG_RETRIES && this.now() - state.attemptedAt >= EMPTY_CATALOG_RETRY_MS;
+    if (dueOnly && !state.localChanged && !emptyDue && this.now() - state.attemptedAt < MODEL_CATALOG_REFRESH_MS && !instance.catalogChanged?.()) return Promise.resolve();
     if (dueOnly && emptyDue && this.now() - state.attemptedAt < MODEL_CATALOG_REFRESH_MS) state.emptyRetries = (state.emptyRetries ?? 0) + 1;
+    state.localChanged = false;
     state.attemptedAt = this.now();
+    state.pendingDueOnly = dueOnly;
     state.pending = Promise.resolve().then(async () => {
       if (this.get(instance.instanceId) !== instance) return;
       const before = modelIds(instance);
@@ -471,7 +491,9 @@ export class ProviderRegistry {
       if (!name) return [];
       const cached = candidatesByName.get(name);
       if (cached) return cached;
-      const found = findEngineCliCandidates(name, { PATH: augmentedPath() }, probeFolder(), !dueOnly);
+      let cwd: string;
+      try { cwd = probeFolder(); } catch { return []; }
+      const found = findEngineCliCandidates(name, { PATH: augmentedPath() }, cwd, !dueOnly);
       candidatesByName.set(name, found);
       return found;
     };
@@ -503,7 +525,8 @@ export class ProviderRegistry {
         const cli = this.cliByInstance.get(inst.instanceId);
         let snapshot: ProviderSnapshot;
         try {
-          await this.refreshCatalog(inst, dueOnly);
+          // Hydration must not wait on a new CLI session or bypass the home startup spread.
+          if (!dueOnly || !inst.deferredCatalog || this.catalogRefreshes.get(inst)?.localChanged) await this.refreshCatalog(inst, dueOnly);
           snapshot = withWslNote(withInstanceMark(inst.instanceId, loginStatus(inst, await inst.snapshot())), cli);
         } catch (e) {
           snapshot = { state: "unavailable", reason: e instanceof Error ? e.message : String(e) };
@@ -519,7 +542,16 @@ export class ProviderRegistry {
           // forgets mergeFluxCatalog still cannot offer a Flux row on an engine
           // with no Flux surface (or with no key configured).
           // q1024-retiredmodels: and no engine's list (built-in or live) offers a model Anthropic retired.
-          models: (() => { const catalog = withoutRetiredModels(filterFluxRows(inst.models, inst.driverKind)); return { ...catalog, options: orderModels(catalog.options) }; })(),
+          models: (() => {
+            const catalog = withoutRetiredModels(filterFluxRows(inst.models, inst.driverKind));
+            const options = catalog.options.filter(row => {
+              const local = localPickerModel(row.id);
+              return !local || localHost(local.host);
+            });
+            const checkedAt = inst.refreshModels && this.catalogRefreshes.get(inst)?.attemptedAt;
+            const removedDefault = options.length !== catalog.options.length && !options.some(row => row.id === catalog.default);
+            return { ...catalog, ...(removedDefault ? { default: "" } : {}), ...(Number.isFinite(checkedAt) ? { checkedAt } : {}), options: orderModels(options) };
+          })(),
           capabilities: {
             computerMcp: inst.adapter.capabilities.computerMcp === true,
             agentsMcp: inst.adapter.capabilities.agentsMcp === true,

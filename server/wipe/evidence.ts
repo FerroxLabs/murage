@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import {known,opaque,type Invocation,type ShellState} from './types.ts';
+const letter=(code:number)=>code>=97&&code<=122||code>=65&&code<=90;
 /** Independent recovery reader. Iterative and total; quoted data never becomes a command. */
 export function evidenceScan(source:string,state:ShellState):Invocation[] {
  const out:Invocation[]=[],work=[source];
@@ -44,6 +45,8 @@ export function evidenceScan(source:string,state:ShellState):Invocation[] {
   };
   for(let i=0;i<input.length;i++){
    const ch=input[i]!;
+   // A run of letters is part of the word in every state below, so it is taken in one step.
+   if(letter(input.charCodeAt(i))){const from=i;while(i+1<input.length&&letter(input.charCodeAt(i+1)))i++;word+=input.slice(from,i+1);started=true;continue;}
    if(ch==='\\'&&quote!=="'"){started=true;if(state.dialect!=='sh'||/^[a-z]:/i.test(word)||quote==='\"'&&!/[$`\"\\]/.test(input[i+1]??'')){word+=ch;continue;}if(i+1<input.length)word+=input[++i];continue;}
    if(ch==='$'&&input[i+1]==='('&&quote!=="'"){
     const at=i+2;let balance=1,q='';i++;

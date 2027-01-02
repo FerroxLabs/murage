@@ -28,6 +28,7 @@ it.each([
   vi.stubGlobal("fetch", async () => Response.json({}, { status: 500 }));
   const { container } = mount(h(BrowserStoreProvider, { botId: "writer", children: [
     h(AllBotsFileDisplay, { key: "all" }),
+    h<{ row: boolean }>(AllBotsFileDisplay, { key: "settings-row", row: true }),
     h(FileDisplayChoices, { key: "bot", perBot: true, value: "follow", onChoose: vi.fn() }),
     h(InlineArtifactCard, { key: "file", start: "summary", busy: false, onDownload: vi.fn(), onOpenHere: vi.fn(),
       artifact: {
@@ -43,7 +44,8 @@ it.each([
       document.getElementById(input.getAttribute("aria-describedby")!)?.textContent));
   expect({
     descriptions,
+    selectedDescription: document.getElementById(container.querySelector("select")?.getAttribute("aria-describedby") ?? "")?.textContent,
     hint: container.querySelector("fieldset + p")?.textContent,
     failed: container.querySelector("article > p")?.textContent,
-  }).toEqual({ descriptions: [[summary, full], [summary, full]], hint, failed });
+  }).toEqual({ descriptions: [[summary, full], [summary, full]], selectedDescription: summary, hint, failed });
 });

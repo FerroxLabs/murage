@@ -24,7 +24,11 @@ async function proveOwner() {
 }
 async function launch() {
   await fixture?.close();
-  fixture = await launchVerificationServer(process.env, undefined, { instrumentationSource: "process.env.MURAGE_MEMCORE = '1';" });
+  // The repeated stops deliberately release both listeners while the suite seeds the stopped database.
+  fixture = await launchVerificationServer(process.env, undefined, {
+    portRange: { from: 29_330, span: 80 },
+    instrumentationSource: "process.env.MURAGE_MEMCORE = '1';",
+  });
   await proveOwner();
 }
 afterAll(async () => { await fixture?.close(); });

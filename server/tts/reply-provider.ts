@@ -21,6 +21,7 @@ export interface ReplyProviderDeps {
   speech(): readonly VoiceEndpoint[];
   xai(): xai.XaiSpeechEndpoint | null;
   state: ReplyState;
+  voiceNotice?(botId?: string): SpeechPolicy["onFluxVoice"];
   /** The computer's own voice, or null where it has none (Linux). Read from this machine unless a test stands in for it. */
   computer?(): ((text: string) => Promise<eleven.Clip>) | null;
 }
@@ -32,7 +33,7 @@ export class ReplyProvider {
   private readonly prepared = new WeakSet<PreparedReply>();
   private readonly deps: ReplyProviderDeps;
   constructor(deps: ReplyProviderDeps) { this.deps = deps; }
-  resolve(target: ReplyVoiceTarget): ReplyPlan {
+  resolve(target: ReplyVoiceTarget & { botId?: string }): ReplyPlan {
     const cfg = this.deps.config(), routes = this.deps.speech();
     const provider = target.voiceProvider ?? cfg.tts?.provider ?? (cfg.tts?.key ? "elevenlabs" : routes.length ? "flux" : "elevenlabs");
     if (provider === "system") throw new SpeechRefusal(409, "hosted_voice_required");
@@ -56,6 +57,7 @@ export class ReplyProvider {
       invoke = (text, policy) => xai.synthesizeClip(text, selectedVoice, own, true, fetch, policy);
     } else {
       voice ??= hosted ? "eve" : "marin";
+      if (hosted && provider === "flux") voice = flux.replacementVoice(voice)?.id ?? voice;
       let selected: VoiceEndpoint | undefined;
       if (provider === "xai" || xai.isXaiVoice(voice)) {
         if (!xai.isXaiVoice(voice)) throw new SpeechRefusal(409, "hosted_voice_required");
@@ -74,7 +76,7 @@ export class ReplyProvider {
       } else {
         key = endpoint.key.trim(); binding = endpoint.via as "flux" | "openai";
         identity = [binding, endpoint.baseUrl, endpoint.model, selectedVoice];
-        invoke = (text, policy) => flux.synthesizeClip(text, selectedVoice, endpoint, true, fetch, undefined, policy);
+        invoke = (text, policy) => flux.synthesizeClip(text, selectedVoice, endpoint, true, fetch, undefined, { ...policy, onFluxVoice: this.deps.voiceNotice?.(target.botId) });
       }
     }
     // Only the opaque random account id leaves this module. A credential fingerprint

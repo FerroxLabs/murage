@@ -99,10 +99,16 @@ beforeAll(async () => {
         const adapter = instance.adapter, send = adapter.sendTurn.bind(adapter), stop = adapter.interruptTurn.bind(adapter);
         adapter.sendTurn = async turn => {
           fs.writeFileSync(file('asked-' + turn.threadId), '');
-          return send(turn);
+          if (driver.driverKind !== 'claudeAgent') return send(turn);
+          return send({ ...turn, onEngineWrite() {
+            turn.onEngineWrite?.();
+            fs.writeFileSync(file('submitted-' + turn.threadId), '');
+          } });
         };
         adapter.interruptTurn = async (threadId, turnId) => {
-          const answer = await stop(threadId, turnId);
+          const stopped = stop(threadId, turnId);
+          fs.writeFileSync(file('interrupting-' + threadId), '');
+          const answer = await stopped;
           if (driver.driverKind === 'codex' && fs.existsSync(file('unsure-' + threadId))) throw new Error('codex shutdown is still pending; the process remains owned');
           return fs.existsSync(file('unsure-' + threadId)) ? { closeConfirmed: false, reason: 'timeout' } : answer;
         };
@@ -112,7 +118,7 @@ beforeAll(async () => {
   ` });
   headers = { "x-murage-surface": "desktop", "x-murage-surface-secret": (await api("GET", "/api/desktop-secret")).body.secret };
   const engines = (await api("GET", "/api/instances")).body.instances as any[];
-  await Promise.all(ENGINES.flatMap(engine => (["chat", "room"] as const).map(async place => {
+  const run = async (engine: string, place: "chat" | "room") => {
     for (const when of CASES) {
       if (when === "retry pause" && !pauses(engine, place)) continue;
       const row: Row = { engine, place, when, stop: "", free: false, next: false, note: "" };
@@ -120,7 +126,10 @@ beforeAll(async () => {
       try { await play(row, engines); } catch (error) { row.note += ` ${String(error).slice(0, 300)}`; }
       finally { release(engine, place); rmSync(file(`start-${engine}-${place}`), { force: true }); }
     }
-  })));
+  };
+  // Claude's real tool relays share the runner with every fake engine.
+  await Promise.all((["chat", "room"] as const).map(place => run("claudeAgent", place)));
+  await Promise.all(ENGINES.filter(engine => engine !== "claudeAgent").flatMap(engine => (["chat", "room"] as const).map(place => run(engine, place))));
 }, 600_000);
 afterAll(async () => { await fixture?.close(); provider?.closeAllConnections(); await new Promise(resolve => provider ? provider.close(resolve) : resolve(null)); });
 
@@ -136,7 +145,7 @@ const release = (engine: string, place: string) => {
 async function play(row: Row, engines: any[]) {
   const { engine, place, when } = row;
   const instance = `x-${engine}-${place}`;
-  const model = engines.find(entry => entry.instanceId === `${instance}`)?.models?.options?.[0]?.id ?? "fixture-1";
+  const model = engines.find(entry => entry.instanceId === `${instance}`)?.models?.options?.[0]?.id ?? (engine === "hermesAgent" ? "hermes-default" : "fixture-1");
   const made = await api("POST", "/api/bots", { name: `${engine} ${place} ${CASES.indexOf(when as any)}`, modelSelection: { instanceId: instance, model } });
   if (made.status !== 201) throw new Error(`bot ${JSON.stringify(made.body)}`);
   const bot = made.body.bot;
@@ -174,29 +183,44 @@ async function play(row: Row, engines: any[]) {
   else if (when !== "at once") {
     if (!await until(asked, 20_000)) throw new Error("engine never asked");
     if (when === "before the process") { if (engine !== "openai-compat") await until(() => existsSync(starting), 10_000); }
-    else {
+    else if (engine === "claudeAgent") {
+      if (!await until(() => existsSync(file(`submitted-${threadId}`)), 10_000)) throw new Error("Claude never got the held message");
+    } else {
       if (engine === "openai-compat") await until(() => held[place]!.length > 0, 10_000); else await until(() => processes(`${engine}-${place}`).length > 0, 10_000);
       await sleep(1_500);
     }
   }
   if (when === "after it died") {
     if (engine === "openai-compat") for (const response of held[place]!.splice(0)) response.destroy(); else for (const id of processes(`${engine}-${place}`)) process.kill(id, "SIGKILL");
+    if (engine === "claudeAgent" && !await until(quiet, 12_000)) throw new Error("the server did not settle the dead engine");
   }
+  let answered = false;
   const pressing = api("POST", `${base}/interrupt`, { threadId });
-  if (when === "before the process") { if (engine !== "openai-compat" && !existsSync(starting)) row.note += " the start was not held"; await sleep(300); rmSync(start, { force: true }); }
+  const markAnswered = () => { answered = true; };
+  void pressing.then(markAnswered, markAnswered);
+  if (when === "before the process") {
+    if (engine !== "openai-compat" && !existsSync(starting)) row.note += " the start was not held";
+    const interrupted = await until(() => answered || existsSync(file(`interrupting-${threadId}`)), 10_000);
+    rmSync(start, { force: true });
+    if (!interrupted) row.note += " Stop never reached the held start";
+  }
   const answer = await pressing;
   row.stop = `${answer.status}${answer.body?.code ? ` ${answer.body.code}` : ""}${answer.body?.unconfirmed ? " unconfirmed" : ""}${answer.body?.stopped === false ? " not-running" : ""}`;
   held[place]!.splice(0).forEach(response => response.destroy());
   row.free = await until(quiet, 12_000);
   rmSync(file(`unsure-${threadId}`), { force: true });
   if (!row.free) { const again = await api("POST", `${base}/interrupt`, { threadId }); row.note += ` second-stop=${again.status} ${again.body?.code ?? ""}`; row.note += ` free-after-second=${await until(quiet, 6_000)}`; }
-  release(engine, place); if (engine === "claudeAgent") rmSync(file(`gone-${place}`), { force: true }); await sleep(100);
+  release(engine, place); if (engine === "claudeAgent") rmSync(file(`gone-${place}`), { force: true }); else await sleep(100);
   const was = Math.max(before, await replies());
   let next = await say("hello again");
-  const closed = async () => (await messages()).slice(-2).some(message => / closed before it /.test(message.tool?.name ?? ""));
+  const closed = async () => {
+    const transcript = await messages();
+    const sentAt = transcript.findLastIndex(message => message.role === "user" && message.text === "hello again");
+    return sentAt >= 0 && transcript.slice(sentAt + 1).some(message => / closed before it /.test(message.tool?.name ?? ""));
+  };
   row.next = next.status === 202 && await until(async () => await replies() > was || await closed(), 40_000) && await replies() > was;
-  // the kill can also take the engine that was already warming up for this message: the chat says so and the owner sends again
-  if (!row.next && when === "after it died" && await closed()) { await until(quiet, 8_000); next = await say("hello once more"); row.next = next.status === 202 && await until(async () => await replies() > was, 40_000); }
+  // The other engines can lose the process that was warming for the next message too.
+  if (!row.next && when === "after it died" && engine !== "claudeAgent" && await closed()) { await until(quiet, 8_000); next = await say("hello once more"); row.next = next.status === 202 && await until(async () => await replies() > was, 40_000); }
   if (!row.next) row.note += ` next=${next.status} ${JSON.stringify((await messages()).slice(-3).map(m => m.text ?? m.tool?.name))}`;
   await until(quiet, 8_000);
 }

@@ -80,6 +80,8 @@ describe("c26: the bot's Always allow in the owner's own scheduled routine", () 
     base = `http://127.0.0.1:${port}`;
     chmodSync(FAKE_CLI, 0o755);
     home = makeTestHome("murage-c26-granted-");
+    const target = join(home, "Documents", "old").replaceAll("'", "''");
+    const command = process.platform === "win32" ? `Remove-Item -Recurse -Force -LiteralPath '${target}'` : DELETE_OUTSIDE;
     expect(() => assertSafeToWipe(home)).not.toThrow();
     mkdirSync(join(home, ".murage"), { recursive: true });
     writeFileSync(join(home, ".murage", "config.json"), JSON.stringify({
@@ -87,7 +89,7 @@ describe("c26: the bot's Always allow in the owner's own scheduled routine", () 
       instances: {
         deleter: {
           driver: "grokAgent",
-          environment: sessionBoundAcpPermissionEnvironment({ FAKE_ACP_MODE: "permission", FAKE_ACP_PERMISSION_COMMAND: DELETE_OUTSIDE }),
+          environment: sessionBoundAcpPermissionEnvironment({ FAKE_ACP_MODE: "permission", FAKE_ACP_PERMISSION_COMMAND: command }),
           config: { cli: FAKE_CLI, fullAuto: false },
         },
       },
@@ -106,6 +108,7 @@ describe("c26: the bot's Always allow in the owner's own scheduled routine", () 
       },
       stdio: ["ignore", "pipe", "pipe", "ipc"],
     });
+    child.stdout!.resume(); // unread, a full pipe stops the server on Windows
     child.stderr!.on("data", (c) => (stderr += c));
     const deadline = Date.now() + 20_000;
     for (;;) {

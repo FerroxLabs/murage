@@ -8,6 +8,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import * as ts from "typescript";
 import { describe, expect, it, vi } from "vitest";
 import { RailDoors, needsDoorName } from "./RailDoors";
 import { doorForView } from "./shell-nav";
@@ -44,6 +45,7 @@ describe("RailDoors", () => {
     const markup = html();
     expect(markup).toContain('aria-label="Needs you, 3 waiting"');
     expect(markup).toMatch(/<span aria-hidden="true" data-needs-you-count[^>]*>3<\/span>/);
+    expect(needsDoorName(0, true)).toBe("Needs you, may be out of date");
     expect(needsDoorName(0, false)).toBe("Needs you, nothing waiting");
     expect(needsDoorName(undefined, false)).toBe("Needs you: details not yet available");
     expect(needsDoorName(2, true)).toBe("Needs you, 2 waiting, may be out of date");
@@ -73,15 +75,36 @@ describe("RailDoors", () => {
 describe("the shell wiring", () => {
   const app = read("../../App.tsx");
   const sidebar = read("../Sidebar.tsx");
-  const sidebarWiring = /<Sidebar\s+(?:onLayoutChange=\{onSidebarLayout\}\s+)?(?:homeSlot=\{[^{}]*\}\s+onManagePlan=\{[^{}]*\}\s+)?needs=\{needs\}\s+health=\{health\}/;
+  const sidebarWiring = (source: string) => {
+    const file = ts.createSourceFile("App.tsx", source, ts.ScriptTarget.Latest);
+    function find(node: ts.Node): true | undefined {
+      if ((ts.isJsxSelfClosingElement(node) || ts.isJsxOpeningElement(node)) && node.tagName.getText(file) === "Sidebar") {
+        const props = new Map(node.attributes.properties.filter(ts.isJsxAttribute)
+          .map(prop => [prop.name.getText(file), prop.initializer]));
+        const bound = (name: string, value = name) => {
+          const expression = props.get(name);
+          return expression && ts.isJsxExpression(expression) && expression.expression?.getText(file) === value;
+        };
+        // The home chip and its plan button come together or not at all.
+        const paired = props.has("homeSlot") === props.has("onManagePlan");
+        if (paired && bound("needs") && bound("health") && (!props.has("onLayoutChange") || bound("onLayoutChange", "onSidebarLayout"))) return true;
+      }
+      return ts.forEachChild(node, find);
+    }
+    return find(file) === true;
+  };
   it("keeps the rail on every view, Routines included", () => {
     expect(app).not.toContain("calendarFocus");
-    expect(app).toMatch(sidebarWiring);
+    expect(sidebarWiring(app)).toBe(true);
     expect(app).toContain("useBotListDrawer(true)");
   });
   it("accepts the layout callback while still requiring both rail data bindings", () => {
-    expect("<Sidebar onLayoutChange={onSidebarLayout} needs={needs} health={health} />").toMatch(sidebarWiring);
-    expect("<Sidebar needs={needs} health={health} />").toMatch(sidebarWiring);
+    expect(sidebarWiring("<Sidebar onLayoutChange={onSidebarLayout} needs={needs} health={health} />")).toBe(true);
+    expect(sidebarWiring("<Sidebar health={health} setupReady={ready} needs={needs} />")).toBe(true);
+    expect(sidebarWiring("<Sidebar homeSlot={slot} onManagePlan={manage} needs={needs} health={health} />")).toBe(true);
+    expect(sidebarWiring("<Sidebar homeSlot={slot} needs={needs} health={health} />")).toBe(false);
+    expect(sidebarWiring("<Sidebar onManagePlan={manage} needs={needs} health={health} />")).toBe(false);
+    expect(sidebarWiring("<Sidebar onLayoutChange={other} needs={needs} health={health} />")).toBe(false);
     for (const props of [
       "health={health}",
       "needs={needs}",
@@ -89,7 +112,7 @@ describe("the shell wiring", () => {
       "needs={needs} health={other}",
       "/> <Other needs={needs} health={health}",
     ]) {
-      expect(`<Sidebar onLayoutChange={onSidebarLayout} ${props} />`).not.toMatch(sidebarWiring);
+      expect(sidebarWiring(`<Sidebar onLayoutChange={onSidebarLayout} ${props} />`)).toBe(false);
     }
   });
   it("renders Today, Needs you and Health in the main slot, the offline band, Undo and the phone tabs", () => {

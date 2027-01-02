@@ -9,13 +9,14 @@
 import { useState, type ReactNode } from "react";
 import { api, type Bot, type InstanceInfo } from "@/state/store";
 import { t } from "@/lib/i18n";
+import { canRecommendModel } from "../../../shared/local-models.ts";
 import { payerOf } from "@/lib/provider-model-picker";
 import { FluxKeyCard } from "../FluxKeyCard";
 
 const fuigoEngines = (instances: readonly InstanceInfo[]) => instances.filter((instance) => instance.driverKind === "fuigoAgent"
-  && instance.enabled !== false && instance.snapshot.state === "available" && Boolean(instance.models.default || instance.models.options[0]?.id));
+  && instance.enabled !== false && instance.snapshot.state === "available" && canRecommendModel(instance.models));
 
-/** The one Fuigo engine that can answer now, by the same rule the server's engine pass uses (a named default or a first listed model). */
+/** The one Fuigo engine that can answer now, with a usable default or first listed model. */
 export function usableFuigo(instances: readonly InstanceInfo[]): InstanceInfo | undefined {
   const fuigo = fuigoEngines(instances);
   return fuigo.length === 1 ? fuigo[0] : undefined;
@@ -44,8 +45,8 @@ export function wallLead(bot: Pick<Bot, "modelSelection">, instances: readonly I
 export const PRIMARY_BUTTON = "inline-flex items-center justify-center gap-2 rounded-lg bg-accent px-3 py-2 text-[12.5px] font-semibold text-white hover:brightness-110 disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus";
 
 /** The tap's request: the revision the card was drawn with and the chat it was drawn in. */
-export function fuigoTapRequest(bot: Pick<Bot, "id" | "threadId" | "engineRev">): [string, { method: "POST"; body: string }] {
-  return [`/api/bots/${bot.id}/use-fuigo`, { method: "POST", body: JSON.stringify({ engineRev: bot.engineRev ?? 0, threadId: bot.threadId }) }];
+export function fuigoTapRequest(bot: Pick<Bot, "id" | "threadId" | "engineRev">, fluxAuto?: true): [string, { method: "POST"; body: string }] {
+  return [`/api/bots/${bot.id}/use-fuigo`, { method: "POST", body: JSON.stringify({ engineRev: bot.engineRev ?? 0, threadId: bot.threadId, fluxAuto }) }];
 }
 
 /** One press of the tap. Answers the note the card shows: empty when the move landed, else the server's words (a 409 "This bot's

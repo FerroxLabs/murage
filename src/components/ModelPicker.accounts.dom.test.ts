@@ -290,6 +290,20 @@ it("a kept model stands at the top of its account and is remembered", async () =
   expect(fixture.dispatch).not.toHaveBeenCalled();
 });
 
+it("at phone width Escape clears the search before closing the sheet", async () => {
+  vi.stubGlobal("matchMedia", () => ({ matches: true, addEventListener() {}, removeEventListener() {} }));
+  await open(botOn({ instanceId: "fuigo", model: "flux-auto" }));
+  const search = () => $<HTMLInputElement>('[data-phone-sheet] input[type="search"]');
+  search()!.focus();
+  await type("opus");
+  expect(search()?.value).toBe("opus");
+  await key("Escape");
+  expect(search()?.value).toBe("");
+  await key("Escape");
+  expect($("[data-phone-sheet]")).toBeNull();
+  expect(fixture.dispatch).not.toHaveBeenCalled();
+});
+
 it("on a phone it is the sheet: one engine open at a time, the exact Flux models in place, and where a phone cannot sign in it says where", async () => {
   const grok = { ...engine("grok", "grokAgent", "Grok", ["grok-4.7"]), snapshot: { state: "available", authenticated: false } };
   await open(botOn({ instanceId: "fuigo", model: "flux-auto" }), [fuigo, claude, grok], { hideTrigger: true });
@@ -555,4 +569,18 @@ it("OpenClaw explains its access before a pick, even on a named agent", async ()
   expect(document.body.textContent).toContain("Murage can't yet check");
   await type("openclaw-default");
   expect($("[data-model-choice]")?.textContent).toContain("Works only with No limits");
+});
+
+it("shows the version warning instead of suggesting a level that cannot work", async () => {
+  const versionNote = "OpenClaw cannot run this turn with your folder restrictions.";
+  const agent = engine("desk", "openclawAgent", "Desk", ["openclaw-default"], { versionNote });
+  await open(botOn({ instanceId: "claude", model: "claude-opus-5-5" }), [fuigo, claude, agent]);
+  const entry = account("engine:desk");
+  expect.soft(entry?.textContent).toContain(versionNote);
+  expect.soft(entry?.textContent).not.toContain("Works only with No limits");
+  await press(entry);
+  await type("openclaw-default");
+  const choice = $("[data-model-choice]");
+  expect.soft(choice?.textContent).toContain(versionNote);
+  expect(choice?.textContent).not.toContain("Works only with No limits");
 });

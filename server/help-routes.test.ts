@@ -78,6 +78,14 @@ describe.skipIf(process.platform === "win32")("GET /api/help/search on a booted 
   }, 60000);
   afterAll(async () => { await fixture?.close(); });
 
+  it("directs a new project owner to Main", async () => {
+    expect((await texts("create project what is it for starts with")).join("\n")).toContain("Start in Main");
+  });
+
+  it("tells an upgraded project owner where to find an enabled old board", async () => {
+    expect((await texts("goals boards 1.0.25 project")).join("\n")).toContain("Project settings → Advanced → Board");
+  });
+
   it("never answers the Forget draft claim", async () => {
     expect((await texts("forget means gone")).filter((t) => /forget means gone/i.test(t))).toEqual([]);
   });

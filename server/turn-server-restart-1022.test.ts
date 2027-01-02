@@ -236,7 +236,7 @@ describe.skipIf(process.platform === "win32")("an owner turn started while the s
           // "two-send-stop": the owner presses Stop (the real route, from the test) while the second send waits; the close begins once its row is marked
           if(arm('two-send-stop')){
             fs.writeFileSync(path.join(dir,'${INSTANCE}-two-second-waiting'),threadId);
-            while(!sendStore.pending(threadId).some(r=>r.status==='sending'&&r.stopped))await new Promise(resolve=>setTimeout(resolve,5));
+            while(!sendStore.pending(threadId).some(r=>(r.status==='sending'||r.status==='refused')&&r.stopped))await new Promise(resolve=>setTimeout(resolve,5));
             console.warn('[fixture] the owner pressed Stop while the second send waited');
           }
           keepThrows=twoSend==='keep';
@@ -279,6 +279,17 @@ describe.skipIf(process.platform === "win32")("an owner turn started while the s
     return bot;
   };
   const idle = (bot: { id: string; threadId: string }) => expect.poll(async () => (await api("GET", `/api/bots/${bot.id}/tasks/${bot.threadId}`)).task?.busy === true, { timeout: 15_000 }).toBe(false);
+  const openQuestion = async (bot: { id: string; threadId: string }, questionId: string) => {
+    // A legacy text question still needs a row on the live branch for the send to relist it.
+    const questionRow = (await lines(bot.threadId)).find(message => message.role === "bot" && message.text === "Hello from late");
+    expect(questionRow).toBeDefined();
+    const db = new DatabaseSync(join(fixture.info.dataDir, "messages.db"));
+    try {
+      db.exec("PRAGMA busy_timeout=10000");
+      db.prepare("INSERT INTO approval_records(id,source_kind,thread_id,request_key,request_id,bot_id,actor_kind,actor_via,level,why,evidence,registration_hash,deny_rev,input_hash,action_hash,chat_message_id,state,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
+        .run(questionId, "engine", bot.threadId, `${questionId}-key`, `${questionId}-request`, bot.id, "owner", "owner-typed", "unlimited", "question", JSON.stringify({ action: { question: "Which colour?", options: ["Red", "Blue"] } }), "h", "[]", "i", "a", questionRow.id, "open", Date.now());
+    } finally { db.close(); }
+  };
   /** The closing server ends, the next one starts on the same data folder, and what the owner then reads on the thread. */
   const afterRestart = async (threadId: string, closing: VerificationServer["child"], closingLog: string, sent: { status: number; body: any }, expectedReplies = 2) => {
     for (let waited = 0; waited < 20_000 && !exited(closing); waited += 50) await sleep(50);
@@ -304,12 +315,12 @@ describe.skipIf(process.platform === "win32")("an owner turn started while the s
     };
   };
   /** One answered turn, then the owner's send with the close armed at `moment` (`before` runs on the idle thread right before the send). */
-  const sendAsServerCloses = async (name: string, moment: "prepared" | "rebuilding" | "rebuilding-now" | "arriving" | "admitting" | "arriving-sealed" | "arriving-cancelled" | "arriving-repeat", before?: (bot: { id: string; threadId: string }) => void) => {
+  const sendAsServerCloses = async (name: string, moment: "prepared" | "rebuilding" | "rebuilding-now" | "arriving" | "admitting" | "arriving-sealed" | "arriving-cancelled" | "arriving-repeat", before?: (bot: { id: string; threadId: string }) => void | Promise<void>) => {
     const bot = await newBot(name, moment.startsWith("rebuilding") ? FENCED : INSTANCE);
     await api("POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: "an earlier question" });
     await expect.poll(() => replies(bot.threadId), { timeout: 60_000 }).toBe(1);
     await idle(bot);
-    before?.(bot);
+    if (before) await before(bot);
     const closing = fixture.child, closingLog = fixture.info.logPath;
     rmSync(file("closed-at"), { force: true });
     writeFileSync(file(`arm-${moment}`), "");
@@ -375,16 +386,11 @@ describe.skipIf(process.platform === "win32")("an owner turn started while the s
     // v6a / 1.0.24 (INHERITED): 503 notRecorded for a kept send the next server still runs. 1.0.25 q1025-cut5: the close drain seals messages.db
     // only once this send (its relist included) is answered, so the relist reads an open database and the receipt is wired before the seal.
     // SERVER-RESTART:arriving-sealed-question (963b6f72f1: routeDecisionQuestion's relistQuestions read messages.db after the seal and threw DATABASE_SHUTDOWN: 500, and a retry without a sendId ran the message twice)
-    const openQuestion = (bot: { id: string; threadId: string }) => {
-      const db = new DatabaseSync(join(fixture.info.dataDir, "messages.db"));
-      try {
-        db.exec("PRAGMA busy_timeout=10000");
-        db.prepare("INSERT INTO approval_records(id,source_kind,thread_id,request_key,request_id,bot_id,actor_kind,actor_via,level,why,evidence,registration_hash,deny_rev,input_hash,action_hash,chat_message_id,state,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
-          .run("question-open-1", "engine", bot.threadId, "question-key-1", "question-request-1", bot.id, "owner", "owner-typed", "unlimited", "question", JSON.stringify({ action: { question: "Which colour?", options: ["Red", "Blue"] } }), "h", "[]", "i", "a", "question-message-1", "open", Date.now());
-      } finally { db.close(); }
+    const armRelistClose = async (bot: { id: string; threadId: string }) => {
+      await openQuestion(bot, "question-open-1");
       writeFileSync(file("arm-relist-close"), "");
     };
-    expect(outcome(await sendAsServerCloses("Server restart late sealed question", "arriving-sealed", openQuestion))).toEqual({ ...KEPT, keptAt: "send", ...sentAndForced, forced: ["[fixture] the relist of the open question runs as the server closes (sealed: false)", "[fixture] the send was answered 202 (sealed: false)", "[fixture] the arriving start goes on after the seal: true"] });
+    expect(outcome(await sendAsServerCloses("Server restart late sealed question", "arriving-sealed", armRelistClose))).toEqual({ ...KEPT, keptAt: "send", ...sentAndForced, forced: ["[fixture] the relist of the open question runs as the server closes (sealed: false)", "[fixture] the send was answered 202 (sealed: false)", "[fixture] the arriving start goes on after the seal: true"] });
   }, 240_000);
 
   it("SERVER-RESTART-LATE-SEALED-CANCELLED: the owner's cancel of the kept row commits after the keep, before the seal: the send keeps its 202 queued, the cancel commits, and the next server does not run it", async () => {
@@ -463,12 +469,12 @@ describe.skipIf(process.platform === "win32")("an owner turn started while the s
       .toEqual({ second: SECOND_SAVED, ownerLines: 1, handedAfterRestart: 2, replies: 2, failureRows: [] });
   }, 240_000);
 
-  it("SERVER-RESTART-TWO-SEND-STOPPED: the same two sends, the owner pressing Stop while the second waits: the second is decided during the close but keeps today's 503 notRecorded, never the saved 202 (the next start holds a stopped row as a refused chip and never runs it)", async () => {
+  it("SERVER-RESTART-TWO-SEND-STOPPED: the same two sends, the owner pressing Stop while the second waits: the second is held at the press and answered 202 as every held message is, never as saved for the restart, and the next start never runs it", async () => {
     // MAIN-RULING q1025-lateseal (B): the S-e condition is !dispatched AND not stopped AND sealed (send-store markStopped; recover refuses it notConfirmed).
     // 6b08086c00: the second send is answered 202 savedForRestart, though the next server never runs it.
     const result = await twoSendsAsServerCloses("Server restart two sends stopped", "two-send-keep-throws", {}, true);
     expect({ second: result.second, forced: result.forced.filter(line => line.startsWith("[fixture] the owner pressed Stop")), ownerLines: result.ownerLines, handedAfterRestart: result.handedAfterRestart }, JSON.stringify(result))
-      .toEqual({ second: { status: 503, queued: false, noticeCode: "notRecorded" }, forced: ["[fixture] the owner pressed Stop while the second send waited"], ownerLines: 0, handedAfterRestart: 1 });
+      .toEqual({ second: { status: 202, queued: true, noticeCode: undefined }, forced: ["[fixture] the owner pressed Stop while the second send waited"], ownerLines: 0, handedAfterRestart: 1 });
   }, 240_000);
 
   it("SERVER-RESTART-DISPATCHED-SEALED: a send already marked dispatched whose start meets the sealed messages.db keeps today's refusal (503 notRecorded), never the saved 202, and the next server does not run it", async () => {
@@ -508,12 +514,7 @@ describe.skipIf(process.platform === "win32")("an owner turn started while the s
     await api("POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: "an earlier question" });
     await expect.poll(() => replies(bot.threadId), { timeout: 60_000 }).toBe(1);
     await idle(bot);
-    const db = new DatabaseSync(join(fixture.info.dataDir, "messages.db"));
-    try {
-      db.exec("PRAGMA busy_timeout=10000");
-      db.prepare("INSERT INTO approval_records(id,source_kind,thread_id,request_key,request_id,bot_id,actor_kind,actor_via,level,why,evidence,registration_hash,deny_rev,input_hash,action_hash,chat_message_id,state,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
-        .run(questionId, "engine", bot.threadId, `${questionId}-key`, `${questionId}-request`, bot.id, "owner", "owner-typed", "unlimited", "question", JSON.stringify({ action: { question: "Which colour?", options: ["Red", "Blue"] } }), "h", "[]", "i", "a", `${questionId}-message`, "open", Date.now());
-    } finally { db.close(); }
+    await openQuestion(bot, questionId);
     rmSync(file("relist-thrown"), { force: true });
     writeFileSync(file("arm-relist-throws"), "");
     const sent = await raw("POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, ...send });

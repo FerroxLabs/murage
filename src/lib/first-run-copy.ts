@@ -567,6 +567,7 @@ export const FIRST_RUN_COPY = {
       unfinishedHeading: "Sign in to Flux Router",
       tryAgain: "Try again",
       signedIn: "Signed in. Flux Router is connected.",
+      memory: "Murage saves private chats to Flux only if you turn on memory in both Murage and your Flux account.",
       signedInKey: "Your key is locked away on this computer.",
       signedInNext: "Next, your first job.",
       dismiss: "Not now",
@@ -935,14 +936,12 @@ export const FIRST_RUN_COPY = {
        */
       morning: {
         /** §1.7, the routine offer, one line and two buttons. */
-        heading: "Would you like one of these every weekday at 8?",
-        yes: "Yes, every weekday at 8",
+        heading: "Would you like one of these every day at 8?",
+        yes: "Yes, every day at 8",
         no: "Not now",
-        /** "Morning brief saved. Next run tomorrow at 8:00 am." The day is
-         *  worked out from today, because a Friday's next weekday is Monday. */
         savedPrefix: "Morning brief saved. Next run",
         bodyPrefix: "Built at",
-        bodyTail: "on weekdays and waiting here when you open this computer. It never goes to your inbox.",
+        bodyTail: "every day and waiting here when you open this computer. It never goes to your inbox.",
         /**
          * THE PART THE BUTTON WAS DOING WITHOUT SAYING SO.
          *
@@ -964,8 +963,8 @@ export const FIRST_RUN_COPY = {
          * rule is absolute. What they are owed is the fact.
          */
         bodyNow: "I will build the first one now so you can see what arrives.",
-        buttonTail: ", weekdays",
-        takenPrefix: "Set. Weekdays at",
+        buttonTail: ", every day",
+        takenPrefix: "Set. Every day at",
         takenNow: "The first one is building now.",
         working: "Setting it up",
         failure: "That did not go through. Ask me again whenever you like.",
@@ -1556,37 +1555,14 @@ export function briefButtonLabel(time: string): string {
 /** The time the first-run brief runs. §1.6 to §1.8 say "every morning at 8"
  *  on the row, the offer and the confirmation, so the request says 08:00 too
  *  (POST /api/setup/routine takes the time it is sent). */
-export const FIRST_RUN_BRIEF_TIME = "08:00";
+export { BRIEF_TIME as FIRST_RUN_BRIEF_TIME } from "../../shared/day-watch-offer.ts";
 
-const WEEKDAY_NAMES = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"] as const;
-
-/**
- * "Morning brief saved. Next run tomorrow at 8:00 am." (§1.7)
- *
- * The routine runs on weekdays at `time`, so the line names the run the
- * scheduler will really make: "today" before the hour on a weekday,
- * "tomorrow" when that is a weekday, otherwise the weekday by name. `now` is the
- * owner's own clock, the same one the routine is scheduled against.
- */
 export function briefSavedLine(time: string, now: Date): string {
-  const words = FIRST_RUN_COPY.flow["do-it"].morning;
-  // The same walk the scheduler takes (server/routines.ts, next daily
-  // occurrence): the first weekday whose run time is still ahead of `now`, so
-  // a Friday save at 07:00 says "today", not Monday.
   const [hour, minute] = time.split(":").map(Number);
-  let ahead = 1;
-  for (let offset = 0; offset <= 7; offset++) {
-    const at = new Date(now);
-    at.setDate(at.getDate() + offset);
-    at.setHours(hour, minute, 0, 0);
-    const day = at.getDay();
-    if (at.getTime() > now.getTime() && day >= 1 && day <= 5) {
-      ahead = offset;
-      break;
-    }
-  }
-  const when = ahead === 0 ? "today" : ahead === 1 ? "tomorrow" : WEEKDAY_NAMES[(now.getDay() + ahead) % 7];
-  return `${words.savedPrefix} ${when} at ${clockLabel(time)}.`;
+  const at = new Date(now);
+  at.setHours(hour, minute, 0, 0);
+  const when = at > now ? "today" : "tomorrow";
+  return `${FIRST_RUN_COPY.flow["do-it"].morning.savedPrefix} ${when} at ${clockLabel(time)}.`;
 }
 
 /**

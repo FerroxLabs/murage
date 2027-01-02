@@ -254,6 +254,8 @@ export function startUpdater({ isMetered, beforeInstall = null, scheduleChecks =
   const handOff = HAND_OFF_TYPES.has(packageType);
   setState({ installMode: handOff ? "handoff" : "restart" });
   updaterCoordinator = createUpdaterCoordinator(autoUpdater, setState, {
+    // A failed check in the background goes back to idle, so its result travels beside the status.
+    onChecked: (lastCheckOk) => setState({ lastCheckOk }),
     nativeUpdater: autoUpdater.autoInstallOnAppQuit ? autoUpdater.nativeUpdater : null,
     handOffInstall: handOff ? handOffDownloadedPackage(packageType) : null,
     beforeInstall,

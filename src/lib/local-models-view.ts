@@ -248,9 +248,9 @@ export function nextActionFor(server: LocalServerView, model: LocalModelView): L
  */
 export function engineLocalLine(driver: string): string {
   const support = localEngineSupport(driver);
-  if (support === "tools") return `Works with ${LOCAL_MODELS_TITLE.toLowerCase()}. Manage them under Models → ${LOCAL_MODELS_TITLE}`;
+  if (support === "tools") return `Works with ${LOCAL_MODELS_TITLE.toLowerCase()}. Manage them in Settings, ${LOCAL_MODELS_TITLE}`;
   // openai-compat sends tools to local models too (1.0.9) and lists every
   // model, tested or not; one that refuses tools still chats.
-  if (support === "any-model") return `Works with ${LOCAL_MODELS_TITLE.toLowerCase()}, tools included. Manage them under Models → ${LOCAL_MODELS_TITLE}`;
+  if (support === "any-model") return `Works with ${LOCAL_MODELS_TITLE.toLowerCase()}, tools included. Manage them in Settings, ${LOCAL_MODELS_TITLE}`;
   return "";
 }

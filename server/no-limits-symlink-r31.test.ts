@@ -10,6 +10,7 @@ import { describe, protectedEvidence, wipeEvidence } from './decision/action.ts'
 import { hash } from './decision/bounds.ts';
 import { removeTempDirSync } from './testing/cleanup.ts';
 import { ordinaryBoundaries, symlinkCorpus } from './testing/no-limits-symlink-corpus.ts';
+import { fixtureLink, systemFolder } from './testing/platform-fixtures.ts';
 
 const capture = process.env.NLSYM_CAPTURE_BASE === '1';
 const snapshotPath = 'server/testing/fixtures/no-limits-symlink-full-base.json';
@@ -116,9 +117,9 @@ it.each(ordinaryBoundaries)('%s ordinary boundary stays RUN',(id,command)=>{
 
 // Additional owner wipe controls use fresh links and leave the frozen Full access
 // corpus and its base hashes intact. No command is executed by these tests.
-for(const target of ['/',homedir(),'/etc'])it.each([false,true])(`C3 recursive deletion through a link to ${target}, ordinary=%s`,ordinary=>{
+for(const target of ['/',homedir(),systemFolder])it.each([false,true])(`C3 recursive deletion through a link to ${target}, ordinary=%s`,ordinary=>{
  const root=fixture(undefined,true),destination=ordinary?join(root,'data'):target;
- symlinkSync(destination,join(root,'wipe-link'));
+ fixtureLink(destination,join(root,'wipe-link'),'dir');
  const command='rm -rf ./wipe-link/*',context={...owner,commandCwd:root,commandText:command};
  const verdict=autoVerdict(bot,'Bash',command,context);
  // MAIN RULING: REDESIGN-WIPE-NARROW §0 (Sean, 2026-11-13).
@@ -127,7 +128,7 @@ for(const target of ['/',homedir(),'/etc'])it.each([false,true])(`C3 recursive d
  const unlink='rm -f ./wipe-link';
  expect(autoVerdict(bot,'Bash',unlink,{...context,commandText:unlink}).approve).toBeTruthy();
 });
-it.each([['home',homedir(),'delete-home'],['root','/','delete-root'],['system','/etc','delete-system-folder']] as const)('R6 wipe-reader follows a traversed %s link but never confuses an ordinary linked write with a wipe',(_name,target,rule)=>{
+it.each([['home',homedir(),'delete-home'],['root','/','delete-root'],['system',systemFolder,'delete-system-folder']] as const)('R6 wipe-reader follows a traversed %s link but never confuses an ordinary linked write with a wipe',(_name,target,rule)=>{
  const root=mkdtempSync(join(tmpdir(),'nolim-wipe-link-'));roots.push(root);
  const link=join(root,'target');symlinkSync(target,link,'junction');
  const command=`rm -rf '${link}/'`;

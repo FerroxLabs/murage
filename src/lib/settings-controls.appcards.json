@@ -1024,7 +1024,7 @@
    }
   ],
   "companion.pairing::Status steps": "no-model-control",
-  "companion.pairing::Revoke {device}": [
+  "companion.pairing::Remove {device}": [
    {
     "dim": "kind",
     "shipped": "button",
@@ -1087,7 +1087,6 @@
     "spec": null
    }
   ],
-  "companion.computer::Local VM status and Re-check": "no-model-control",
   "companion.computer::Watch screen": "no-model-control",
   "companion.computer::Isolation: Shared / Per bot": "no-model-control",
   "companion.computer::Maximum per-bot desktops": "no-model-control",
@@ -1095,53 +1094,6 @@
   "companion.computer::Create Local VM / Start Local VM / Delete and recreate": "no-model-control",
   "companion.computer::Stop": "no-model-control",
   "companion.computer::Delete VM / Delete legacy shared VM": "no-model-control",
-  "companion.computer::Browser profile name (rename)": [
-   {
-    "dim": "kind",
-    "shipped": "text",
-    "spec": "list"
-   }
-  ],
-  "companion.computer::Delete browser profile": [
-   {
-    "dim": "kind",
-    "shipped": "button",
-    "spec": "list"
-   }
-  ],
-  "companion.computer::Refresh profiles": "no-model-control",
-  "companion.computer::Allow external browser tools": [
-   {
-    "dim": "kind",
-    "shipped": "switch",
-    "spec": "button"
-   },
-   {
-    "dim": "default",
-    "shipped": false,
-    "spec": null
-   }
-  ],
-  "companion.computer::Agent name": [
-   {
-    "dim": "kind",
-    "shipped": "text",
-    "spec": "button"
-   },
-   {
-    "dim": "default",
-    "shipped": "",
-    "spec": null
-   }
-  ],
-  "companion.computer::Browser profile (for pairing)": [
-   {
-    "dim": "kind",
-    "shipped": "select",
-    "spec": "button"
-   }
-  ],
-  "companion.computer::MCP configuration to add to the agent": "no-model-control",
   "backups.backups::Backups on": [
    {
     "dim": "default",
@@ -1345,7 +1297,56 @@
     "shipped": true,
     "spec": null
    }
-  ]
+  ],
+  "general.tips::Tips": "no-model-control",
+  "general.tips::Reset tips": "no-model-control",
+  "browser.profiles::Browser profile name (rename)": [
+   {
+    "dim": "kind",
+    "shipped": "text",
+    "spec": "list"
+   }
+  ],
+  "browser.profiles::Delete browser profile": [
+   {
+    "dim": "kind",
+    "shipped": "button",
+    "spec": "list"
+   }
+  ],
+  "browser.profiles::Refresh profiles": "no-model-control",
+  "browser.external::Allow external browser tools": [
+   {
+    "dim": "kind",
+    "shipped": "switch",
+    "spec": "button"
+   },
+   {
+    "dim": "default",
+    "shipped": false,
+    "spec": null
+   }
+  ],
+  "browser.external::Agent name": [
+   {
+    "dim": "kind",
+    "shipped": "text",
+    "spec": "button"
+   },
+   {
+    "dim": "default",
+    "shipped": "",
+    "spec": null
+   }
+  ],
+  "browser.external::Browser profile (for pairing)": [
+   {
+    "dim": "kind",
+    "shipped": "select",
+    "spec": "button"
+   }
+  ],
+  "browser.external::MCP configuration to add to the agent": "no-model-control"
  },
  "cards": {
   "general.profile": {
@@ -1605,15 +1606,15 @@
     {
      "control": "Keep running when the window closes",
      "kind": "switch",
-     "key": "Electron preferences keepRunning via window.muragebox.startup.update({keepRunning}) (main process, electron/background-lifecycle.mjs); unset = macOS true, else false",
-     "default": null,
-     "source": "src/components/StartupSettings.tsx:8; electron/background-lifecycle.mjs:3-8",
+     "key": "Electron preferences keepRunning via window.muragebox.startup.update({keepRunning}) (main process, electron/background-lifecycle.mjs); unset = on with tray or Dock",
+     "default": true,
+     "source": "src/components/StartupSettings.tsx:9; electron/background-lifecycle.mjs:3-8",
      "modelControl": null
     },
     {
      "control": "Start when I sign in",
      "kind": "switch",
-     "key": "OS login item via window.muragebox.startup.update({startAtLogin}); read from login.openAtLogin",
+     "key": "OS login item via window.muragebox.startup.update({startAtLogin}); read from login.openAtLogin, automatic on first enable or pairing",
      "default": false,
      "source": "src/components/StartupSettings.tsx:13",
      "modelControl": "start-at-login"
@@ -1727,7 +1728,16 @@
   },
   "botDefaults.file-display": {
    "home": "botDefaults.file-display",
-   "controls": [{ "control": "file-display", "kind": "choice", "key": "features.fileDisplay", "default": "summary", "source": "src/components/FileDisplayChoices.tsx", "modelControl": "file-display" }]
+   "controls": [
+    {
+     "control": "file-display",
+     "kind": "choice",
+     "key": "features.fileDisplay",
+     "default": "summary",
+     "source": "src/components/FileDisplayChoices.tsx",
+     "modelControl": "file-display"
+    }
+   ]
   },
   "botDefaults.tool-calls": {
    "home": "botDefaults.tool-calls",
@@ -2744,6 +2754,14 @@
      "default": null,
      "source": "src/components/ModelsSettings.tsx:~195-199",
      "modelControl": null
+    },
+    {
+     "control": "Saved connections and replacement",
+     "kind": "list",
+     "key": "ProviderConnectionMutation.update",
+     "default": null,
+     "source": "src/components/ModelsSettings.tsx",
+     "modelControl": "saved-keys"
     }
    ]
   },
@@ -3641,6 +3659,19 @@
     }
    ]
   },
+  "mcp.manual": {
+   "home": "mcp.manual",
+   "controls": [
+    {
+     "control": "Manual setup guidance",
+     "kind": "readout",
+     "key": "none (guidance)",
+     "default": null,
+     "source": "src/components/settings/pages/McpPage.tsx",
+     "modelControl": "guide"
+    }
+   ]
+  },
   "connections.mcp": {
    "home": "connections.mcp",
    "controls": [
@@ -4148,6 +4179,14 @@
      "default": true,
      "source": "src/components/SettingsModal.tsx:486",
      "modelControl": "on"
+    },
+    {
+     "control": "Can use your browser",
+     "kind": "switch",
+     "key": "bot.chrome via bot PATCH or browser-off POST",
+     "default": false,
+     "source": "src/components/BrowserGrantSwitches.tsx:38",
+     "modelControl": "bot-grant"
     }
    ]
   },
@@ -4243,7 +4282,7 @@
      "modelControl": "devices"
     },
     {
-     "control": "Revoke {device}",
+     "control": "Remove {device}",
      "kind": "button",
      "key": "muragebox.companion.revoke(deviceId)",
      "default": null,
@@ -4269,9 +4308,9 @@
     {
      "control": "Keep this computer awake while a phone is paired",
      "kind": "switch",
-     "key": "muragebox.companion.keepAwake(enabled)",
-     "default": false,
-     "source": "src/components/KeepAwakeOffer.tsx:15",
+     "key": "muragebox.companion.keepAwake(enabled) with a paired phone",
+     "default": "mains",
+     "source": "src/components/KeepAwakeOffer.tsx:16-24",
      "modelControl": null
     },
     {
@@ -4297,6 +4336,22 @@
      "default": null,
      "source": "src/components/CompanionSection.tsx:850",
      "modelControl": null
+    },
+    {
+     "control": "Download from the App Store",
+     "kind": "link",
+     "key": "none (opens the app store)",
+     "default": null,
+     "source": "src/components/PhonePage.tsx:79",
+     "modelControl": "store-apple"
+    },
+    {
+     "control": "Get it on Google Play",
+     "kind": "link",
+     "key": "none (opens the app store)",
+     "default": null,
+     "source": "src/components/PhonePage.tsx:79",
+     "modelControl": "store-google"
     }
    ]
   },
@@ -4410,20 +4465,12 @@
    "home": "computer.computer",
    "controls": [
     {
-     "control": "Default computer for new bots",
-     "kind": "choice",
-     "key": "PATCH /api/config {computer:{defaultForNewBots:\"off\"|\"this\"|\"vm\"|\"cloud\"}} (read at new-bot creation only)",
-     "default": "This computer",
-     "source": "src/components/DefaultComputerRow.tsx:44",
-     "modelControl": "default"
-    },
-    {
      "control": "Local VM status and Re-check",
      "kind": "button",
      "key": "GET /api/local-computer (read-only status)",
      "default": null,
      "source": "src/components/LocalComputerSection.tsx:257",
-     "modelControl": null
+     "modelControl": "vm-status"
     },
     {
      "control": "Watch screen",
@@ -4479,86 +4526,6 @@
      "key": "POST /api/local-computer/remove",
      "default": null,
      "source": "src/components/LocalComputerSection.tsx:416",
-     "modelControl": null
-    },
-    {
-     "control": "Browser profile name (rename)",
-     "kind": "text",
-     "key": "PATCH /api/config browserProfileReplacementPatch (config.browserProfiles[].name, max 40)",
-     "default": null,
-     "source": "src/components/SettingsModal.tsx:613",
-     "modelControl": "profiles"
-    },
-    {
-     "control": "Browser profiles list",
-     "kind": "list",
-     "key": "config.browserProfiles (read; used by bots via bot.browserProfile)",
-     "default": null,
-     "source": "src/components/SettingsModal.tsx:583",
-     "modelControl": "profiles"
-    },
-    {
-     "control": "Delete browser profile",
-     "kind": "button",
-     "key": "PATCH /api/config browserProfileReplacementPatch (removes profile, wipes partition)",
-     "default": null,
-     "source": "src/components/SettingsModal.tsx:643",
-     "modelControl": "profiles"
-    },
-    {
-     "control": "Refresh profiles",
-     "kind": "button",
-     "key": "GET /api/config",
-     "default": null,
-     "source": "src/components/SettingsModal.tsx:655",
-     "modelControl": null
-    },
-    {
-     "control": "Allow external browser tools",
-     "kind": "switch",
-     "key": "POST /api/browser-extension/clients {action:'enabled', enabled}",
-     "default": false,
-     "source": "src/components/BrowserExternalClients.tsx:27",
-     "modelControl": "external"
-    },
-    {
-     "control": "Agent name",
-     "kind": "text",
-     "key": "POST /api/browser-extension/clients {action:'pair', label}",
-     "default": "",
-     "source": "src/components/BrowserExternalClients.tsx:30",
-     "modelControl": "external"
-    },
-    {
-     "control": "Browser profile (for pairing)",
-     "kind": "select",
-     "key": "POST /api/browser-extension/clients {action:'pair', profileId}",
-     "default": null,
-     "source": "src/components/BrowserExternalClients.tsx:31",
-     "modelControl": "external"
-    },
-    {
-     "control": "Pair agent",
-     "kind": "button",
-     "key": "POST /api/browser-extension/clients {action:'pair', label, profileId}",
-     "default": null,
-     "source": "src/components/BrowserExternalClients.tsx:32",
-     "modelControl": "external"
-    },
-    {
-     "control": "Revoke {agent}",
-     "kind": "button",
-     "key": "POST /api/browser-extension/clients {action:'revoke', clientId}",
-     "default": null,
-     "source": "src/components/BrowserExternalClients.tsx:34",
-     "modelControl": "external"
-    },
-    {
-     "control": "MCP configuration to add to the agent",
-     "kind": "readout",
-     "key": "read-only (config returned by pair)",
-     "default": null,
-     "source": "src/components/BrowserExternalClients.tsx:36",
      "modelControl": null
     }
    ]
@@ -5270,6 +5237,431 @@
      "default": null,
      "source": "src/components/UsageSection.tsx:150",
      "modelControl": "by-routine"
+    }
+   ]
+  },
+  "models.flux": {
+   "home": "models.flux",
+   "controls": [
+    {
+     "control": "Replace Flux Router key",
+     "kind": "button",
+     "key": "FluxConnectionMutation.replace",
+     "default": null,
+     "source": "src/components/FluxRouterConnection.tsx",
+     "modelControl": "replace"
+    }
+   ]
+  },
+  "subscriptions.signin": {
+   "home": "models.accounts",
+   "controls": [
+    {
+     "control": "Sign in to a plan",
+     "kind": "button",
+     "key": "modelSignIn.start",
+     "default": null,
+     "source": "src/components/SubscriptionSignIn.tsx",
+     "modelControl": "plans"
+    }
+   ]
+  },
+  "whoPays.bots": {
+   "home": "models.accounts",
+   "controls": [
+    {
+     "control": "Accounts by bot",
+     "kind": "list",
+     "key": "bot.modelSelection (read only)",
+     "default": null,
+     "source": "src/components/settings/pages/WhoPaysPage.tsx",
+     "modelControl": "saved-keys"
+    }
+   ]
+  },
+  "general.tips": {
+   "home": "general.appearance",
+   "controls": [
+    {
+     "control": "Tips",
+     "kind": "switch",
+     "key": "localStorage murage.tips.level",
+     "default": "on",
+     "source": "src/components/settings/rows/GeneralRows.tsx",
+     "modelControl": null
+    },
+    {
+     "control": "Reset tips",
+     "kind": "button",
+     "key": "localStorage murage.tips.closed",
+     "default": null,
+     "source": "src/components/settings/rows/GeneralRows.tsx",
+     "modelControl": null
+    }
+   ]
+  },
+  "browser.extension": {
+   "home": "browser.extension",
+   "controls": [
+    {
+     "control": "Add Murage for Chrome",
+     "kind": "button",
+     "key": "POST /api/browser-extension/setup action=open-store",
+     "default": null,
+     "source": "src/components/settings/pages/ChromeSettingsCard.tsx:59",
+     "modelControl": "store"
+    },
+    {
+     "control": "Not now",
+     "kind": "button",
+     "key": "localStorage murage.settings.chrome=dismissed",
+     "default": null,
+     "source": "src/components/settings/pages/ChromeSettingsCard.tsx:94",
+     "modelControl": "dismiss"
+    },
+    {
+     "control": "I’ve added it",
+     "kind": "button",
+     "key": "localStorage murage.settings.chrome=added",
+     "default": null,
+     "source": "src/components/settings/pages/ChromeSettingsCard.tsx:61",
+     "modelControl": "added"
+    },
+    {
+     "control": "Browser to connect",
+     "kind": "select",
+     "key": "browser choice for this connection attempt",
+     "default": "chrome",
+     "source": "src/components/settings/pages/ChromeSettingsCard.tsx:72",
+     "modelControl": "browser"
+    },
+    {
+     "control": "Connect my browser",
+     "kind": "button",
+     "key": "POST /api/browser-extension/setup action=connect",
+     "default": null,
+     "source": "src/components/settings/pages/ChromeSettingsCard.tsx:108",
+     "modelControl": "connect"
+    },
+    {
+     "control": "Check connection",
+     "kind": "button",
+     "key": "GET /api/browser-extension/setup",
+     "default": null,
+     "source": "src/components/settings/pages/ChromeSettingsCard.tsx:76",
+     "modelControl": "check"
+    }
+   ]
+  },
+  "browser.bot-options": {
+   "home": "browser.bot-options",
+   "controls": [
+    {
+     "control": "Choose a bot",
+     "kind": "select",
+     "key": "none (page selection)",
+     "default": null,
+     "source": "src/components/settings/pages/BrowserPage.tsx:27",
+     "modelControl": "bot"
+    },
+    {
+     "control": "Browser and profile for this bot",
+     "kind": "choice",
+     "key": "browserChoice and browserProfile via bot PATCH",
+     "default": "builtin",
+     "source": "src/components/BrowserChoice.tsx:45",
+     "modelControl": "choice"
+    },
+    {
+     "control": "Connect Chrome for this bot",
+     "kind": "button",
+     "key": "POST /api/bots/:id/browser-choice/open-chrome",
+     "default": null,
+     "source": "src/components/ConnectChromeSteps.tsx:47",
+     "modelControl": "setup"
+    },
+    {
+     "control": "Connection, approval and site access",
+     "kind": "composite",
+     "key": "GET or POST /api/bots/:id/browser-extension and approved-site rules",
+     "default": null,
+     "source": "src/components/BrowserExtensionPanel.tsx:236",
+     "modelControl": "activity"
+    }
+   ]
+  },
+  "browser.profiles": {
+   "home": "browser.profiles",
+   "controls": [
+    {
+     "control": "Browser profile name (rename)",
+     "kind": "text",
+     "key": "PATCH /api/config browserProfileReplacementPatch (config.browserProfiles[].name, max 40)",
+     "default": null,
+     "source": "src/components/SettingsModal.tsx:613",
+     "modelControl": "profiles"
+    },
+    {
+     "control": "Browser profiles list",
+     "kind": "list",
+     "key": "config.browserProfiles (read; used by bots via bot.browserProfile)",
+     "default": null,
+     "source": "src/components/SettingsModal.tsx:583",
+     "modelControl": "profiles"
+    },
+    {
+     "control": "Delete browser profile",
+     "kind": "button",
+     "key": "PATCH /api/config browserProfileReplacementPatch (removes profile, wipes partition)",
+     "default": null,
+     "source": "src/components/SettingsModal.tsx:643",
+     "modelControl": "profiles"
+    },
+    {
+     "control": "Refresh profiles",
+     "kind": "button",
+     "key": "GET /api/config",
+     "default": null,
+     "source": "src/components/SettingsModal.tsx:655",
+     "modelControl": null
+    }
+   ]
+  },
+  "browser.external": {
+   "home": "browser.external",
+   "controls": [
+    {
+     "control": "Allow external browser tools",
+     "kind": "switch",
+     "key": "POST /api/browser-extension/clients {action:'enabled', enabled}",
+     "default": false,
+     "source": "src/components/BrowserExternalClients.tsx:27",
+     "modelControl": "external"
+    },
+    {
+     "control": "Agent name",
+     "kind": "text",
+     "key": "POST /api/browser-extension/clients {action:'pair', label}",
+     "default": "",
+     "source": "src/components/BrowserExternalClients.tsx:30",
+     "modelControl": "external"
+    },
+    {
+     "control": "Browser profile (for pairing)",
+     "kind": "select",
+     "key": "POST /api/browser-extension/clients {action:'pair', profileId}",
+     "default": null,
+     "source": "src/components/BrowserExternalClients.tsx:31",
+     "modelControl": "external"
+    },
+    {
+     "control": "Pair agent",
+     "kind": "button",
+     "key": "POST /api/browser-extension/clients {action:'pair', label, profileId}",
+     "default": null,
+     "source": "src/components/BrowserExternalClients.tsx:32",
+     "modelControl": "external"
+    },
+    {
+     "control": "Revoke {agent}",
+     "kind": "button",
+     "key": "POST /api/browser-extension/clients {action:'revoke', clientId}",
+     "default": null,
+     "source": "src/components/BrowserExternalClients.tsx:34",
+     "modelControl": "external"
+    },
+    {
+     "control": "MCP configuration to add to the agent",
+     "kind": "readout",
+     "key": "read-only (config returned by pair)",
+     "default": null,
+     "source": "src/components/BrowserExternalClients.tsx:36",
+     "modelControl": null
+    }
+   ]
+  },
+  "computer.permissions": {
+   "home": "computer.permissions",
+   "controls": [
+    {
+     "control": "Open System Settings",
+     "kind": "button",
+     "key": "desktop permOpenSettings accessibility and screen",
+     "default": null,
+     "source": "src/components/MacLocalControl.tsx:82",
+     "modelControl": "mac-settings"
+    },
+    {
+     "control": "Check again",
+     "kind": "button",
+     "key": "desktop localControl.retry",
+     "default": null,
+     "source": "src/components/MacLocalControl.tsx:85",
+     "modelControl": "mac-check"
+    },
+    {
+     "control": "Enable, retry or disable local control",
+     "kind": "button",
+     "key": "desktop localControl enable, retry or disable",
+     "default": null,
+     "source": "src/components/LinuxLocalControl.tsx:150",
+     "modelControl": "linux-control"
+    },
+    {
+     "control": "Local control guide",
+     "kind": "button",
+     "key": "none (opens a guide)",
+     "default": null,
+     "source": "src/components/LinuxLocalControl.tsx:185",
+     "modelControl": "linux-guide"
+    }
+   ]
+  },
+  "computer.stop": {
+   "home": "computer.stop",
+   "controls": [
+    {
+     "control": "Stop now",
+     "kind": "button",
+     "key": "POST /api/local-computer/interrupt",
+     "default": null,
+     "source": "src/components/settings/pages/ComputerPage.tsx:33",
+     "modelControl": "stop"
+    }
+   ]
+  },
+  "computer.default": {
+   "home": "computer.default",
+   "controls": [
+    {
+     "control": "Default computer for new bots",
+     "kind": "choice",
+     "key": "PATCH /api/config {computer:{defaultForNewBots:\"off\"|\"this\"|\"vm\"|\"cloud\"}} (read at new-bot creation only)",
+     "default": "This computer",
+     "source": "src/components/DefaultComputerRow.tsx:44",
+     "modelControl": "default"
+    },
+    {
+     "control": "Open a bot’s computer setting",
+     "kind": "link",
+     "key": "none (opens bot settings at computer)",
+     "default": null,
+     "source": "src/components/settings/pages/ComputerPage.tsx:60",
+     "modelControl": "per-bot"
+    },
+    {
+     "control": "Hosted computers",
+     "kind": "switch",
+     "key": "features.cloudBoxComputers",
+     "default": false,
+     "source": "src/components/HostedComputersRow.tsx:31",
+     "modelControl": "hosted"
+    }
+   ]
+  },
+  "computer.folders": {
+   "home": "computer.folders",
+   "controls": [
+    {
+     "control": "Saved folder decisions",
+     "kind": "list",
+     "key": "GET /api/folder-trust?saved=1",
+     "default": null,
+     "source": "src/components/SavedFolderTrust.tsx:31",
+     "modelControl": "saved"
+    },
+    {
+     "control": "Forget folder decision",
+     "kind": "button",
+     "key": "DELETE /api/folder-trust?key",
+     "default": null,
+     "source": "src/components/SavedFolderTrust.tsx:44",
+     "modelControl": "forget"
+    },
+    {
+     "control": "More answers",
+     "kind": "button",
+     "key": "GET /api/folder-trust?saved=1 with cursor",
+     "default": null,
+     "source": "src/components/FolderTrustRecords.tsx:91",
+     "modelControl": "more"
+    }
+   ]
+  },
+  "remote.pairing": {
+   "home": "remote.pairing",
+   "controls": [
+    {
+     "control": "Turn on pairing",
+     "kind": "switch",
+     "key": "muragebox.companion.start or stop",
+     "default": false,
+     "source": "src/components/PhonePage.tsx:176",
+     "modelControl": "enable"
+    },
+    {
+     "control": "Show the code",
+     "kind": "button",
+     "key": "muragebox.companion.pairing",
+     "default": null,
+     "source": "src/components/PhonePage.tsx:179",
+     "modelControl": "pair"
+    },
+    {
+     "control": "Browser address and typed code",
+     "kind": "readout",
+     "key": "muragebox.companion.state",
+     "default": null,
+     "source": "src/components/PhonePage.tsx:269",
+     "modelControl": "code"
+    },
+    {
+     "control": "Paired devices and refresh",
+     "kind": "list",
+     "key": "muragebox.companion.state",
+     "default": null,
+     "source": "src/components/PhonePage.tsx:323",
+     "modelControl": "devices"
+    },
+    {
+     "control": "Remove paired device",
+     "kind": "button",
+     "key": "muragebox.companion.revoke(deviceId)",
+     "default": null,
+     "source": "src/components/PhonePage.tsx:343",
+     "modelControl": "remove"
+    },
+    {
+     "control": "Can view and control a bot’s computer",
+     "kind": "switch",
+     "key": "muragebox.companion.cloudDesktop(deviceId, next)",
+     "default": false,
+     "source": "src/components/PhonePage.tsx:351",
+     "modelControl": "computer-view"
+    },
+    {
+     "control": "Share and ask",
+     "kind": "switch",
+     "key": "muragebox.companion.shareAsk(deviceId, next)",
+     "default": false,
+     "source": "src/components/PhonePage.tsx:356",
+     "modelControl": "share"
+    },
+    {
+     "control": "Keep this computer awake",
+     "kind": "switch",
+     "key": "muragebox.companion.keepAwake",
+     "default": false,
+     "source": "src/components/PhonePage.tsx:328",
+     "modelControl": "awake"
+    },
+    {
+     "control": "Away from home",
+     "kind": "button",
+     "key": "muragebox.companion.remoteAccess",
+     "default": null,
+     "source": "src/components/PhonePage.tsx:371",
+     "modelControl": "connection"
     }
    ]
   }

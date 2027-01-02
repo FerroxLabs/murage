@@ -33,7 +33,7 @@ import { readBotRecords } from "./bot-turn-state.ts";
 import { removeTempDir, waitForExit } from "./testing/cleanup.ts";
 import { freePortBlock } from "./testing/ports.ts";
 import { openSse } from "./testing/sse.ts";
-import { BASE, FAKE_CLAUDE_CLI, FIXTURE_ENGINE_OVERRIDES, ROOT, SERVER_DIR, WEBHOOK_BASE, indexDisplayApis, boxStubPort, browserFixtureArgs, browserMount, browserNativeEvents, browserRegisterDelayMs, browserRpc, browserSession, expectStoppedTestServerCleanly, fakeClaudeDump, home, privateDesktopHeaders, readJsonFileWhenReady, holdBoxSlowValidation, setBrowserRegisterDelayMs, startInternalFixtureTurn, storedMessageCount, waitForIsolatedServer } from "./testing/index-harness.ts";
+import { BASE, FAKE_CLAUDE_CLI, FIXTURE_ENGINE_OVERRIDES, ROOT, SERVER_DIR, WEBHOOK_BASE, indexDisplayApis, boxStubPort, browserFixtureArgs, browserMount, browserNativeEvents, browserRegisterDelayMs, browserRpc, browserSession, expectStoppedTestServerCleanly, fakeClaudeDump, home, privateDesktopHeaders, readJsonFileWhenReady, holdBoxSlowValidation, setBrowserRegisterDelayMs, startInternalFixtureTurn, storedMessageCount, waitForFixturePrompt, waitForIsolatedServer } from "./testing/index-harness.ts";
 import { ISOLATED_START_MS, browserEngineRefusesHost } from "./testing/index-harness.ts";
 
 const { api, desktopApi: rawDesktopApi } = indexDisplayApis();
@@ -608,6 +608,7 @@ describe("harness HTTP API", () => {
       stdio: ["ignore", "pipe", "pipe", "ipc"],
     });
     const isolatedDesktopHeaders = privateDesktopHeaders(isolatedChild);
+    isolatedChild.stdout!.resume(); // unread, a full pipe stops the server on Windows
     isolatedChild.stderr!.on("data", (chunk) => (isolatedStderr += chunk));
     type IsolatedApiBody =
       | { modelSelection: { instanceId: string; model: string }; requireAvailableModel: boolean }
@@ -728,6 +729,7 @@ describe("harness HTTP API", () => {
       },
     );
     const isolatedDesktopHeaders = privateDesktopHeaders(isolatedChild);
+    isolatedChild.stdout!.resume(); // unread, a full pipe stops the server on Windows
     isolatedChild.stderr!.on("data", (chunk) => (isolatedStderr += chunk));
     const isolatedApi = async (method: string, path: string, body?: unknown, headers: Record<string, string> = {}): Promise<{ status: number; body: any }> => {
       const response = await fetch(`http://127.0.0.1:${isolatedPort}${path}`, {
@@ -809,6 +811,7 @@ describe("harness HTTP API", () => {
       stdio: ["ignore", "pipe", "pipe", "ipc"],
     });
     const isolatedDesktopHeaders = privateDesktopHeaders(isolatedChild);
+    isolatedChild.stdout!.resume(); // unread, a full pipe stops the server on Windows
     isolatedChild.stderr!.on("data", (chunk) => (isolatedStderr += chunk));
     const isolatedApi = async (method: string, path: string, body?: unknown, headers: Record<string, string> = {}): Promise<{ status: number; body: any }> => {
       const response = await fetch(`http://127.0.0.1:${isolatedPort}${path}`, {
@@ -942,6 +945,7 @@ describe("harness HTTP API", () => {
     });
     let createdBotId = "";
     const isolatedDesktopHeaders = privateDesktopHeaders(isolatedChild);
+    isolatedChild.stdout!.resume(); // unread, a full pipe stops the server on Windows
     isolatedChild.stderr!.on("data", (chunk) => (isolatedStderr += chunk));
     const isolatedApi = async (method: string, path: string, body?: unknown, headers: Record<string, string> = {}): Promise<{ status: number; body: any }> => {
       const response = await fetch(`http://127.0.0.1:${isolatedPort}${path}`, {
@@ -1138,7 +1142,7 @@ describe("harness HTTP API", () => {
     await desktopApi("PATCH", "/api/config", { localVm: { mode: "shared", maxInstances: 2 } });
   });
 
-  it("keeps an active turn alive when only the room silence limit changes", async () => {
+  it("keeps an active turn alive when only the room silence limit changes", async ({ signal }) => {
     const created = await desktopApi("POST", "/api/bots", {});
     const botId = created.body.bot.id;
     const room = (await api("POST", "/api/groups", {
@@ -1156,7 +1160,7 @@ describe("harness HTTP API", () => {
       rmSync(fakeClaudeDump, { force: true });
       const sent = await desktopApi("POST", `/api/groups/${room.id}/messages`, { text: "stay active" });
       expect(sent.status).toBe(202);
-      await expect.poll(() => existsSync(fakeClaudeDump), { timeout: 5_000 }).toBe(true);
+      await waitForFixturePrompt("stay active", signal);
 
       const before = (await api("GET", "/api/bots")).body;
       expect(before.bots.find((bot: { id: string }) => bot.id === botId)?.busy).toBe(true);

@@ -4,7 +4,7 @@ import react from "@vitejs/plugin-react";
 import tailwindcss from "./scoped-tailwind";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { dismissFirstRunWelcome, openSidebar } from "./fixtures.ts";
+import { openAfterFirstStart, openSidebar } from "./fixtures.ts";
 import { accountMenuTrigger, chooseFromAccountMenu } from "./sidebar-nav";
 
 let fixture: { info: { url: string; dataDir: string }; close(): Promise<void> }, vite: ViteDevServer, origin: string;
@@ -21,12 +21,15 @@ test.afterAll(async () => { try { await vite?.close(); } finally { await fixture
 for (const skin of ["light", "dark"]) test("integrated Tools shortcut search and Escape restores focus in " + skin, async ({ page }, info) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.addInitScript(skin => { localStorage.setItem("murage-email-gate", "skipped"); localStorage.setItem("help.seen.chat.level-chip", "1"); localStorage.setItem("murage-flux-invite-dismissed", "1"); localStorage.setItem("murage-skin", skin); }, skin);
-  await page.goto(origin); await dismissFirstRunWelcome(page); const sidebar = await openSidebar(page);
+  await openAfterFirstStart(page, origin); const sidebar = await openSidebar(page);
   const trigger = accountMenuTrigger(sidebar); await chooseFromAccountMenu(sidebar, "Keyboard shortcuts");
   const dialog = page.getByRole("dialog", { name: "Keyboard shortcuts", exact: true }); await expect(dialog).toBeVisible();
-  const search = dialog.getByRole("textbox", { name: "Search shortcuts" }); await expect(search).toBeFocused(); await search.fill("Search and switch conversations");
+  const search = dialog.getByRole("searchbox", { name: "Search shortcuts" }); await expect(search).toBeFocused(); await search.fill("Search and switch conversations");
   await expect(dialog.getByRole("term")).toHaveText(["Search and switch conversationsCommand palette"]);
   await expect(dialog.locator("kbd").last()).toHaveText("K");
   await page.screenshot({ path: info.outputPath("tools-shortcuts-" + skin + ".png"), fullPage: true });
+  await page.keyboard.press("Escape");
+  await expect(search).toHaveValue("");
+  await expect(search).toBeFocused();
   await page.keyboard.press("Escape"); await expect(dialog).toHaveCount(0); await expect(trigger).toBeFocused();
 });

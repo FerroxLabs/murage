@@ -3,6 +3,7 @@
 //
 // H282 fixture: the real server spawned as the app spawns it, a bot's private Codex scope from the real builder and a Codex running in it,
 // so a Delete leaves that scope owed (deletion-removed-truth-boot.test.ts, EnginesSettings.retry-boot.dom.test.ts).
+import { once } from "node:events";
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
@@ -14,20 +15,22 @@ import { expect } from "vitest";
 import { removeTempDir, waitForExit } from "./cleanup.ts";
 import { buildScope, type ScopeFixture } from "./engine-scope-fixture.ts";
 import { freePortBlock } from "./ports.ts";
+import { fixturePlatformEnv, stopFixtureServer } from "./platform-fixtures.ts";
+import { sameFolder } from "../engine-plan-core.ts";
 
 const SERVER_DIR = join(dirname(fileURLToPath(import.meta.url)), "..");
 const FAKE_CLAUDE = join(SERVER_DIR, "testing", "fake-claude-cli.ts");
 export const PAIR = { what: "Codex's own copy of this conversation", where: "Murage's private Codex folder for this bot" };
 export const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-export interface Server { child: ChildProcess; base: string; secret: string; stderr: () => string }
+export interface Server { child: ChildProcess; base: string; secret: string; stderr: () => string; out: () => string }
 const running: Server[] = [];
 const homes: string[] = [];
 const codexes: ChildProcess[] = [];
 /** Ends every Codex, server and home this module started (the caller's afterEach). */
 export async function cleanupWorlds(): Promise<void> {
   for (const codex of codexes.splice(0)) if (codex.exitCode === null && codex.signalCode === null) await waitForExit(codex, { signal: "SIGKILL" });
-  for (const server of running.splice(0)) await waitForExit(server.child, { signal: "SIGTERM" });
+  for (const server of running.splice(0)) await stopFixtureServer(server.child);
   for (const home of homes.splice(0)) await removeTempDir(home);
 }
 
@@ -35,19 +38,19 @@ export async function cleanupWorlds(): Promise<void> {
 export async function boot(home: string): Promise<Server> {
   const port = await freePortBlock([0, 1]);
   const secret = randomBytes(32).toString("hex");
-  let stderr = "";
+  let stderr = "", stdout = "";
   const child = spawn(process.execPath, [join(SERVER_DIR, "index.ts")], {
     windowsHide: true,
     cwd: join(SERVER_DIR, ".."),
     env: {
-      ...(process.env.PATH ? { PATH: process.env.PATH } : {}), HOME: home, USERPROFILE: home, MURAGE_PORT: String(port), MURAGE_WEBHOOK_PORT: String(port + 1),
+      ...fixturePlatformEnv(), ...(process.env.PATH ? { PATH: process.env.PATH } : {}), HOME: home, USERPROFILE: home, MURAGE_PORT: String(port), MURAGE_WEBHOOK_PORT: String(port + 1),
       MURAGE_DEV_DESKTOP_SECRET: secret,
     },
-    stdio: ["ignore", "pipe", "pipe"],
+    stdio: process.platform === "win32" ? ["ignore", "pipe", "pipe", "ipc"] : ["ignore", "pipe", "pipe"],
   });
-  child.stdout!.on("data", () => {});
+  child.stdout!.on("data", chunk => (stdout = (stdout + chunk).slice(-16_000)));
   child.stderr!.on("data", (chunk) => (stderr += chunk));
-  const server = { child, base: `http://127.0.0.1:${port}`, secret, stderr: () => stderr };
+  const server = { child, base: `http://127.0.0.1:${port}`, secret, stderr: () => stderr, out: () => stdout };
   running.push(server);
   const deadline = Date.now() + 60_000;
   for (;;) {
@@ -60,7 +63,7 @@ export async function boot(home: string): Promise<Server> {
 }
 export async function stop(server: Server): Promise<void> {
   running.splice(running.indexOf(server), 1);
-  await waitForExit(server.child, { signal: "SIGTERM" });
+  await stopFixtureServer(server.child);
 }
 
 export async function api(server: Server, method: string, path: string, body?: unknown): Promise<{ status: number; body: any }> {
@@ -81,12 +84,16 @@ export function world(): { home: string; data: string; owner: string } {
 }
 
 /** A Codex running in `scope` until `release()` (killed by its own pid). */
-export function codexIn(home: string, scope: ScopeFixture): { release: () => Promise<void> } {
-  const program = join(home, "bin", "codex");
+async function codexIn(home: string, scope: ScopeFixture): Promise<{ release: () => Promise<void> }> {
+  const program = join(home, "bin", process.platform === "win32" ? "codex.exe" : "codex");
   if (!existsSync(program)) { mkdirSync(dirname(program), { recursive: true }); copyFileSync(process.execPath, program); chmodSync(program, 0o755); }
   // as Murage starts it in a private scope: its arguments name the scope (engine-closed.ts namesScope)
-  const codex = spawn(program, ["-e", "setInterval(() => {}, 1000)", "--", "-C", scope.home], { env: { HOME: home, CODEX_HOME: scope.home }, stdio: "ignore" });
+  const codex = spawn(program, ["-e", "process.send('ready'); setInterval(() => {}, 1000)", "--", "-C", scope.home], {
+    env: { ...fixturePlatformEnv(), HOME: home, CODEX_HOME: scope.home }, stdio: ["ignore", "ignore", "ignore", "ipc"], windowsHide: true,
+  });
   codexes.push(codex);
+  const [message] = await once(codex, "message", { signal: AbortSignal.timeout(10_000) });
+  expect(message).toBe("ready");
   return { release: async () => { await waitForExit(codex, { signal: "SIGKILL" }); } };
 }
 
@@ -104,8 +111,7 @@ export async function deletedWithScope(server: Server, w: { home: string; data: 
   mkdirSync(folder, { recursive: true });
   mkdirSync(otherFolder, { recursive: true });
   const scope = buildScope(join(w.data, "native"), "codex", bot.id, w.owner, folder, otherFolder);
-  const { release } = codexIn(w.home, scope);
-  await sleep(300);
+  const { release } = await codexIn(w.home, scope);
   const before = new Set(pending(w.data).map((entry) => entry.id));
   const deleted = await api(server, "DELETE", `/api/bots/${bot.id}/tasks/${threadId}?nextThreadId=${bot.threadId}`);
   expect(deleted.status, JSON.stringify(deleted.body)).toBe(200);
@@ -121,7 +127,8 @@ export function pending(data: string): Array<{ id: string; owed?: { items?: Arra
   const file = join(data, "pending-deletions.json");
   return existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : [];
 }
-export const owedOn = (entry: ReturnType<typeof pending>[number], home: string) => entry.owed?.items?.find((item) => item.engine === "codex" && item.home === `codex\0${home}`)?.code;
+export const owedOn = (entry: ReturnType<typeof pending>[number], home: string) =>
+  entry.owed?.items?.find((item) => item.engine === "codex" && item.home?.startsWith("codex\0") && sameFolder(item.home.slice("codex\0".length), home))?.code;
 /** The conversation in the scope, every file of it byte for byte and its rows in Codex's state database: the "untouched" check. */
 export const snapshot = (scope: ScopeFixture) => {
   const db = new DatabaseSync(join(scope.home, "state_1.sqlite"), { readOnly: true });

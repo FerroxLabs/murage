@@ -96,7 +96,9 @@ const OWN_ROUTE_ONLY: readonly string[] = [
 /** Writers named by route, not OWN_UNASKED rows: their per-engine asks stay as they were (MurageMain route ruling 11-06). */
 const WRITERS_NOT_UNASKED: readonly string[] = ["ask_owner_to_share", "connectors_request", "needs_owner_now",
   // 49a7ac9556 (q1024-toolgaps2) took it out of OWN_UNASKED on purpose: the browser connection asks on every engine now
-  "request_browser_connection"];
+  "request_browser_connection",
+  // no longer offered to bots (delegate_bot hands work on); the server still answers their routes, so they stay held as writers
+  "project_assign", "project_review_assign"];
 
 describe("V6-5 the own-tool lists are closed", () => {
   it("every own tool is in exactly one of OWN_READ_CLEAN, OWN_WRITERS, OWN_ALWAYS_ASK, OWN_MARKS", () => {

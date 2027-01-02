@@ -93,12 +93,9 @@ function releaseHandle(file: string, handle: Handle): Promise<void> {
   return (handle.checkpoint?.then(() => handle.closing) ?? handle.closing ?? Promise.resolve()).then(() => {});
 }
 async function checkpointHandle(file: string, handle: Handle): Promise<boolean> {
-  if (handle.closed) return false;
-  if (handle.coordination.closing) {
-    handle.refs++;
-    await handle.coordination.closing;
-    handle.refs--;
-  }
+  // Only a published checkpoint may pin the connection past the last lease.
+  while (!handle.closed && handle.coordination.closing) await handle.coordination.closing;
+  if (handle.closed || !handle.refs) return false;
   const requested = Atomics.load(handle.coordination.gate, 1);
   // Nothing committed since the last fold: the file is already folded, so no worker starts.
   if (!handle.checkpoint && handle.folded === requested) return true;

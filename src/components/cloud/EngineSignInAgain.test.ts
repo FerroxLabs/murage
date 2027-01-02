@@ -13,7 +13,7 @@ const { ChatSignInGate, runOfferSignIn } = await import("./BotSignInOffer");
 const { ProviderErrorCard } = await import("../ProviderErrorCard");
 
 const BANNED = new RegExp(["\\b(?:sa", "fe|sa", "fely|sa", "fety|fr", "ee|will fa", "il)\\b"].join(""), "i");
-const NO_ADVICE = /BYOK|API key|Settings|[–—]/;
+const NO_ADVICE = /BYOK|API key|[–—]/;
 const text = (html: string) => html.replace(/<[^>]+>/g, " ").replace(/&#x27;/g, "'").replace(/\s+/g, " ").trim();
 const g = globalThis as unknown as Record<string, unknown>;
 const hadWindow = g.window, hadDocument = g.document;
@@ -120,6 +120,7 @@ describe("the card line per surface", () => {
         const line = await card(e.kind, e.label);
         expect(line).not.toMatch(BANNED);
         expect(line).not.toMatch(NO_ADVICE);
+        if (e.desktop !== "none" || e.browser !== "none") expect(line).not.toContain("Settings");
       }
     }
   });

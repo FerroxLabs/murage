@@ -49,8 +49,10 @@ registerHooks({load(url,context,next){
   \`...(deferred?.admitted ? { admitted: ((aud)=>{const m=/TAMPER_ROW_(requestId|fromBotId|toBotId|sourceThreadId)/.exec(String(message));return m?{...aud,admission:{...aud.admission,[m[1]]:'fixture-mismatch'}}:aud;})(deferred.admitted) } : {}),\`);
  fixtureHook('notOwnerAudience: narrow.notOwnerAudience || parent.notOwnerAudience,',
   \`notOwnerAudience: narrow.notOwnerAudience || parent.notOwnerAudience || String(message).includes('TAMPER_ROW_notOwner'),\`);
- fixtureHook('try { published = handoff.publish(); }',
-  \`try { published = ((log)=>{let out;try{out=handoff.publish();}catch(error){log({ id, published:'threw', why:String(error?.message??error) });throw error;}if(out!=='waiting')log({ id, published:out });return out;})((row)=>process.getBuiltinModule('node:fs').appendFileSync(fixtureOut+'/publish.log', JSON.stringify(row)+String.fromCharCode(10))); }\`);
+ // each hand-off's outcome, where the pump that publishes a turn's batch reads it
+ fixtureHook('const { published, error } = results[index]!;',
+  \`const { published, error } = results[index]!;
+   if(published!=='waiting')process.getBuiltinModule('node:fs').appendFileSync(fixtureOut+'/publish.log', JSON.stringify(published?{ id, published }:{ id, published:'threw', why:String(error?.message??error) })+String.fromCharCode(10));\`);
  return {format:'module-typescript',shortCircuit:true,source};
 }});
 `;
@@ -80,7 +82,14 @@ async function dump(marker: string) {
   await expect.poll(() => Boolean(findDump(marker)), { timeout: 25000 }).toBe(true);
   const found = findDump(marker); evidence.push({ marker, pid: found.pid, threadId: found.mcpConfig?.mcpServers?.agents?.env?.MURAGE_THREAD_ID }); return found;
 }
-const finish = (turn: any) => writeFileSync(join(fixture.fixtureFinishGateDir, String(turn.pid)), 'finish');
+const released = new WeakSet<{ pid: number }>();
+const finishGate = (turn: { pid: number }) => join(fixture.fixtureFinishGateDir, String(turn.pid));
+function finish(turn: { pid: number }) {
+  if (released.has(turn)) return;
+  // The fake consumes this file. Cleanup must not leave a second release for this PID.
+  writeFileSync(finishGate(turn), 'finish');
+  released.add(turn);
+}
 async function startRoom(b: any, room: any, marker: string) {
   expect((await api('POST', `/api/groups/${room.id}/messages`, { text: '__fixture_hold_authority__ ' + marker })).status).toBe(202);
   const turn = await dump(marker), env = turn.mcpConfig.mcpServers.agents.env;
@@ -272,13 +281,16 @@ it('H4 direct owner admission drains after source ends, permission lowers and ta
   const auth = { authorization: 'Bearer '+sourceTurn.mcpConfig.mcpServers.agents.env.MURAGE_COMMS_TOKEN };
   const marker = '__fixture_hold_authority__ R7_DIRECT_DRAINED';
   try {
+    expect((await api('GET', `/api/bots/${target.id}`)).body.bot.busy, 'target still holds its engine turn').toBe(true);
     const queued = await api('POST', '/api/internal/ask-bot', { fromBotId: source.id, fromThreadId: source.threadId, toBotId: target.id, message: marker }, auth);
     expect(queued.status, JSON.stringify(queued.body)).toBe(200);
-    expect(queued.body.busy).toBe(true); expect(queued.body.taskId).toBeTruthy();
+    expect(queued.body.busy, JSON.stringify(queued.body)).toBe(true); expect(queued.body.taskId).toBeTruthy();
     const stored = ledger(queued.body.taskId); evidence.push({ directAdmission: stored });
     expect(stored.request).toBeUndefined(); expect(stored.queue).toBeTruthy();
     finish(sourceTurn);
     await expect.poll(async () => (await api('GET', `/api/bots/${source.id}`)).body.bot.busy, { timeout: 20000 }).toBe(false);
+    finish(sourceTurn);
+    expect(existsSync(finishGate(sourceTurn))).toBe(false);
     expect((await api('PATCH', `/api/bots/${source.id}/tasks/${source.threadId}`, { noLimits: false, fullAccess: false, autoApprove: false })).status).toBe(200);
     expect((await api('PATCH', `/api/bots/${source.id}`, { noLimits: false, fullAccess: false, autoApprove: false })).status).toBe(200);
     const switched = await api('POST', `/api/bots/${target.id}/tasks`, { title: 'R7 owner destination' });
@@ -352,6 +364,8 @@ it.each([
       expect(publishOutcome(id)).toBe(field === 'personId' ? 'threw' : 'dropped');
       if (field === 'personId') expect(publishRow(id)?.why).toMatch(/^HUMAN_LINK_REQUIRED:/);
       expect(stored.request).toBeUndefined(); expect(stored.queue).toBeUndefined();
+      const sourceLines = (await api('GET', `/api/threads/${room.threadId}/messages?limit=50`)).body.messages;
+      expect(sourceLines.filter((line: any) => line.id === `hcns-${id}` && line.tool?.ok === false && line.tool.name.includes('could not start'))).toHaveLength(1);
     } else {
       // the target is outside the project, so the hand-off is published to its desk, as H2's is
       expect(publishOutcome(id)).toBe('desk');

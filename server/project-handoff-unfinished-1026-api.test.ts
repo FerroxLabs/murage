@@ -1,7 +1,7 @@
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// A project hand-off that did not finish wakes nobody (only a finished one returns), so its own thread has to say so: without it the
-// thread read Idle and the owner waited for work that had ended. Booted server, real routes, held engine turns ended by the test.
+// A project hand-off that fails keeps its unfinished badge and briefs the lead.
+// Booted server, real routes, held engine turns ended by the test.
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -10,7 +10,7 @@ import { launchVerificationServer, type VerificationServer } from "../scripts/co
 import { withTurnSecrets } from "./testing/fixture-dump.ts";
 import { openSse } from "./testing/sse.ts";
 
-type Turn = { pid: number; promptWallMs: number; mcpConfig: { mcpServers: { agents?: { env: Record<string, string> } } } };
+type Turn = { pid: number; prompt: unknown; systemPrompt: unknown; promptWallMs: number; mcpConfig: { mcpServers: { agents?: { env: Record<string, string> } } } };
 type Task = { threadId: string; projectStatus?: string; projectUnfinished?: boolean };
 let fixture: VerificationServer, desktop: Record<string, string> = {};
 async function api(method: string, path: string, body?: unknown, headers = desktop) {
@@ -58,8 +58,8 @@ async function handedOver(label: string) {
   return { id, main, thread, worker: await turnOn(thread), status };
 }
 
-it("W-UNFINISHED: a hand-off whose turn failed says so on its thread, live and on reload, and wakes nobody; the owner's next message there clears it", async () => {
-  const { id, thread, worker, status } = await handedOver("Poster");
+it("W-UNFINISHED: a hand-off whose turn failed says so on its thread, live and on reload, and briefs the lead; the owner's next message there clears it", async () => {
+  const { id, main, thread, worker, status } = await handedOver("Poster");
   const stream = await openSse(`${fixture.info.url}/api/events`, desktop);
   try {
     expect(await status(), "while the member works").toEqual(["working", false]);
@@ -70,7 +70,13 @@ it("W-UNFINISHED: a hand-off whose turn failed says so on its thread, live and o
     // the open page gets no reload: the last room frame it was sent has to say the same
     await expect.poll(() => { const task = stream.frames.filter((frame) => frame?.kind === "group" && frame.group?.id === id).at(-1)?.group.tasks?.find((entry: Task) => entry.threadId === thread); return [task?.projectStatus, task?.projectUnfinished ?? false]; },
       { timeout: 5_000 }).toEqual(["idle", true]);
-    expect(wakes(id), "a hand-off that did not finish wakes nobody").toBe(0);
+    expect(wakes(id), "the failed hand-off briefs the lead once").toBe(1);
+    const wake = await turnOn(main, worker.promptWallMs);
+    const input = JSON.stringify([wake.prompt, wake.systemPrompt]);
+    expect(input).toContain("Member Poster");
+    expect(input).toContain("Write the Poster part");
+    expect(input).toContain("could not finish");
+    end(wake, "finish");
 
     expect((await api("POST", `/api/groups/${id}/messages`, { text: "Carry on", threadId: thread })).status).toBe(202);
     const next = await turnOn(thread, worker.promptWallMs);

@@ -8,6 +8,13 @@ const { app, BrowserWindow, WebContentsView, ipcMain, nativeImage } = require("e
 const { createBrowserSurfaceManager } = require("../browser-surface.cjs");
 process.stdout.write("fixture-modules-loaded\n");
 
+if (process.platform === "win32") {
+  const profile = process.argv[2];
+  app.setPath("userData", profile);
+  app.setPath("sessionData", profile);
+  process.stdout.write("fixture-private-profile\n");
+}
+
 // The preload reads the desktop secret and the launch id with synchronous IPC
 // calls that main always answers. Without a listener here the renderer blocks for about 30 s
 // before Electron gives up, which on a slow runner outlasts the test deadline.
@@ -283,10 +290,9 @@ async function run() {
     }
     process.stdout.write("rich-nested-name-source-redacted\n");
 
-    // The following actions exercise native compositor dispatch. A hidden
-    // owner can accept CDP clicks while never presenting the wheel target on
-    // macOS. Match the visible production surface without taking user focus.
-    if (process.platform === "darwin") {
+    // A hidden owner can accept CDP clicks without presenting a native wheel target.
+    const nativeWheel = process.platform === "darwin" || process.platform === "win32";
+    if (nativeWheel) {
       const ownerShown = waitForLifecycleEvent(owner, "show", "compositor owner BrowserWindow");
       owner.showInactive();
       await ownerShown;
@@ -322,7 +328,7 @@ async function run() {
     // failed silently before page coordinates were converted for the current
     // presentation scale.
     await waitForFixedViewport(browserView, "compact action");
-    if (process.platform === "darwin") {
+    if (nativeWheel) {
       const compositorReady = await browserView.webContents.executeJavaScript(`new Promise(resolve => {
         requestAnimationFrame(() => requestAnimationFrame(() => {
           const scroller = document.getElementById("scroller");

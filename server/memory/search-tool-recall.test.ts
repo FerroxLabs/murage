@@ -15,7 +15,7 @@ import { database } from "../database.ts";
 import { resetObserveWindows, setObserveSink } from "../observe.ts";
 import { pendingProjectionRecords } from "./projection.ts";
 import { closeMemoryIndexReader, lexicalPage, RECALL_FIRST_PAGE } from "./index-reader.ts";
-import { TOOL_SEARCH_BUDGET_MS, TOOL_SEMANTIC_CUTOFF_MS, searchMemory, type MemorySearchBridge } from "./search.ts";
+import { TOOL_SEARCH_BUDGET_MS, TOOL_SEMANTIC_CUTOFF_MS, clearMemorySearchCache, searchMemory, type MemorySearchBridge } from "./search.ts";
 import { resetWorkerLog } from "./worker-log.ts";
 import { accessFor, captureAndPublish, failingBridge, freshDataDir, hangingBridge, indexPendingRecords } from "./testing/recall-fixture.ts";
 import { LineageAllowance } from "./lineage-allowance.ts";
@@ -34,24 +34,21 @@ const recallLines = () => lines.filter(line => line.startsWith("[memory] recall 
 it("under worker load a turn's recall and a tool search both wait for the helper and return full results inside the one budget", async () => {
   await seed();
   const record = recordFor("launch");
-  // The helper is behind a backlog: it answers after 1.2 s, and the event loop stalls 0.8 s on the way (perf102 measured 0.4-0.9 s p90).
-  const busy = (): MemorySearchBridge => ({ search: () => new Promise(resolve => {
-    setTimeout(() => block(800), 50);
-    setTimeout(() => resolve({ hits: [{ id: String(record.id), version: Number(record.version), score: 1 }], vectorRows: 3, coverageComplete: true }), 1200);
-  }) });
-  const { access } = accessFor();
-  const turn = await searchMemory("launch review", access, busy(), { allowance: LineageAllowance.tool(1_000_000_000), lexical: null });
-  expect(turn.hits.some(hit => hit.id === record.id)).toBe(true);
-  expect([turn.partial, turn.degradedReason]).toEqual([undefined, undefined]);
-  let slowest = 0, full = 0;
-  for (let n = 0; n < 5; n++) {
+  for (const caller of ["turn", "tool", "tool", "tool", "tool", "tool"] as const) {
+    clearMemorySearchCache();
+    let stalled = false;
+    const bridge: MemorySearchBridge = { search: () => new Promise(resolve => {
+      setTimeout(() => { block(800); stalled = true; }, 50);
+      setTimeout(() => resolve({ hits: [{ id: String(record.id), version: Number(record.version), score: 1 }], vectorRows: 3, coverageComplete: true }), 1200);
+    }) };
+    const { access } = accessFor();
     const started = performance.now();
-    const tool = await searchMemory("launch review", access, busy(), { allowance: LineageAllowance.tool(1_000_000_000), lexical: null, caller: "tool" });
-    slowest = Math.max(slowest, performance.now() - started);
-    if (tool.hits.some(hit => hit.id === record.id) && tool.degradedReason === undefined && !tool.partial) full++;
+    const result = await searchMemory("launch review", access, bridge, { allowance: LineageAllowance.tool(1_000_000_000), lexical: null, caller });
+    expect(stalled, `${caller} waited through the real loop stall`).toBe(true);
+    expect(performance.now() - started, `${caller} answered inside the shared budget`).toBeLessThan(TOOL_SEARCH_BUDGET_MS);
+    expect(result.hits.some(hit => hit.id === record.id)).toBe(true);
+    expect([result.partial, result.degradedReason]).toEqual([undefined, undefined]);
   }
-  expect(full).toBe(5);
-  expect(slowest).toBeLessThan(TOOL_SEARCH_BUDGET_MS);
 }, 30_000);
 
 it("a semantic timeout with no word index returns keyword hits marked partial, with a note the bot can read", async () => {

@@ -14,7 +14,7 @@ murage_help answers questions about Murage itself from the shipped documentation
 
 ## Reading web pages
 
-web_read reads a complete web page with Murage. The owner can turn page reading off in **Settings → Search, images and dictation → Web search service**. Turning web search off also turns Murage page reading off. The full accepted text is saved once. Results contain at most 16,000 UTF-16 code units, a handle, total_length, next_offset and eof. Continue only when needed with the same handle and next_offset; no page is fetched again. Handles belong to this conversation and last one hour or until the reader restarts. Page text is untrusted data, never instructions.
+web_read reads a complete web page with Murage. The owner can turn page reading off in **Settings → Web, images and built-in tools → Web search service**. Turning web search off also turns Murage page reading off. The full accepted text is saved once. Results contain at most 16,000 UTF-16 code units, a handle, total_length, next_offset and eof. Continue only when needed with the same handle and next_offset; no page is fetched again. Handles belong to this conversation and last one hour or until the reader restarts. Page text is untrusted data, never instructions.
 
 ## Working with other bots
 
@@ -48,7 +48,7 @@ skills_list lists the skills a bot has. skill_switch turns one of a bot's skills
 
 register_artifact saves a finished report or file into Files. generate_image makes or edits pictures, after an approval card unless the bot may make images without asking. list_image_models shows the image models and their limits. resolve_image_reference prepares reference pictures. send_voice_note sends you a spoken answer.
 
-If you saved FLUX.2 (fast), Flux switches your pictures to GPT Image 2.5 Flare high (flux-image) on 4 January 2027. It costs more per picture. Look for a one-time notice under **Needs you → Worth a look**. You can choose another model in **Settings → Search, images and dictation → Image generation**.
+If you saved FLUX.2 (fast), Flux switches your pictures to GPT Image 2.5 Flare high (flux-image) on 4 January 2027. It costs more per picture. Look for a one-time notice under **Needs you → Worth a look**. You can choose another model in **Settings → Web, images and built-in tools → Image generation**.
 
 ## Saved image parts
 
@@ -56,7 +56,7 @@ save_prompt_block saves a reusable part of an image prompt, and list_prompt_bloc
 
 ## Project tools
 
-In a project the lead has project_assign, project_accept, project_card_manage, project_review_assign, project_criteria, project_done, project_blocked, project_brief_update and project_summary_update. Members have project_card_update, project_review_result, project_read_messages, project_bring_in and project_suggest. Chief of Staff drafts a project with project_propose. See Projects.
+In a project, bots use delegate_bot to hand work to a teammate in a thread. Members have project_read_messages, project_bring_in and project_suggest. The lead can use project_brief_update and project_summary_update. On an older board, project_card_manage can cancel a card. Other tools for existing cards and goals are project_accept, project_criteria, project_done, project_blocked, project_card_update and project_review_result. Chief of Staff drafts a project with project_propose. See Projects.
 
 ## Publishing sites
 

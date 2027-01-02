@@ -546,6 +546,21 @@
     "site": {
       "group": "G12",
       "file": "server/index.ts",
+      "fn": "privateTempFolder",
+      "route": "",
+      "zone": "other",
+      "code": "if (migrated) { saveConfig({ mcpServers: migrated }); cfg.mcpServers = migrated; }",
+      "callers": [
+        "server/index.ts|privateTempFolder||other|if (!privateTempFolder(temp)) throw new Error(\"Unverified temporary directory\");"
+      ]
+    },
+    "classification": "boot",
+    "reason": "Boot migration of already persisted MCP configuration or grandfathered consent. No engine request reaches this migration."
+  },
+  {
+    "site": {
+      "group": "G12",
+      "file": "server/index.ts",
       "fn": "releaseForgetStampCounts",
       "route": "if (m && method === \"POST\") {",
       "zone": "other",
@@ -713,22 +728,6 @@
   },
   {
     "site": {
-      "group": "G12",
-      "file": "server/index.ts",
-      "fn": "withCloudHomeId",
-      "route": "",
-      "zone": "other",
-      "code": "if (migrated) { saveConfig({ mcpServers: migrated }); cfg.mcpServers = migrated; }",
-      "callers": [
-        "server/index.ts|releaseForgetStampCounts|return res.end(method === \"HEAD\" ? undefined : data);|other|const indexHtml = withCloudHomeId(await fsPromises.readFile(join(STATIC_DIR, \"index.html\")));",
-        "server/index.ts|releaseForgetStampCounts|return res.end(method === \"HEAD\" ? undefined : data);|other|if (safe === \"/index.html\") { data = withCloudHomeId(data); setupResponder?.served(); }"
-      ]
-    },
-    "classification": "boot",
-    "reason": "Boot migration of already persisted MCP configuration or grandfathered consent. No engine request reaches this migration."
-  },
-  {
-    "site": {
       "group": "G12b",
       "file": "server/index.ts",
       "fn": "busyResendSnapshot",
@@ -752,11 +751,29 @@
     "site": {
       "group": "G12b",
       "file": "server/index.ts",
+      "fn": "busyRoute",
+      "route": "",
+      "zone": "other",
+      "code": "bot.composio, composio.connectedAppsEpoch(), cfg.mcpServers, mcpGrants.list().filter(grant => grant.botId === botId)],",
+      "callers": [
+        "server/index.ts|busyResendSnapshot||other|const route = busyRoute(pick, instance.driverKind, selectedProviderRoute(pick, instance.driverKind, { probe: true }));",
+        "server/index.ts|startTurnAdmitting||other|const busyAdmissionRoute = opts?.busyResend || firstBusyAuthority ? busyRoute(bot.modelSelection, instance.driverKind, providerRoute) : undefined;",
+        "server/index.ts|startTurnAdmitting||other||| busyRoute(bot.modelSelection, instance.driverKind, providerRoute) !== busyAdmissionRoute) {"
+      ]
+    },
+    "classification": "read",
+    "reason": "The parked-engine callback hashes the connected-app revision, MCP list and grants for warm reuse. The grouped busyRoute callers read route stamps."
+  },
+  {
+    "site": {
+      "group": "G12b",
+      "file": "server/index.ts",
       "fn": "configStatus",
       "route": "",
       "zone": "other",
       "code": "...composio.connectorPanelFields(cfg, fluxConfigured()),",
       "callers": [
+        "server/index.ts|releaseForgetStampCounts|if ((method === \"PUT\" || method === \"PATCH\") && path === \"/api/config\") {|other|const status = configStatus();",
         "server/index.ts|releaseForgetStampCounts|if ((method === \"PUT\" || method === \"PATCH\") && path === \"/api/config\") {|other|const status = configStatus();",
         "server/index.ts|releaseForgetStampCounts|if ((method === \"PUT\" || method === \"PATCH\") && path === \"/api/config\") {|other|const status = configStatus();",
         "server/index.ts|releaseForgetStampCounts|if (method === \"GET\" && path === \"/api/config\") {|other|// configStatus(), because the same process serves both.",
@@ -777,6 +794,7 @@
       "zone": "other",
       "code": "mode: composio.connectionMode(cfg),",
       "callers": [
+        "server/index.ts|releaseForgetStampCounts|if ((method === \"PUT\" || method === \"PATCH\") && path === \"/api/config\") {|other|const status = configStatus();",
         "server/index.ts|releaseForgetStampCounts|if ((method === \"PUT\" || method === \"PATCH\") && path === \"/api/config\") {|other|const status = configStatus();",
         "server/index.ts|releaseForgetStampCounts|if ((method === \"PUT\" || method === \"PATCH\") && path === \"/api/config\") {|other|const status = configStatus();",
         "server/index.ts|releaseForgetStampCounts|if (method === \"GET\" && path === \"/api/config\") {|other|// configStatus(), because the same process serves both.",
@@ -808,22 +826,6 @@
     "site": {
       "group": "G12b",
       "file": "server/index.ts",
-      "fn": "currentConnectedAccessAccounts",
-      "route": "",
-      "zone": "other",
-      "code": "const services = await composio.connectedServices(cfg, { fresh: !showRemembered });",
-      "callers": [
-        "server/index.ts|pumpSettledProjectHandoffs||other|installBotAccessApprovalAccounts(store, () => currentConnectedAccessAccounts({ remembered: false }));",
-        "server/index.ts|releaseForgetStampCounts|if (method === \"POST\" && [\"/api/internal/access-request\", \"/api/internal/permission-status\"].includes(path)) {|engine|const execution = { threadId: internalClaim.threadId, accounts: await currentConnectedAccessAccounts({ remembered: false }), authority: serviceAuthority };"
-      ]
-    },
-    "classification": "read",
-    "reason": "Connected-app inventory, status, prompt shaping or availability read; the sink regex also matches connectionStatus/connectorAccess/connectedServices. This call saves no grant."
-  },
-  {
-    "site": {
-      "group": "G12b",
-      "file": "server/index.ts",
       "fn": "formatCallAgo",
       "route": "",
       "zone": "other",
@@ -845,6 +847,23 @@
       "code": "mode: () => composio.connectionMode(cfg),",
       "callers": [
         "server/index.ts|releaseForgetStampCounts|if (path === \"/api/forget-stamp\" && method === \"GET\") {|engine|opener: (intent) => callOpener(intent, { firstName: ownerFirstName(cfg.profile?.name), botName: store.bot(intent.botId)?.name ?? \"your bot\", clock: callClock, ago: (ms) => formatCallAgo(Date.now() - ms) }),"
+      ]
+    },
+    "classification": "read",
+    "reason": "Connected-app inventory, status, prompt shaping or availability read; the sink regex also matches connectionStatus/connectorAccess/connectedServices. This call saves no grant."
+  },
+  {
+    "site": {
+      "group": "G12b",
+      "file": "server/index.ts",
+      "fn": "keptOnRefusal",
+      "route": "",
+      "zone": "other",
+      "code": "const access = (live: BotRecord) => connectedAppsListScope(live, composio.connectedAppsEpoch()).revision;",
+      "callers": [
+        "server/index.ts|deferProjectDelegation||other|keptOnRefusal(() => store.createGroupTask(group.id, item.message.split(\"\\n\", 1)[0], false, preparedId, to.id),",
+        "server/index.ts|keptOnRefusal||other|const task = keptOnRefusal(() => store.createTask(botId, title, activate, undefined, threadId), () => store.bot(botId)?.tasks?.find(candidate => candidate.threadId === threadId));",
+        "server/index.ts|keptOnRefusal||other|return keptOnRefusal(() => store.createGroupTask(groupId, title, false, threadId), () => store.group(groupId)?.tasks?.find(candidate => candidate.threadId === threadId));"
       ]
     },
     "classification": "read",
@@ -888,6 +907,38 @@
     "site": {
       "group": "G12b",
       "file": "server/index.ts",
+      "fn": "readConnectedAccessAccounts",
+      "route": "",
+      "zone": "other",
+      "code": ": composio.configured(cfg) ? await composio.connectedServices(cfg, { fresh: true }) : {};",
+      "callers": [
+        "server/index.ts|pumpSettledProjectHandoffs||other|installBotAccessApprovalAccounts(store, async () => (await readConnectedAccessAccounts()).accounts);",
+        "server/index.ts|releaseForgetStampCounts|if (method === \"POST\" && [\"/api/internal/access-request\", \"/api/internal/permission-status\"].includes(path)) {|engine|const execution = { threadId: internalClaim.threadId, accounts: (await readConnectedAccessAccounts()).accounts, authority: serviceAuthority };"
+      ]
+    },
+    "classification": "read",
+    "reason": "Reads the connected account inventory for display or independently checked input. This call does not save grants."
+  },
+  {
+    "site": {
+      "group": "G12b",
+      "file": "server/index.ts",
+      "fn": "readConnectedAccessAccounts",
+      "route": "",
+      "zone": "other",
+      "code": "const panel = options.remembered ? await composio.connectedPanelInventory(cfg) : null;",
+      "callers": [
+        "server/index.ts|pumpSettledProjectHandoffs||other|installBotAccessApprovalAccounts(store, async () => (await readConnectedAccessAccounts()).accounts);",
+        "server/index.ts|releaseForgetStampCounts|if (method === \"POST\" && [\"/api/internal/access-request\", \"/api/internal/permission-status\"].includes(path)) {|engine|const execution = { threadId: internalClaim.threadId, accounts: (await readConnectedAccessAccounts()).accounts, authority: serviceAuthority };"
+      ]
+    },
+    "classification": "read",
+    "reason": "Reads the connected account inventory for display or independently checked input. This call does not save grants."
+  },
+  {
+    "site": {
+      "group": "G12b",
+      "file": "server/index.ts",
       "fn": "releaseForgetStampCounts",
       "route": "if ((m[3] === \"status\" && method === \"GET\") || (m[3] === \"timeout\" && method === \"POST\")) {",
       "zone": "other",
@@ -904,7 +955,7 @@
       "fn": "releaseForgetStampCounts",
       "route": "if (method === \"GET\" && path === \"/api/connectors/catalog/cached\") {",
       "zone": "other",
-      "code": ": { ...composio.connectorPanelFields(cfg, fluxConfigured()), held: false });",
+      "code": "...(composio.connectorAvailability(cfg) === \"unreadable\" ? { credentialStoreCause: composio.credentialStoreCause() } : {}),",
       "callers": []
     },
     "classification": "read",
@@ -917,7 +968,7 @@
       "fn": "releaseForgetStampCounts",
       "route": "if (method === \"GET\" && path === \"/api/connectors/catalog/cached\") {",
       "zone": "other",
-      "code": "? { ...composio.connectorPanelFields(cfg, fluxConfigured()), held: true, source: view.source, cards: view.featured, total: view.total, revalidating: view.revalidating }",
+      "code": "...composio.connectorPanelFields(cfg, fluxConfigured()),",
       "callers": []
     },
     "classification": "read",
@@ -1148,6 +1199,38 @@
     "site": {
       "group": "G12b",
       "file": "server/index.ts",
+      "fn": "routineInventory",
+      "route": "",
+      "zone": "other",
+      "code": "const needsFlux = !composio.connectionBroker(cfg) && !fluxConfigured();",
+      "callers": [
+        "server/index.ts|installReadyRoutine||other|const inventory = await routineInventory();",
+        "server/index.ts|releaseForgetStampCounts|if (path === \"/api/routines\" && method === \"GET\") {|other|return json(res, 200, { readyMade: readyPreview(await routineInventory()) });"
+      ]
+    },
+    "classification": "read",
+    "reason": "Connected-app inventory, status, prompt shaping or availability read; the sink regex also matches connectionStatus/connectorAccess/connectedServices. This call saves no grant."
+  },
+  {
+    "site": {
+      "group": "G12b",
+      "file": "server/index.ts",
+      "fn": "routineInventory",
+      "route": "",
+      "zone": "other",
+      "code": "const panel = await composio.connectedPanelInventory(cfg, { force: true }).catch(() => null);",
+      "callers": [
+        "server/index.ts|installReadyRoutine||other|const inventory = await routineInventory();",
+        "server/index.ts|releaseForgetStampCounts|if (path === \"/api/routines\" && method === \"GET\") {|other|return json(res, 200, { readyMade: readyPreview(await routineInventory()) });"
+      ]
+    },
+    "classification": "read",
+    "reason": "Connected-app inventory, status, prompt shaping or availability read; the sink regex also matches connectionStatus/connectorAccess/connectedServices. This call saves no grant."
+  },
+  {
+    "site": {
+      "group": "G12b",
+      "file": "server/index.ts",
       "fn": "runGroupMemberTurnDispatch",
       "route": "",
       "zone": "other",
@@ -1274,7 +1357,7 @@
       "fn": "startTurnAdmitting",
       "route": "",
       "zone": "other",
-      "code": "if (bot.composio !== false && instance.adapter.capabilities.composioMcp === true && await trace.time(\"mount.connectors.ready\", () => composio.turnConnectedAppsReady(cfg, { expectConnectors: composio.connectedAppsExpected(cfg) }))) {",
+      "code": "if (!draftRun && bot.composio !== false && instance.adapter.capabilities.composioMcp === true && await trace.time(\"mount.connectors.ready\", () => composio.turnConnectedAppsReady(cfg, { expectConnectors: composio.connectedAppsExpected(cfg) }))) {",
       "callers": [
         "server/index.ts|startTurn||other|return startTurnAdmitting(allowance, waitingWords, ...args);"
       ]
@@ -1433,7 +1516,7 @@
       "fn": "releaseForgetStampCounts",
       "route": "if (method === \"POST\" && path === \"/api/internal/routine-requests\") {",
       "zone": "engine",
-      "code": "return settleAutomationProposal(res, from, fromThreadId, proposed);",
+      "code": "return settleAutomationProposal(res, from, fromThreadId, internalClaim.generation, proposed);",
       "callers": []
     },
     "classification": "settle-only",
@@ -1446,7 +1529,7 @@
       "fn": "releaseForgetStampCounts",
       "route": "if (method === \"POST\" && path === \"/api/internal/routine-requests\") {",
       "zone": "engine",
-      "code": "return settleAutomationProposal(res, from, fromThreadId, proposed);",
+      "code": "return settleAutomationProposal(res, from, fromThreadId, internalClaim.generation, proposed);",
       "callers": []
     },
     "classification": "settle-only",
@@ -1539,8 +1622,8 @@
       "zone": "other",
       "code": "const result = routineRequests.resolve({ botId: from.id, threadId: fromThreadId, requestId: proposed.requestId, behavior: 'allow' });",
       "callers": [
-        "server/index.ts|releaseForgetStampCounts|if (method === \"POST\" && path === \"/api/internal/routine-requests\") {|engine|return settleAutomationProposal(res, from, fromThreadId, proposed);",
-        "server/index.ts|releaseForgetStampCounts|if (method === \"POST\" && path === \"/api/internal/routine-requests\") {|engine|return settleAutomationProposal(res, from, fromThreadId, proposed);"
+        "server/index.ts|releaseForgetStampCounts|if (method === \"POST\" && path === \"/api/internal/routine-requests\") {|engine|return settleAutomationProposal(res, from, fromThreadId, internalClaim.generation, proposed);",
+        "server/index.ts|releaseForgetStampCounts|if (method === \"POST\" && path === \"/api/internal/routine-requests\") {|engine|return settleAutomationProposal(res, from, fromThreadId, internalClaim.generation, proposed);"
       ]
     },
     "classification": "settle-only",
@@ -1737,8 +1820,8 @@
       "zone": "other",
       "code": "&& fullAccessApprovesSetup(peerContactSettings(from.id, fromThreadId), setupRow.origin === 'own' ? 'owner' : 'other');",
       "callers": [
-        "server/index.ts|releaseForgetStampCounts|if (method === \"POST\" && path === \"/api/internal/routine-requests\") {|engine|return settleAutomationProposal(res, from, fromThreadId, proposed);",
-        "server/index.ts|releaseForgetStampCounts|if (method === \"POST\" && path === \"/api/internal/routine-requests\") {|engine|return settleAutomationProposal(res, from, fromThreadId, proposed);"
+        "server/index.ts|releaseForgetStampCounts|if (method === \"POST\" && path === \"/api/internal/routine-requests\") {|engine|return settleAutomationProposal(res, from, fromThreadId, internalClaim.generation, proposed);",
+        "server/index.ts|releaseForgetStampCounts|if (method === \"POST\" && path === \"/api/internal/routine-requests\") {|engine|return settleAutomationProposal(res, from, fromThreadId, internalClaim.generation, proposed);"
       ]
     },
     "classification": "settle-only",
@@ -1753,8 +1836,8 @@
       "zone": "other",
       "code": "option: () => fullAccessApprovesSetup(peerContactSettings(from.id, fromThreadId), 'owner'),",
       "callers": [
-        "server/index.ts|releaseForgetStampCounts|if (method === \"POST\" && path === \"/api/internal/routine-requests\") {|engine|return settleAutomationProposal(res, from, fromThreadId, proposed);",
-        "server/index.ts|releaseForgetStampCounts|if (method === \"POST\" && path === \"/api/internal/routine-requests\") {|engine|return settleAutomationProposal(res, from, fromThreadId, proposed);"
+        "server/index.ts|releaseForgetStampCounts|if (method === \"POST\" && path === \"/api/internal/routine-requests\") {|engine|return settleAutomationProposal(res, from, fromThreadId, internalClaim.generation, proposed);",
+        "server/index.ts|releaseForgetStampCounts|if (method === \"POST\" && path === \"/api/internal/routine-requests\") {|engine|return settleAutomationProposal(res, from, fromThreadId, internalClaim.generation, proposed);"
       ]
     },
     "classification": "settle-only",
@@ -1918,6 +2001,7 @@
         "server/index.ts|browserSetupWorkflow||other|store.patchBot(botId,{browser:true});",
         "server/index.ts|importLibraryPackage||other|const bot = store.patchBot(id, { hidden: true, chiefOfStaff: false });",
         "server/index.ts|importLibraryPackage||other|store.patchBot(created.id, {",
+        "server/index.ts|moveBot||other|store.patchBot(botId, patch, { preserveTaskSettings: true });",
         "server/index.ts|prepareOwnWrite||other|const safeBot = store.patchBot(created.id, {",
         "server/index.ts|prepareOwnWrite||other|if (createdByLead) store.patchBot(id, { createdByBotId: chief.id });",
         "server/index.ts|releaseForgetStampCounts|...((method === \"PUT\" || (method === \"POST\" && path.endsWith(\"/revert\"))) && onOwnerBrowser(req.headers) ? {|other|if (bot && id === \"chief-of-staff\") store.patchBot(botId, { builtinSkills: { ...bot.builtinSkills, [id]: on } });",
@@ -1977,11 +2061,13 @@
         "server/index.ts|legacyInboxRoutineRuns||other|if (bot) { store.patchTask(bot.id, threadId, { unread: true }); return; }",
         "server/index.ts|mainChatFits||other|surfaceHeld: (botId, threadId) => { if (threadId) store.patchTask(botId, threadId, { unread: true }); },",
         "server/index.ts|markTaskContextExternallyUpdated||other|store.patchTask(bot.id, threadId, { unread: true });",
+        "server/index.ts|moveChat||other|store.patchTask(botId, threadId, { modelSelection });",
         "server/index.ts|recoverLimitFailovers||other|apply: (row) => Boolean(store.patchTask(row.botId, row.threadId, { modelSelection: structuredClone(row.to), limitFailover: row.rowId, resumeCursors: {} })),",
         "server/index.ts|releaseForgetStampCounts|if (m && method === \"PATCH\") {|other|const task = store.patchTask(m[1],m[2],patch);",
         "server/index.ts|releaseForgetStampCounts|if (m && method === \"POST\") {|other|const patched = store.patchTask(record.id, task.threadId, preview.patch);",
         "server/index.ts|releaseForgetStampCounts|if (m && method === \"POST\") {|other|for (const task of store.tasks(record.id)) if (task.alwaysAllow?.includes(key)) store.patchTask(record.id, task.threadId, { alwaysAllow: task.alwaysAllow.filter((held) => held !== key) });",
         "server/index.ts|releaseForgetStampCounts|if (m && method === \"POST\") {|other|if((store.taskByThread(selected.id,selected.threadId)?.unread??false)!==unread)store.patchTask(selected.id,selected.threadId,{unread});",
+        "server/index.ts|releaseForgetStampCounts|if (m && method === \"POST\") {|other|return targetCheck(registry, gen, selection) && store.patchTask(record.id, ownerThreadId, { modelSelection: selection, limitFailover: undefined, resumeCursors: {} }) ? \"moved\" : \"stale\";",
         "server/index.ts|releaseForgetStampCounts|if (m && method === \"POST\") {|other|store.patchTask(bot.id, task.threadId, { cwd: startFolder, cwdOwnerSet: true });",
         "server/index.ts|releaseForgetStampCounts|if (m && method === \"POST\") {|other|store.patchTask(bot.id,bot.threadId, { rewound: true });",
         "server/index.ts|settleRefusedLeaseTerminal||other|if (!routineReportGroup && !replacementOwnsThread && !stoppedByPerson) store.patchTask(bot.id,event.threadId, { unread: true });",
@@ -2010,9 +2096,9 @@
       "fn": "preparePackageAddition",
       "route": "",
       "zone": "other",
-      "code": "preparePackageAddition(bots: BotPermissionWrite<BotRecord[]>, groups: GroupRecord[], options: { born?: ReadonlySet<string>; ownerLevel?: true } = {}) {",
+      "code": "preparePackageAddition(bots: BotPermissionWrite<BotRecord[]>, groups: GroupRecord[], options: { born?: ReadonlySet<string>; ownerLevel?: true; completeGrok?: BotRecord } = {}) {",
       "callers": [
-        "server/index.ts|packageImportAtomicCommit||other|const botBatch = store.preparePackageAddition(prepared.bots, prepared.groups, { born: new Set(prepared.bornBotIds), ...(ownerLevel ? { ownerLevel: true as const } : {}) });",
+        "server/index.ts|packageImportAtomicCommit||other|const botBatch = store.preparePackageAddition(prepared.bots, prepared.groups, { completeGrok, born: new Set(prepared.bornBotIds), ...(ownerLevel ? { ownerLevel: true as const } : {}) });",
         "server/index.ts|packageImportAtomicCommit||other|const routineBatch = routines.preparePackageAddition(prepared.routines);"
       ]
     },
@@ -2036,7 +2122,7 @@
         "server/index.ts|decisionLevelStamp||other|turns.set(turn.generation, botPermissionMode(store.projectBotForTask(bot.id, threadId) ?? bot));",
         "server/index.ts|drainQueuedSends||other|const bot = store.projectBotForTask(row.ownerId, row.threadId);",
         "server/index.ts|dropHeldAskerWakes||other|askingMode: botPermissionMode(directRuns.get(asker.threadId)?.snapshot ?? store.projectBotForTask(asker.botId, asker.threadId) ?? store.bot(asker.botId)),",
-        "server/index.ts|emailColdLevel||other|const settings = applyResolvedRoutineCeilings(store.projectBotForTask(botId, threadId) ?? bot, [routineRunLevel(threadId, botId)?.mode, routineConversationMode(threadId), sourceMode]);",
+        "server/index.ts|emailColdLevel||other|const current = active && active.botId === botId ? applyRoutinePermissionMode(bot, decisionLiveLevel(active, bot)) : store.projectBotForTask(botId, threadId) ?? bot;",
         "server/index.ts|fluxDispatchScope||other|modelSelectionOf: (b, t) => (store.projectBotForTask(b.id, t) ?? store.bots.find(x => x.id === b.id)!).modelSelection,",
         "server/index.ts|fluxDispatchScope||other|turnRouting: (b, t) => turnRouting(store.projectBotForTask(b.id, t) ?? store.bots.find(x => x.id === b.id)!),",
         "server/index.ts|formatCallAgo||other|noLimits: intent => noLimitsAppliesTo(isWorkspaceOwner(threadHumanPrincipal(intent.threadId)) ? 'unattended' : 'guest', store.projectBotForTask(intent.botId,intent.threadId) ?? store.bot(intent.botId)),",
@@ -2046,16 +2132,20 @@
         "server/index.ts|pumpSettledProjectHandoffs||other|const settings=store.projectBotForTask(botId,threadId) ?? store.bot(botId);",
         "server/index.ts|recordDecisionProvenance||other|if (bot) decisionBotLevels.get(bot.id)?.turns.set(provenance.generation, botPermissionMode(store.projectBotForTask(bot.id, provenance.threadId) ?? bot));",
         "server/index.ts|releaseForgetStampCounts|if (m && method === \"GET\") {|other|const selection = store.projectBotForTask(bot.id, bot.threadId)?.modelSelection ?? bot.modelSelection;",
+        "server/index.ts|releaseForgetStampCounts|if (m && method === \"PATCH\") {|other|const chosen=JSON.stringify(store.projectBotForTask(m[1],m[2])?.modelSelection);",
         "server/index.ts|releaseForgetStampCounts|if (m && method === \"PATCH\") {|other|const current=store.projectBotForTask(m[1],m[2]);if(!current)return json(res,404,{error:\"no such task\"});",
+        "server/index.ts|releaseForgetStampCounts|if (m && method === \"PATCH\") {|other|if(JSON.stringify(store.projectBotForTask(m[1],m[2])?.modelSelection)!==chosen)return json(res,409,{error:\"This chat's model changed. Check it and try again.\",code:\"stale\"});",
         "server/index.ts|releaseForgetStampCounts|if (m && method === \"POST\") {|other|const selection = store.projectBotForTask(commandBot.id, commandThread)?.modelSelection ?? commandBot.modelSelection;",
         "server/index.ts|releaseForgetStampCounts|if (method === \"DELETE\") {|other|let settingsBot = forBot && threadParam ? store.projectBotForTask(forBot.id, threadParam) ?? forBot : forBot;",
         "server/index.ts|signInRefusal||other|const picked = store.projectBotForTask(bot.id, threadId)?.modelSelection ?? bot.modelSelection;",
+        "server/index.ts|startRoute||other|const picked = () => asked ?? store.projectBotForTask(bot.id, threadId)?.modelSelection ?? bot.modelSelection;",
         "server/index.ts|startTurnAdmitting||other|const before = store.projectBotForTask(botId, threadId);",
         "server/index.ts|startTurnAdmitting||other|const projected=store.projectBotForTask(botId,threadId);",
         "server/index.ts|walkHeldContinuations||other|const routeBot = store.projectBotForTask(botId, threadId) ?? bot;",
         "server/index.ts|wireTaskPermissions||other|const effective = bot ? store.projectBotForTask(bot.id, threadId) : null;",
         "server/memory/pip-reflect-host.ts|reflectBotsOf||other|const routeStamp = () => reflectRouteStamp({ threadIds, options }, t => (store.projectBotForTask(bot.id, t) ?? store.bots.find(x => x.id === bot.id))?.modelSelection);",
-        "server/memory/routes.ts|memcoreThreadNoLimits||other|const level=executionStore()?.projectBotForTask(access.botId,access.threadId);"
+        "server/memory/routes.ts|memcoreThreadNoLimits||other|const level=executionStore()?.projectBotForTask(access.botId,access.threadId);",
+        "server/memory/routes.ts|memoryAgentRouteInner||other|&&executionStore()?.projectBotForTask(access.botId,access.threadId)?.fullAccess"
       ]
     },
     "classification": "definition",
@@ -2502,6 +2592,7 @@
         "server/cloud-home/engine-login.ts|relay||other|if (agyLogin && options.revalidate && !(gate && options.revalidate(gate.who))) { discard(); if (ws.readyState === ws.OPEN) ws.close(1008, \"revoked\"); return; }",
         "server/email/restore-job.ts|abort||other|try { this.o.effects?.discard?.(next); } catch { /* clearing tries again */ }",
         "server/email/restore-job.ts|clear||other|if (e.phase === \"aborted\") { try { this.o.effects?.discard?.(e.job); } catch { /* leftover bytes only; the data dir is not blocked */ } }",
+        "server/engine-install-node.ts|installNpmEngine||other|} finally { await candidate?.discard(); }",
         "server/grant-choke.ts|rememberAndAnswer||other|discard();",
         "server/health/stats-publisher.ts|publish||other|if (!publisher.ensureReady() || !publisher.chargeDay(result.bytes)) return discard();",
         "server/health/stats-publisher.ts|publish||other|if (!result.ok || result.sidecar || result.bytes < 1 || result.bytes > HEALTH_LIMITS.statsSnapshotBytes) return discard();",
@@ -2517,7 +2608,10 @@
         "server/routes/phone-ask.ts|phoneAskShare||other|if (e instanceof PhoneCommitConflict) { discard(); return refuse(\"conflict\"); }",
         "server/routes/phone-ask.ts|phoneAskShare||other|if (messageTooLargeRefusal(message)) { discard(); return refuse(\"too_large\"); }",
         "server/routes/phone-ask.ts|phoneAskShare||other|if (step.done || step.value.name !== `item-${it.n}` || !(\"data\" in step.value) || step.value.mime !== it.mime) { discard(); return refuse(\"invalid\"); }",
-        "server/routes/phone-ask.ts|phoneAskShare||other|{ target: targetFor(m.botId, threadId), sendStore: deps.sendStore, receipts: deps.receipts, deleteFiles: () => discard(), now: deps.now },"
+        "server/routes/phone-ask.ts|phoneAskShare||other|{ target: targetFor(m.botId, threadId), sendStore: deps.sendStore, receipts: deps.receipts, deleteFiles: () => discard(), now: deps.now },",
+        "server/waiting-replies.ts|clear||other|clear() { clearTimeout(timer); discard(path); clear?.(); } });",
+        "server/waiting-replies.ts|recoverWaitingReplies||other|catch { discard(path); continue; }",
+        "server/waiting-replies.ts|recoverWaitingReplies||other|discard(path);"
       ]
     },
     "classification": "staged-bot",
@@ -2567,7 +2661,11 @@
         "server/event-results.ts|deliver||other|if (bot.shared) return this.hold(result, key, \"bot_shared\");",
         "server/event-results.ts|deliver||other|return this.hold(result, key, \"target_moved\");",
         "server/event-results.ts|runResultPass||other|else if (outcome.state === \"held\") { source.hold(owed.runId, outcome.reason); tally.held++; }",
+        "server/hand-over.ts|record||other|release = this.#deps.hold(threadId);",
+        "server/hand-over.ts|stop||other|const held = recorded.map(threadId => this.#deps.hold(threadId)), letGo = () => { for (const release of held.splice(0)) release(); };",
         "server/harness/registry.ts|holdInstances||other|return this.holds.hold(instanceIds, waitMs, async (id) => this.get(id)?.adapter.holdIdle?.());",
+        "server/index.ts|holdReadyWork||other|failedSendSettles.set(owedSendKey(threadId, key), () => { if (item.error === \"Stopped by you\") hold(); else clearRefusedSend(key); });",
+        "server/index.ts|holdReadyWork||other|try { hold(); }",
         "server/index.ts|holdStagedAssignment||other|botOutsideWrites.hold(request.toBotId, { kind: 'assign', fromBotId: request.fromBotId ?? '',",
         "server/index.ts|libraryProposals||other|return botOutsideWrites.hold(targetId, { kind: 'routine-confirm', fromBotId: payload.botId, fromThreadId: payload.threadId, ref: payload.requestId, text: JSON.stringify(payload.operation) });",
         "server/index.ts|releaseForgetStampCounts|if (m && method === \"PATCH\") {|other|for (const id of stagedMembers) botOutsideWrites.hold(id, { kind: 'group-add', fromBotId: '', fromThreadId: group.threadId, text: `Join ${group.name}`, ref: group.id });",
@@ -2623,13 +2721,18 @@
       "code": "this.store.commitBotReview(new Map([[id, { ...bot, pendingRevision }]])); this.record(id);",
       "callers": [
         "server/ask-turn-state.ts|target||other||| !id(value.attemptId) || !revision(value.receiptRevision) || !revision(value.bindingEpoch)) return null;",
+        "server/brief-tracker.ts|save||other|const event = JSON.parse(this.revision()).n ?? 0;",
+        "server/brief-tracker.ts|save||other|if (this.revision() !== revision) throw new Error(\"The brief changed during this build\");",
         "server/browser-owner-session.ts|browserOwnerSessionRequest||other|const decorate = (status: BrowserStatus) => ({ ...status, ...(status.closeFailed ? { problem: browserOwnerFailure('browser_close_failed', bot!.name).message } : status.closing ? { problem: browserOwnerFailure('browser_closing', bot!.name).message } : {}), owned: status.owner === o.owner, canReclaim: o.canReclaim, selectionRevision: revision(), sessionKey });",
         "server/browser-owner-session.ts|browserOwnerSessionRequest||other|if (body.expectedRevision !== revision() || body.expectedKey !== sessionKey || currentKey() !== sessionKey) throw browserOwnerFailure('revision_changed', bot!.name);",
         "server/decision/implementation.ts|openRequest||other|try {if(!denials)throw new Error('deny-sources-missing');denyRev=freeze([...denials.revision(a.botId)]);deny=freeze([...deny,...denials.resolve(a.botId,ownerNl?action.ownerTargets??action.targets:action.targets).map(e=>({...e,span:e.span.slice(0,200)}))]);}catch{if(!fault)fault='deny';}",
         "server/decision/implementation.ts|refresh||other|let rev:readonly string[]|undefined;try{rev=denials?.revision(e.authority.botId);}catch{}",
+        "server/drivers/acp/fuigo.ts|catalogChangeCheck||other|const listed = revision();",
+        "server/drivers/acp/fuigo.ts|catalogChangeCheck||other|return () => revision() !== listed;",
         "server/index.ts|releaseForgetStampCounts|if (m && method === \"POST\") {|other||| !revision(body.receiptRevision) || !revision(body.bindingEpoch))",
         "server/index.ts|releaseForgetStampCounts|if (method === \"POST\" && path === \"/api/internal/bot-management\") {|engine|...(decision[0] === 'staged' ? { stage: (target: BotRecord, fields: import('./bot-staging-types.ts').PendingBotRevision['fields'], revision: string) => botOutsideWrites.revision(target.id, internalClaim.generation, internalClaim.threadId, sender.id, decision[1] as WriteReason, fields, revision) } : {}),",
         "server/memory/replay-walk.ts|toProof||other|get revision() { return walk.revision(); }, get epochs() { return walk.orderedEpochs(); },",
+        "server/morning-brief.ts|buildMorningBrief||other|const revision = tracker.revision();",
         "server/sentinel/publication.ts|readIssuesPage||other|const revision = store.revision();",
         "server/sentinel/publication.ts|viewFromStore||other|return buildView({ storeRevision: store.revision(), now, scanner, coverage, lastCheckedAt, lastCompleteCheckAt, records, openCount: store.unresolvedCounts().open });",
         "server/sentinel/scan.ts|runScan||other|if (store.revision() > 0 && (!published || published.storeRevision !== store.revision())) {",
@@ -2849,7 +2952,7 @@
       "code": "if (bot) { store.patchTask(bot.id, threadId, { unread: true }); return; }",
       "callers": [
         "server/frozen-replies.ts|recoverRow||other|markUnread(store, threadId);",
-        "server/routine-delivery.ts|deliverRoutineRun||other|if (existing?.routineRun?.status !== run.status && UNREAD.has(run.status)) deps.markUnread(target);"
+        "server/routine-delivery.ts|deliverRoutineRun||other|if (run.outcome !== \"nothing-new\" && existing?.routineRun?.status !== run.status && UNREAD.has(run.status)) deps.markUnread(target);"
       ]
     },
     "classification": "runtime-bookkeeping",
@@ -2953,6 +3056,7 @@
       "zone": "other",
       "code": "store.patchTask(botId, threadId, { modelSelection: restore.to === \"following\" ? undefined : restore.to, limitFailover: undefined });",
       "callers": [
+        "server/index.ts|returnAnsweredChats||other|if (!backupInUse(bot.id, task.threadId) && answeredSinceMove(bot, row, sendIds)) applyTurnRestore(bot.id, task.threadId, { rowId: row.rowId, to: row.was });",
         "server/index.ts|returnResetFailovers||other|try { applyTurnRestore(row.botId, row.threadId, { rowId: row.rowId, to: row.was }); } catch (error) { console.error(\"limit failover: an idle chat could not go back\", error); }",
         "server/index.ts|startTurnAdmitting||other|if(turnSelection.restore && !engineCommand)applyTurnRestore(botId,threadId,turnSelection.restore);"
       ]
@@ -3025,6 +3129,7 @@
         "server/index.ts|pumpSettledProjectHandoffs||other|if (existsSync(join(DATA_DIR, \"browser-extension\", \"approvals.json\"))) { try { browserExtensionRuntime(); } catch { /* the cards stay closed */ } }",
         "server/index.ts|releaseForgetStampCounts|if (method === \"GET\" && !cloudHome && isDesktopApp(req.headers, url.searchParams) &&|engine|await browserExtensionRuntime().start().catch(() => undefined);",
         "server/index.ts|releaseForgetStampCounts|if (method === \"GET\") return json(res, 200, { enabled: clients.enabled, clients: clients.list(), profiles: browserExtension?.status().profiles ?? [] });|engine|const runtime = browserExtensionRuntime();",
+        "server/index.ts|releaseForgetStampCounts|if (method === \"GET\") return json(res, 200, {|engine|await browserExtensionRuntime().connectOwner(parsed.data.browser ?? \"chrome\");",
         "server/index.ts|releaseForgetStampCounts|if (method === \"GET\") {|engine|try { replacedBrowserTask(binding.threadId, await browserExtensionRuntime().ownerAction(binding.bindingId, \"start\", { surface: ownerSurface(req.headers, url.searchParams) })); }",
         "server/index.ts|releaseForgetStampCounts|if (method === \"POST\" && path === \"/api/internal/web-search\") {|engine|const binding = await browserExtensionRuntime().bind(store.bot(entry!.botId)!, internalClaim.threadId, () => authorized() && !requestEnded.signal.aborted && browserGrantOf(store.bot(entry!.botId) ?? {}) !== \"off\");",
         "server/index.ts|releaseForgetStampCounts|if (method === \"POST\" && path === \"/api/internal/web-search\") {|engine|const dispatch = () => browserExtensionRuntime().dispatch(extension.bindingId, body.method, body.params ?? {}, () => authorized()",
@@ -3163,30 +3268,31 @@
       "callers": [
         "server/index.ts|admitDirectSend||other|drainQueuedSends();",
         "server/index.ts|answerAsSendReply||other|try { drainQueuedSends(); } catch (error) { pushWarn(\"direct-answer\", error); }",
+        "server/index.ts|checkEarlierRunOf||other|}).then(state=>{if(state===\"ended\")drainQueuedSends();return state;}).finally(()=>{earlierRunChecks.delete(threadId);});",
         "server/index.ts|engineCommandForTurn||other|drainQueuedSends();",
-        "server/index.ts|finishGroupTurnOperation||other|drainQueuedSends();",
         "server/index.ts|freeThreadAfterRebuild||other|drainQueuedSends();",
         "server/index.ts|giveBackAdmittedTurn||other|store.setTaskActivity(botId, threadId, \"idle\"); retryDelegationsWaitingOn(botId); drainQueuedSends();",
         "server/index.ts|interruptDirectThread||other|drainQueuedSends(); drainConnectorResumes(); drainSecretResumes();",
         "server/index.ts|releaseForgetStampCounts|if (m && method === \"POST\") {|other|if (kind === \"bot\") drainQueuedSends(); else drainQueuedChannelSends();",
+        "server/index.ts|releaseGroupTurnOperation||other|drainQueuedSends();",
         "server/index.ts|releaseRefusedDirect||other|retryDelegationsWaitingOn(botId); drainQueuedSends(); void browserExtension?.approvals.drain().catch(() => {}); // H87: as releaseDirect",
         "server/index.ts|releaseRetainedOnClose||other|drainQueuedSends();",
         "server/index.ts|reloadProviders||other|drainQueuedSends();",
         "server/index.ts|reloadScopedProviders||other|drainQueuedSends();",
         "server/index.ts|replayDeferredDelegationRetries||other|drainQueuedSends();",
         "server/index.ts|retireStoppedDirectGeneration||other|drainQueuedSends(); drainConnectorResumes(); drainSecretResumes();",
+        "server/index.ts|routineAnswerWaitMs||other|drainQueuedSends();",
+        "server/index.ts|routineAnswerWaitMs||other|queueMicrotask(() => { drainQueuedSends(); });",
         "server/index.ts|rowsSinceNewestUserLine||other|settleOwedRefusals(); drainQueuedSends();",
         "server/index.ts|runGroupMemberTurnDispatch||other|drainQueuedSends();",
         "server/index.ts|runGroupMemberTurnDispatch||other|drainQueuedSends();drainConnectorResumes();drainSecretResumes(); void browserSetup?.drain(); void browserExtension?.approvals.drain().catch(() => {});drainTeamIncidents();",
         "server/index.ts|runGroupMemberTurnDispatch||other|queueMicrotask(() => { drainQueuedSends(); retryParkedDelegations(); });",
-        "server/index.ts|settleOwedEnds||other|if (sendSettled) drainQueuedSends(); // what waited behind it goes on now",
+        "server/index.ts|settleOwedEnds||other|if (sendSettled || owedWhileFull) queueMicrotask(() => drainQueuedSends());",
         "server/index.ts|settleRefusedLeaseTerminal||other|drainQueuedSends();",
         "server/index.ts|settleRefusedLeaseTerminal||other|if(!directRuns.get(event.threadId))drainQueuedSends();",
         "server/index.ts|spendPauseFingerprint||other|drainQueuedSends();",
         "server/index.ts|startTurnAdmitting||other|drainQueuedSends();",
-        "server/index.ts|startTurnAdmitting||other|retryDelegationsWaitingOn(bot.id); drainQueuedSends();",
-        "server/index.ts|workingThreadsOf||other|drainQueuedSends();",
-        "server/index.ts|workingThreadsOf||other|queueMicrotask(() => { drainQueuedSends(); });"
+        "server/index.ts|startTurnAdmitting||other|retryDelegationsWaitingOn(bot.id); drainQueuedSends();"
       ]
     },
     "classification": "read",
@@ -3215,7 +3321,7 @@
       "fn": "emailColdLevel",
       "route": "",
       "zone": "other",
-      "code": "const settings = applyResolvedRoutineCeilings(store.projectBotForTask(botId, threadId) ?? bot, [routineRunLevel(threadId, botId)?.mode, routineConversationMode(threadId), sourceMode]);",
+      "code": "const current = active && active.botId === botId ? applyRoutinePermissionMode(bot, decisionLiveLevel(active, bot)) : store.projectBotForTask(botId, threadId) ?? bot;",
       "callers": [
         "server/index.ts|venuePostStored||other|botLevel: (botId, threadId, sourceRoutine) => emailColdLevel(botId, threadId, sourceRoutine),"
       ]
@@ -3479,7 +3585,7 @@
         "server/handoff-boundary.ts|sharedResultReturned||other|markTaskContextExternallyUpdated(source.bot, destination, messageId);",
         "server/index.ts|completeRoomAsk||other|if (source?.kind === \"bot\") markTaskContextExternallyUpdated(source.bot, hold.sourceThreadId, messageId!);",
         "server/index.ts|completeRoomAsk||other|if (source?.kind === \"bot\") markTaskContextExternallyUpdated(source.bot, receipt.sourceThreadId, delivered.id);",
-        "server/index.ts|validOwnWrite||other|const bot = store.bot(row.botId); if (bot) markTaskContextExternallyUpdated(bot, row.threadId, id);",
+        "server/index.ts|phoneSpokeFor||other|const bot = store.bot(row.botId); if (bot) markTaskContextExternallyUpdated(bot, row.threadId, id);",
         "server/index.ts|venuePostStored||other|if (bot) markTaskContextExternallyUpdated(bot, threadId, row.id);"
       ]
     },
@@ -3499,7 +3605,7 @@
         "server/handoff-boundary.ts|sharedResultReturned||other|markTaskContextExternallyUpdated(source.bot, destination, messageId);",
         "server/index.ts|completeRoomAsk||other|if (source?.kind === \"bot\") markTaskContextExternallyUpdated(source.bot, hold.sourceThreadId, messageId!);",
         "server/index.ts|completeRoomAsk||other|if (source?.kind === \"bot\") markTaskContextExternallyUpdated(source.bot, receipt.sourceThreadId, delivered.id);",
-        "server/index.ts|validOwnWrite||other|const bot = store.bot(row.botId); if (bot) markTaskContextExternallyUpdated(bot, row.threadId, id);",
+        "server/index.ts|phoneSpokeFor||other|const bot = store.bot(row.botId); if (bot) markTaskContextExternallyUpdated(bot, row.threadId, id);",
         "server/index.ts|venuePostStored||other|if (bot) markTaskContextExternallyUpdated(bot, threadId, row.id);"
       ]
     },
@@ -3510,17 +3616,48 @@
     "site": {
       "group": "G5",
       "file": "server/index.ts",
+      "fn": "moveBot",
+      "route": "",
+      "zone": "other",
+      "code": "store.patchBot(botId, patch, { preserveTaskSettings: true });",
+      "callers": [
+        "server/grok-plan-move.ts|run||other|if (modelSelection || backup) this.deps.moveBot(id, { ...(modelSelection ? { modelSelection } : {}), ...(backup ? { limitBackup: { ...bot.limitBackup!, selection: backup } } : {}) });"
+      ]
+    },
+    "classification": "owner-settings",
+    "reason": "The owner's desktop press on the Grok card moves a bot's model and limit backup to Grok's own program. The patch type allows only those two fields; task permissions are preserved and no grant is written."
+  },
+  {
+    "site": {
+      "group": "G5",
+      "file": "server/index.ts",
+      "fn": "moveChat",
+      "route": "",
+      "zone": "other",
+      "code": "store.patchTask(botId, threadId, { modelSelection });",
+      "callers": [
+        "server/grok-plan-move.ts|run||other|if (own) this.deps.moveChat(id, chat.threadId, own);"
+      ]
+    },
+    "classification": "owner-settings",
+    "reason": "The owner's desktop press on the Grok card moves one chat's own model to Grok's own program. The patch names only the model selection; the chat's permissions are not touched."
+  },
+  {
+    "site": {
+      "group": "G5",
+      "file": "server/index.ts",
       "fn": "packageImportAtomicCommit",
       "route": "",
       "zone": "other",
-      "code": "const botBatch = store.preparePackageAddition(prepared.bots, prepared.groups, { born: new Set(prepared.bornBotIds), ...(ownerLevel ? { ownerLevel: true as const } : {}) });",
+      "code": "const botBatch = store.preparePackageAddition(prepared.bots, prepared.groups, { completeGrok, born: new Set(prepared.bornBotIds), ...(ownerLevel ? { ownerLevel: true as const } : {}) });",
       "callers": [
-        "server/index.ts|importReviewedContents||other|atomicCommit: packageImportAtomicCommit(refuseRepeatedImport, hire !== undefined),",
+        "server/index.ts|importReviewedContents||other|packageImportAtomicCommit(refuseRepeatedImport, true)(step);",
+        "server/index.ts|importReviewedContents||other|} : packageImportAtomicCommit(refuseRepeatedImport, false, grok),",
         "server/index.ts|releaseForgetStampCounts|if (method === \"POST\" && (path === \"/api/packages/import\" || path === \"/api/starter-profiles\")) {|other|packageImportAtomicCommit(refuseRepeatedImport)(step);"
       ]
     },
     "classification": "narrowing",
-    "reason": "Reviewed package import prepares only new records that pass the no-access package guard; new bots cannot import approval grants. Only the first-run Hire (ownerLevel) then gives its bots the owner's own new-bot level from Store.ownerCreatedLevel (SWEEP-1210 SC04, MAIN-RULING :21186); every other import stays on Ask."
+    "reason": "New bots pass the no-access check before the owner's first-run level can apply. Completing a roster profile preserves the existing bot's permissions."
   },
   {
     "site": {
@@ -3531,7 +3668,8 @@
       "zone": "other",
       "code": "const routineBatch = routines.preparePackageAddition(prepared.routines);",
       "callers": [
-        "server/index.ts|importReviewedContents||other|atomicCommit: packageImportAtomicCommit(refuseRepeatedImport, hire !== undefined),",
+        "server/index.ts|importReviewedContents||other|packageImportAtomicCommit(refuseRepeatedImport, true)(step);",
+        "server/index.ts|importReviewedContents||other|} : packageImportAtomicCommit(refuseRepeatedImport, false, grok),",
         "server/index.ts|releaseForgetStampCounts|if (method === \"POST\" && (path === \"/api/packages/import\" || path === \"/api/starter-profiles\")) {|other|packageImportAtomicCommit(refuseRepeatedImport)(step);"
       ]
     },
@@ -3720,6 +3858,19 @@
       "fn": "releaseForgetStampCounts",
       "route": "if (m && method === \"PATCH\") {",
       "zone": "other",
+      "code": "const chosen=JSON.stringify(store.projectBotForTask(m[1],m[2])?.modelSelection);",
+      "callers": []
+    },
+    "classification": "read",
+    "reason": "Snapshots the chat's current model and rejects a stale choice. Projecting the selection does not write or grant access."
+  },
+  {
+    "site": {
+      "group": "G5",
+      "file": "server/index.ts",
+      "fn": "releaseForgetStampCounts",
+      "route": "if (m && method === \"PATCH\") {",
+      "zone": "other",
       "code": "const current=store.projectBotForTask(m[1],m[2]);if(!current)return json(res,404,{error:\"no such task\"});",
       "callers": []
     },
@@ -3777,6 +3928,19 @@
     },
     "classification": "owner-settings",
     "reason": "Owner Settings, explicit import/copy, connection setup, or confirmed owner backup selection. The route validates its authenticated surface; standing settings use their narrower computer/desktop rule. Staged records cannot receive live grants or lead status."
+  },
+  {
+    "site": {
+      "group": "G5",
+      "file": "server/index.ts",
+      "fn": "releaseForgetStampCounts",
+      "route": "if (m && method === \"PATCH\") {",
+      "zone": "other",
+      "code": "if(JSON.stringify(store.projectBotForTask(m[1],m[2])?.modelSelection)!==chosen)return json(res,409,{error:\"This chat's model changed. Check it and try again.\",code:\"stale\"});",
+      "callers": []
+    },
+    "classification": "read",
+    "reason": "Snapshots the chat's current model and rejects a stale choice. Projecting the selection does not write or grant access."
   },
   {
     "site": {
@@ -3907,6 +4071,19 @@
     },
     "classification": "narrowing",
     "reason": "Owner removal/undo path deletes existing remembered grants and cannot add permission."
+  },
+  {
+    "site": {
+      "group": "G5",
+      "file": "server/index.ts",
+      "fn": "releaseForgetStampCounts",
+      "route": "if (m && method === \"POST\") {",
+      "zone": "other",
+      "code": "return targetCheck(registry, gen, selection) && store.patchTask(record.id, ownerThreadId, { modelSelection: selection, limitFailover: undefined, resumeCursors: {} }) ? \"moved\" : \"stale\";",
+      "callers": []
+    },
+    "classification": "runtime-bookkeeping",
+    "reason": "The inbox switch to Fuigo updates model selection and clears failover and resume cursors without changing task permissions."
   },
   {
     "site": {
@@ -4320,6 +4497,23 @@
     "site": {
       "group": "G5",
       "file": "server/index.ts",
+      "fn": "startRoute",
+      "route": "",
+      "zone": "other",
+      "code": "const picked = () => asked ?? store.projectBotForTask(bot.id, threadId)?.modelSelection ?? bot.modelSelection;",
+      "callers": [
+        "server/index.ts|assertPressedStart||other|const now = own ? undefined : await startRoute(bot, threadId);",
+        "server/index.ts|releaseForgetStampCounts|if (m && method === \"GET\") {|other|return json(res, 200, await startRoute(bot, threadId, instanceId && model ? { instanceId, model, ...(connectionId ? { connectionId } : {}) } : undefined));",
+        "server/procs.ts|confirmWindowsRootClose||other|deliverTracked(owned, (done) => startRoute(() => { done(); armClose(); }), { afterMs: watchdog.afterMs, fallback: () => { watchdog.fallback(); armClose(); } });"
+      ]
+    },
+    "classification": "read",
+    "reason": "Reads the existing task model for routing without changing the bot or granting access."
+  },
+  {
+    "site": {
+      "group": "G5",
+      "file": "server/index.ts",
       "fn": "startTurnAdmitting",
       "route": "",
       "zone": "other",
@@ -4525,7 +4719,7 @@
       "code": "const effective = bot ? store.projectBotForTask(bot.id, threadId) : null;",
       "callers": [
         "server/index.ts|outsideNoLimitsNow||other|return (wireTaskPermissions(threadId) as { noLimits?: boolean }).noLimits === true || (botId ? botPermissionMode(store.bot(botId)) === \"unlimited\" : false);",
-        "server/index.ts|setupRoutineAnchor||other|withLastActivity({ busy: false, activity: \"idle\", ...(sharedWork ? { ...task, sharedWork: wireSharedWork(sharedWork) } : task), ...wireTaskPermissions(task.threadId), followsBotModel: task.modelSelection === undefined, ...(procedurePin && !roster ? { procedurePin } : {}), ...(liveSubtasks.has(task.threadId) && canReadHelpers?.(task.threadId) ? { subtasks: liveSubtasks.get(task.threadId) } : {}) });"
+        "server/index.ts|wireModelSelection||other|withLastActivity({ busy: false, activity: \"idle\", ...(sharedWork ? { ...task, sharedWork: wireSharedWork(sharedWork) } : task), ...wireTaskPermissions(task.threadId), ...(task.modelSelection ? { modelSelection: wireModelSelection(task.modelSelection) } : {}), followsBotModel: task.modelSelection === undefined, ...(procedurePin && !roster ? { procedurePin } : {}), ...(liveSubtasks.has(task.threadId) && canReadHelpers?.(task.threadId) ? { subtasks: liveHelpersForOwner(task.threadId) } : {}) });"
       ]
     },
     "classification": "read",
@@ -4662,6 +4856,22 @@
   {
     "site": {
       "group": "G5",
+      "file": "server/memory/routes.ts",
+      "fn": "memoryAgentRouteInner",
+      "route": "",
+      "zone": "other",
+      "code": "&&executionStore()?.projectBotForTask(access.botId,access.threadId)?.fullAccess",
+      "callers": [
+        "server/memory/routes.ts|memoryAgentRoute||other|if(path===\"/api/internal/memory/forget\")return withForgetStamp(database,()=>memoryAgentRouteInner(path,body,access,bridge,handles,extractor,options),announceForgetStamp);",
+        "server/memory/routes.ts|memoryAgentRoute||other|return memoryAgentRouteInner(path,body,access,bridge,handles,extractor,options);"
+      ]
+    },
+    "classification": "read",
+    "reason": "The memory route reads the current task level to identify repeated saves on a direct owner turn."
+  },
+  {
+    "site": {
+      "group": "G5",
       "file": "server/publish/site-registry.ts",
       "fn": "remove",
       "route": "",
@@ -4721,6 +4931,8 @@
         "server/index.ts|releaseForgetStampCounts|if (routineMatch && method === \"DELETE\") {|other|return routines!.remove(routineMatch[1])",
         "server/index.ts|releaseForgetStampCounts|if (webhookMatch && method === \"DELETE\") {|other|return webhooks.remove(webhookMatch[1])",
         "server/installation-encrypted-backup.ts|inspectEncryptedInstallationBackup||other|remove();void copying?.then(remove,remove);",
+        "server/limit-warnings.ts|claimLimitWarnings||other|if (ends !== undefined && ends <= now) remove(key);",
+        "server/limit-warnings.ts|claimLimitWarnings||other|if (seen?.resetsAt === null && plan.usedPercent !== null && plan.usedPercent < (early[0] ?? 80)) remove(id);",
         "server/link-removal.ts|clearingReadOnly||other|remove();",
         "server/local-inject-cleanup.ts|removeLocalHostInjections||other|if (driver === engine && environment && remove(host, { ...env, ...environment }) === \"removed\") status = \"removed\";",
         "server/local-inject-cleanup.ts|removeLocalHostInjections||other|let status = remove(host, env);",
@@ -4732,6 +4944,8 @@
         "server/mobile-push-routes.ts|removeNow||other|void deps.relay.remove({ bindingId: binding.bindingId, publisherToken: binding.publisherToken })",
         "server/phones/receipts.ts|reclaimShareOrphans||other|if (deps.remove(target).ok) deleted += 1; else keptCount += 1;",
         "server/phones/registry.ts|revoke||other|this.remove(deviceId);",
+        "server/pi-root-inventory.ts|installPiRootInventoryWiring||other|return {inventoryPath:()=>path,stats,dispose:()=>{clearTimeout(retry);remove();}};",
+        "server/project-drops.ts|deletingOwner||other|return await remove();",
         "server/publish/publish-ops.ts|publish||other|try { this.registry.remove(createdSite); } catch { /* it stays listed; Take down there clears it */ }",
         "server/publish/publish-ops.ts|removeSite||other|this.registry.remove(site.siteId);",
         "server/routes/phone-ask.ts|phoneAskShare||other|for (const f of files) { try { deps.files.remove(f.path); } catch { /* the planned list in the receipt still names it */ } }",
@@ -4783,9 +4997,11 @@
         "server/backup-coordinator.ts|recordClosedResult||other|this.save(s);return s.lastClosedResult;",
         "server/backup-coordinator.ts|releaseIdle||other|const s=this.read();if(s.job){s.job.phase=\"needs-review\";s.job.error=\"idle-release-unconfirmed\";this.save(s);}",
         "server/backup-coordinator.ts|requestManual||other|s.seen=[...s.seen,occurrence].slice(-256);this.save(s);return this.status();",
+        "server/backup-coordinator.ts|revokeClosed||other|this.save(s);",
         "server/backup-coordinator.ts|setAsideState||other|try{this.save(stateSchema.parse(kept),true);}",
         "server/backup-coordinator.ts|spendLandedHop||other|this.save(s);return true;",
         "server/backup-coordinator.ts|transitionHandoff||other|private transitionHandoff(id:string,from:string,to:z.infer<typeof jobSchema>[\"phase\"],check?:(s:State)=>void){const lease=this.lease();try{const s=this.read();if(this.readContext().wait||s.job?.handoff?.id!==id||s.job.phase!==from)throw new Error(\"BACKUP_HANDOFF_CHANGED\");check?.(s);s.job.phase=to;this.save(s);return this.status();}finally{lease.release();}}",
+        "server/backup-coordinator.ts|withdrawUpgrade||other|this.save({...s,job:previous.job,seen:previous.seen});",
         "server/backup-coordinator.ts|work||other|const s=this.read();if(s.job&&[\"claiming\",\"capturing\"].includes(s.job.phase)){s.job.phase=\"needs-review\";s.job.error=controller.signal.aborted?(controller.signal.reason===\"duration-exceeded\"?\"duration-exceeded\":\"cancelled\"):\"capture-unconfirmed\";this.save(s);return this.status();}throw error;",
         "server/backup-coordinator.ts|work||other|else if(this.now()-job.scheduledAt>s.schedule.catchupMs!){job.phase=\"skipped\";job.error=\"catchup-expired\";this.save(s);return this.status();}",
         "server/backup-coordinator.ts|work||other|if(!this.options.claimIdle||!this.options.captureOffline){job.phase=\"waiting-backup-mode\";this.save(s);return this.status();}",
@@ -4802,11 +5018,12 @@
         "server/backup-restic.ts|applyRetention||other|journal.state=\"pruning\";save();",
         "server/backup-restic.ts|applyRetention||other|save();",
         "server/backup-restic.ts|reconcile||other|const failed=()=>{prior.state=\"needs-review\";prior.error=\"snapshot-mismatch\";save();return{state:\"needs-review\",jobId:receipt.jobId};};",
-        "server/backup-restic.ts|reconcile||other|prior.state=\"verified\";prior.snapshotId=id;delete prior.error;save();try{rmSync(prior.stage,{recursive:true,force:true});}catch{/* a verified record stands without its copy */}return{state:\"verified\",jobId:receipt.jobId,snapshotId:id};",
-        "server/backup-restic.ts|store||other|const fail=(error:NonNullable<typeof state.error>)=>{state.state=\"needs-review\";state.error=error;const lock=released();save();return {state:state.state,snapshotId:state.snapshotId,error,...lock,...publicIdentity};};",
-        "server/backup-restic.ts|store||other|const id=snapshotId.safeParse(summaries.at(-1)?.snapshot_id);if(!id.success)return fail(\"upload-uncertain\");state.snapshotId=id.data;save();",
-        "server/backup-restic.ts|store||other|const save=()=>writeFileAtomic(journal,JSON.stringify(journalSchema.parse(state)),{mode:0o600});save();",
-        "server/backup-restic.ts|store||other|state.state=\"verified\";const lock=released();save();",
+        "server/backup-restic.ts|reconcile||other|prior.snapshotId=id;save();",
+        "server/backup-restic.ts|reconcile||other|prior.state=\"verified\";delete prior.error;save();try{rmSync(prior.stage,{recursive:true,force:true});}catch{/* a verified record stands without its copy */}return{state:\"verified\",jobId:receipt.jobId,snapshotId:id};",
+        "server/backup-restic.ts|upload||other|const fail=(error:NonNullable<typeof state.error>)=>{state.state=\"needs-review\";state.error=error;const lock=released();save();return {state:state.state,snapshotId:state.snapshotId,error,...lock,...publicIdentity};};",
+        "server/backup-restic.ts|upload||other|const id=snapshotId.safeParse(summaries.at(-1)?.snapshot_id);if(!id.success)return fail(\"upload-uncertain\");state.snapshotId=id.data;save();",
+        "server/backup-restic.ts|upload||other|const save=()=>writeFileAtomic(journal,JSON.stringify(journalSchema.parse(state)),{mode:0o600});save();",
+        "server/backup-restic.ts|upload||other|state.state=\"verified\";const lock=released();save();",
         "server/browser-control.ts|connect||other|e.connected = false; e.frame = undefined; e.generation++; this.save();",
         "server/browser-control.ts|constructor||other|if (migrated && !isReadOnly()) this.save();",
         "server/browser-control.ts|dispatch||other|catch (error) { if (browserEngineDown(error)) this.notRunning(e); else { protect(e, \"sensitive-page\"); this.save(); } }",
@@ -4889,10 +5106,11 @@
         "server/conversation-deletion.ts|begin||other|this.save([...this.pending(), entry]);",
         "server/conversation-deletion.ts|dismiss||other|if (changed) this.save(entries);",
         "server/conversation-deletion.ts|drain||other|try { this.save(entries); } catch (error) { console.warn(\"conversation deletion: the time of this try was not saved\", error); }",
-        "server/conversation-deletion.ts|finishOnce||other|this.save(this.pending().map((other) => other.id === entry.id ? { ...other, attachments: [], deferredAttachments: stillDeferred } : other));",
+        "server/conversation-deletion.ts|finishOnce||other|this.save(this.pending().map((other) => other.id === entry.id ? { ...other, attachments: failedNames, deferredAttachments: stillDeferred } : other));",
         "server/conversation-deletion.ts|markBlocked||other|this.save(entries);",
         "server/conversation-deletion.ts|mergeScopes||other|if (at >= 0) { entries[at] = { ...entries[at]!, engineHomes: homes, homesVerified: entry.homesVerified }; this.save(entries); }",
         "server/conversation-deletion.ts|queueIndexPass||other|this.save(next);",
+        "server/conversation-deletion.ts|queueIndexedAttachments||other|} else this.save(entries.map(other => other.id === id ? { ...other, deferredAttachments } : other));",
         "server/conversation-deletion.ts|saveEngineState||other|this.save(entries);",
         "server/conversation-deletion.ts|setOwed||other|try { this.save(entries); } catch (error) { console.warn(\"conversation deletion: could not save what is owed\", error); return false; }",
         "server/conversation-deletion.ts|showAgain||other|this.save(entries);",
@@ -4925,9 +5143,14 @@
         "server/human-principals.ts|observeVerifiedHuman||other|if (!old) save({ id, origin: { ...origin }, personId: null, revision: 1, active: true, ...(shown ? { display: shown } : {}) }, db);",
         "server/human-principals.ts|observeVerifiedHuman||other|save({ id, origin: { ...origin }, personId, revision: (old?.revision ?? 0) + 1, active: true, ...(shown ? { display: shown } : {}) }, db);",
         "server/human-principals.ts|revokeHumanConnection||other|if (value.active && value.origin.platform === platform && value.origin.connectionId === connectionId) { value.active = false; value.revision++; save(value, db); changed = true; }",
+        "server/index.ts|holdBotQueues||other|save();",
+        "server/index.ts|holdBotQueues||other|try { save(); return; }",
         "server/index.ts|releaseForgetStampCounts|if (bedrockRoute && method === \"POST\") {|engine|const saved = await bedrockBindings.save(id, body.data.profile !== undefined || body.data.region !== undefined ? { profile: body.data.profile ?? \"\", region: body.data.region ?? \"\" } : undefined);",
+        "server/index.ts|releaseForgetStampCounts|if (m && method === \"POST\") {|other|if (!prior) save();",
         "server/index.ts|releaseForgetStampCounts|if (method === \"POST\" && path === \"/api/internal/tool-result\") {|engine|return localJson(res, 201, toolResults.save({ botId: internalClaim.botId, threadId: internalClaim.threadId }, body.text, body.truncated as boolean | undefined));",
         "server/index.ts|releaseForgetStampCounts|if (method === \"POST\" && path === \"/api/sidebar-sections\") {|other|const saved = sidebarOrder.save(sidebarOrderForSurface(request.order, surface, store)!, { initial: request.initial });",
+        "server/local-servers.ts|forget||other|save();",
+        "server/local-servers.ts|record||other|save();",
         "server/mailbox/reader.ts|watch||other|save(epoch, ceiling, arrival);",
         "server/mailbox/reader.ts|watch||other|try { save(validity, next, undefined, true); } catch { /* retry on the next connection */ }",
         "server/mcp-grants.ts|mint||other|this.save();",
@@ -4950,6 +5173,8 @@
         "server/memory/gepa-ledger.ts|complete||other|save({ ...prior, state: \"revoked\", valueHash });",
         "server/memory/gepa-ledger.ts|lookupOrReserve||other|save({ callId, inputHash, kind, state: \"reserved\" });",
         "server/memory/gepa-ledger.ts|releaseNotStarted||other|save({ ...prior, state: \"not-started\" });",
+        "server/memory/learning-pause.ts|admit||other|this.save(db, { ...state, probe: this.probe, until: Date.now() + 300_000 });",
+        "server/memory/learning-pause.ts|finish||other|this.save(db, { failures, until });",
         "server/memory/procedure-review.ts|claimProcedureReview||other|const persist=<T extends Intent>(intent:T)=>write(db=>{save(db,intent);return intent;});",
         "server/memory/procedure-review.ts|claimProcedureReview||other|save(db,{...initial,status:\"complete\",reason:\"accepted\"});return true;",
         "server/memory/procedure-review.ts|claimProcedureReview||other|write(db=>{try{transaction(apply);}catch(error){save(db,deferred(error));}});",
@@ -4976,6 +5201,7 @@
         "server/memory/revoke-marker.ts|advance||other|job.phase = \"done\"; job.state = \"done\"; c = {}; bumpDenyGeneration(db); save(); if (prune) pruneFinished(db, budget); return \"progress\";",
         "server/memory/revoke-marker.ts|advance||other|save();",
         "server/memory/revoke-marker.ts|advance||other|} else { job.state = job.state === \"undoing\" ? \"undone\" : \"done\"; save(); return \"progress\"; }",
+        "server/morning-brief.ts|buildMorningBrief||other|expired = tracker.save(id, input.trial ? { trial: true, cards } : { ...paper, config: settings }, revision, days, () => input.publish?.(path), announced.map(card => card.id));",
         "server/phone-calls/service.ts|saveSettings||other|const rev = this.revisions.save(settings);",
         "server/project-old-files.ts|copyProject||other|const first = reserve(record.root, record, OLD_FILES_NAME, next => save(next));",
         "server/project-old-files.ts|copyProject||other|const later = reserve(root, slot, LATER_FILES_NAME, next => save({ later: next }));",
@@ -4991,6 +5217,8 @@
         "server/remote-control.ts|seen||other|return at > this.state.seenAt ? this.save({ ...this.snapshot(), seenAt: at }) : this.snapshot();",
         "server/remote-control.ts|set||other|return this.save(next);",
         "server/routines.ts|applyRunEvent||other|this.save({ runs: [run] });",
+        "server/routines.ts|applyRunEvent||other|this.save({ runs: [run], ...(updated ? { routines: [updated] } : {}) });",
+        "server/routines.ts|applyRunEvent||other|this.save({ runs: [run], routines: [owner] });",
         "server/routines.ts|cancelQueuedWebhook||other|if (changed.length) this.save({ runs: changed });",
         "server/routines.ts|clearEventResult||other|try { this.save({ runs: [run] }); } catch (error) { run.eventResult = before; throw error; }",
         "server/routines.ts|commitMutation||other|this.save();",
@@ -5021,6 +5249,7 @@
         "server/routines.ts|tickBody||other|this.save({ runs: [run] });",
         "server/routines.ts|tickBody||other|this.save({ runs: [run] }); this.emitRun(run);",
         "server/routines.ts|tickBody||other|this.save({ runs: [run] }); this.emitRun(run); continue;",
+        "server/routines.ts|tickBody||other|this.save({ runs: [run], routines: [owner] });",
         "server/routines.ts|tickBody||other|this.save({ runs: [run], routines: adopted ? [owner] : [] });",
         "server/routines.ts|tickBody||other|try { this.save({ runs: [live] }); this.emitRun(live); } catch { live.attention = undefined; }",
         "server/send-attempt-state.ts|retireThread||other|for (const action of actions) save(\"action\", String(action.action_id));",
@@ -5274,7 +5503,7 @@
       "callers": [
         "server/cloud-home/engine-signins.ts|moveBotOntoSignedInEngine||other|return deps.store.casEngineMove(botId, {",
         "server/engine-repick.ts|attempt||other|const result = deps.store.casEngineMove(botId, {",
-        "server/index.ts|releaseForgetStampCounts|if (m && method === \"POST\") {|other|const result = store.casEngineMove(record.id, { expectRev: body.engineRev, selection, mark: \"clear\", requireMark: false, predicate: () => targetCheck(registry, gen, selection), ownerThreadId });"
+        "server/index.ts|releaseForgetStampCounts|if (m && method === \"POST\") {|other|const result = store.casEngineMove(record.id, { expectRev: engineRev, selection, mark: \"clear\", requireMark: false, predicate: () => targetCheck(registry, gen, selection), ownerThreadId });"
       ]
     },
     "classification": "runtime-bookkeeping",
@@ -5438,6 +5667,7 @@
       "zone": "other",
       "code": "this.saveBots();",
       "callers": [
+        "server/index.ts|settleRefusedLeaseTerminal||other|store.consumeTaskExternalUpdates(directRun.botId, event.threadId, [...answers].map(handoffReplyId));",
         "server/index.ts|startTurnAdmitting||other|store.consumeTaskExternalUpdates(bot.id, threadId, deliveredExternalIds(externalDelivery, transcript));"
       ]
     },
@@ -5639,7 +5869,7 @@
       "code": "this.saveGroups();",
       "callers": [
         "server/index.ts|releaseCloudBotForDeletion||other|deleteGroup: id => { store.deleteGroup(id); },",
-        "server/index.ts|releaseForgetStampCounts|if (m && method === \"DELETE\") {|other|const { report } = await runConversationDeletion(conversationDeletions, groupDeletionInput(group, [...threadIds]), () => { const deleted = store.deleteGroup(group.id, { committed: removeCopyAfterDelete }); if (deleted) dropRoomShares(database(), { roomId: group.id }); return deleted; }, () => retireEngineSessions([...threadIds]));",
+        "server/index.ts|releaseForgetStampCounts|if (m && method === \"DELETE\") {|other|const { report } = await projectDrops.deletingOwner(group.id, () => runConversationDeletion(conversationDeletions, groupDeletionInput(group, [...threadIds]), () => { const deleted = store.deleteGroup(group.id, { committed: removeCopyAfterDelete }); if (deleted) dropRoomShares(database(), { roomId: group.id }); return deleted; }, () => retireEngineSessions([...threadIds])));",
         "server/library-proposals.ts|rollbackCreated||other|try { store.deleteGroup(id); }",
         "server/wipe/red/production-support.ts|productionTurnCounters||other|const result={reads,replaces,realpathCalls:realpaths()};if(typeof remove==='function')remove();store.deleteGroup(group.id);bot.tasks=originalTasks;store.deleteBot(bot.id);f.dispose();return result;"
       ]
@@ -5800,11 +6030,13 @@
         "server/drivers/acp/core.ts|create|else if (msg.id === undefined && typeof msg.method === \"string\") {|other|emit({ ...base(threadId, turnId), type: \"item.completed\", itemId, itemType: \"tool\", ok: outcome !== null && outcome !== \"aborted\" });",
         "server/drivers/acp/core.ts|create|else if (msg.id === undefined && typeof msg.method === \"string\") {|other|emit({ ...base(threadId, turnId), type: \"item.completed\", itemId, itemType: \"tool\", ok: true });",
         "server/drivers/acp/core.ts|create|else if (msg.id === undefined && typeof msg.method === \"string\") {|other|emit({ ...base(threadId, turnId), type: \"item.completed\", itemId: noticeId, itemType: \"tool\", ok: true });",
+        "server/drivers/acp/core.ts|create|else if (msg.id === undefined && typeof msg.method === \"string\") {|other|emit({ ...base(threadId, turnId), type: \"item.completed\", itemType: \"tool\", itemId, ok: true });",
         "server/drivers/acp/core.ts|create|else if (msg.id === undefined && typeof msg.method === \"string\") {|other|emit({ ...base(threadId, turnId), type: \"item.started\", itemId, itemType: \"tool\", origin: \"murage\", title });",
         "server/drivers/acp/core.ts|create|else if (msg.id === undefined && typeof msg.method === \"string\") {|other|emit({ ...base(threadId, turnId), type: \"item.started\", itemId, itemType: \"tool\", origin: \"murage\", title, toolKind: \"notice\" });",
         "server/drivers/acp/core.ts|create|else if (msg.id === undefined && typeof msg.method === \"string\") {|other|emit({ ...base(threadId, turnId), type: \"item.started\", itemId, itemType: \"tool\", origin: \"murage\", toolKind: \"notice\", title });",
         "server/drivers/acp/core.ts|create|else if (msg.id === undefined && typeof msg.method === \"string\") {|other|emit({ ...base(threadId, turnId), type: \"item.started\", itemId, itemType: \"tool\", origin: \"murage\", toolKind: \"notice\", title: `${ENGINE} no longer offers ${previous}. Using ${fallback}.` });",
         "server/drivers/acp/core.ts|create|else if (msg.id === undefined && typeof msg.method === \"string\") {|other|emit({ ...base(threadId, turnId), type: \"item.started\", itemId: noticeId, itemType: \"tool\", origin: \"murage\", title: \"Picked up this conversation in a fresh session\", toolKind: \"notice\" });",
+        "server/drivers/acp/core.ts|create|else if (msg.id === undefined && typeof msg.method === \"string\") {|other|emit({ ...base(threadId, turnId), type: \"item.started\", itemType: \"tool\", origin: \"engine\", itemId, title: \"compact\" });",
         "server/drivers/acp/core.ts|create|else if (msg.id === undefined && typeof msg.method === \"string\") {|other|emit({ ...base(threadId, turnId), type: \"request.opened\", requestId, requestType: \"question\", tool: \"mcp_approval\", ambient: true,",
         "server/drivers/acp/core.ts|create|else if (msg.id === undefined && typeof msg.method === \"string\") {|other|emit({ ...base(threadId, turnId), type: \"request.resolved\", requestId, behavior: \"deny\", source: \"system\", settlement: \"superseded\" });",
         "server/drivers/acp/core.ts|create|else if (msg.id === undefined && typeof msg.method === \"string\") {|other|emit({ ...base(threadId, turnId), type: \"request.resolved\", requestId, behavior: allow ? \"allow\" : \"deny\", source: allow || behavior === \"deny\" ? source : \"system\", approvalScope: \"local-computer\" });",
@@ -5812,12 +6044,13 @@
         "server/drivers/acp/core.ts|create|else if (msg.id === undefined && typeof msg.method === \"string\") {|other|emit({ ...base(threadId, turnId), type: \"runtime.error\", ...describeSpawnFailure(e, config.cli), ...(promptWrites === 0 ? { nothingSent: true as const } : {}) });",
         "server/drivers/acp/core.ts|create|else if (msg.id === undefined && typeof msg.method === \"string\") {|other|emit({ ...base(threadId, turnId), type: \"runtime.error\", ...describeSpawnFailure(error as NodeJS.ErrnoException, config.cli) });",
         "server/drivers/acp/core.ts|create|else if (msg.id === undefined && typeof msg.method === \"string\") {|other|emit({ ...base(threadId, turnId), type: \"runtime.error\", message: \"Hermes bot turns require the default approval mode. The prompt was not sent.\" });",
-        "server/drivers/acp/core.ts|create|else if (msg.id === undefined && typeof msg.method === \"string\") {|other|emit({ ...base(threadId, turnId), type: \"runtime.error\", message: LEDGER_REFUSAL_LINE });",
         "server/drivers/acp/core.ts|create|else if (msg.id === undefined && typeof msg.method === \"string\") {|other|emit({ ...base(threadId, turnId), type: \"runtime.error\", message: `${ENGINE} could not stop its refused startup. Try again or switch engine.` });",
         "server/drivers/acp/core.ts|create|else if (msg.id === undefined && typeof msg.method === \"string\") {|other|emit({ ...base(threadId, turnId), type: \"runtime.error\", message: error === undefined ? LEDGER_REFUSAL_LINE : \"The mounted tool connection stopped.\" });",
         "server/drivers/acp/core.ts|create|else if (msg.id === undefined && typeof msg.method === \"string\") {|other|emit({ ...base(threadId, turnId), type: \"runtime.error\", message: hostPowerMessage() });",
+        "server/drivers/acp/core.ts|create|else if (msg.id === undefined && typeof msg.method === \"string\") {|other|emit({ ...base(threadId, turnId), type: \"runtime.error\", message: refusalLineFor((e as { fence?: import(\"../../memory/lineage-types.ts\").LineageVerdict }).fence) });",
         "server/drivers/acp/core.ts|create|else if (msg.id === undefined && typeof msg.method === \"string\") {|other|emit({ ...base(threadId, turnId), type: \"turn.completed\", ok: true, stopReason: \"cancelled\", cost: null });",
         "server/drivers/acp/core.ts|create|else if (msg.id === undefined && typeof msg.method === \"string\") {|other|emit({ ...base(threadId, turnId), type: \"turn.started\" });",
+        "server/drivers/acp/core.ts|create|else if (msg.id === undefined && typeof msg.method === \"string\") {|other|emit({ ...eventBase, type: \"runtime.error\", engineCode: \"cloud_home_call_too_large\",",
         "server/drivers/acp/core.ts|create|else if (msg.id === undefined && typeof msg.method === \"string\") {|other|emit({ ...eventBase, type: \"runtime.error\", message: NOT_ON_PLAN_LINE, gatewayCode: \"premium_locked\", fluxDecision: planDecision,",
         "server/drivers/acp/core.ts|create|else if (msg.id === undefined && typeof msg.method === \"string\") {|other|emit({...base(threadId,turnId),type:'item.completed',itemId:noticeId,itemType:'tool',ok:true});",
         "server/drivers/acp/core.ts|create|else if (msg.id === undefined && typeof msg.method === \"string\") {|other|emit({...base(threadId,turnId),type:'item.started',itemId:noticeId,itemType:'tool',origin:'murage',toolKind:'notice',title:'Continued at the new level'});",
@@ -5841,7 +6074,7 @@
         "server/drivers/acp/core.ts|create||other|emit({ ...base(threadId, turnId), type: \"item.started\", itemId, itemType: \"tool\", origin: \"murage\", title: ASK_STOP_NOTE, toolKind: \"notice\" });",
         "server/drivers/acp/core.ts|create||other|emit({ ...base(threadId, turnId), type: \"item.started\", itemId, itemType: \"tool\", origin: \"murage\", title: name, ...(noticeIdentity ? { folderTrustNoticeIdentity: noticeIdentity } : {}), });",
         "server/drivers/acp/core.ts|create||other|emit({ ...base(threadId, turnId), type: \"item.started\", itemId, itemType: \"tool\", origin: \"murage\", toolKind: \"notice\", title: \"The engine stopped before approval delivery could be confirmed.\" });",
-        "server/drivers/acp/core.ts|create||other|emit({ ...base(threadId, turnId), type: \"runtime.error\", ...ownSignIn(support), setup: true });",
+        "server/drivers/acp/core.ts|create||other|emit({ ...base(threadId, turnId), type: \"runtime.error\", ...(missing ? modelUnavailable(turn.model!) : { ...ownSignIn(support), setup: true }) });",
         "server/drivers/acp/core.ts|create||other|emit({ ...base(threadId, turnId), type: \"runtime.error\", message: \"Hermes permission could not be bound to the approved action; Murage rejected it.\" });",
         "server/drivers/acp/core.ts|create||other|emit({ ...base(threadId, turnId), type: \"runtime.error\", message: \"Hermes ran a tool without Murage’s check, so Murage stopped this turn.\" });",
         "server/drivers/acp/core.ts|create||other|emit({ ...base(threadId, turnId), type: \"runtime.error\", message: \"The engine repeated an approval request before the earlier request finished. Murage stopped this turn to avoid asking you again.\" });",
@@ -5851,8 +6084,8 @@
         "server/drivers/acp/core.ts|create||other|emit({ ...base(threadId, turnId), type: \"runtime.error\", message: `${ENGINE} offered approval choices that share an ID, so Murage cancelled the request without asking you.` });",
         "server/drivers/acp/core.ts|create||other|emit({ ...base(threadId, turnId), type: \"runtime.error\", message: engineClosedLine(ENGINE, null) });",
         "server/drivers/acp/core.ts|create||other|emit({ ...base(threadId, turnId), type: \"steer.confirmed\", interjectionId: echoed });",
-        "server/drivers/acp/core.ts|create||other|emit({ ...base(threadId, turnId), type: \"turn.completed\", ok, stopReason, cost: null, ...(!ok && !stopWasAsked() && settledBusy && turn.fuigoBusyContext ? { fuigoBusy: settledBusy } : {}), ...(readsComplete ? { readsComplete: true as const } : {}), ...(helperRow ? { helperRow } : {}), ...(deniedBy ? { deniedBy } : {}), ...(settledUsage ? { usage: settledUsage } : {}), ...(settledCharge !== undefined ? { charge: settledCharge } : {}), ...(state.toolsUnavailable.length ? { toolsUnavailable: state.toolsUnavailable } : {}), ...(state.mcpReadiness ? { mcpReadiness: state.mcpReadiness } : {}) });",
-        "server/drivers/acp/core.ts|create||other|emit({ ...base(threadId, turnId), type: \"turn.completed\", ok: false, stopReason: \"auth_required\", cost: null });",
+        "server/drivers/acp/core.ts|create||other|emit({ ...base(threadId, turnId), type: \"turn.completed\", ok, stopReason, cost: null, ...(!ok && !stopWasAsked() && settledBusy && turn.fuigoBusyContext ? { fuigoBusy: settledBusy } : {}), ...(fuigoOmissions ? { fuigoOmissions } : {}), ...(readsComplete ? { readsComplete: true as const } : {}), ...(helperRow ? { helperRow } : {}), ...(deniedBy ? { deniedBy } : {}), ...(settledUsage ? { usage: settledUsage } : {}), ...(settledCharge !== undefined ? { charge: settledCharge } : {}), ...(state.toolsUnavailable.length ? { toolsUnavailable: state.toolsUnavailable } : {}), ...(state.mcpReadiness ? { mcpReadiness: state.mcpReadiness } : {}) });",
+        "server/drivers/acp/core.ts|create||other|emit({ ...base(threadId, turnId), type: \"turn.completed\", ok: false, stopReason: missing ? \"failed\" : \"auth_required\", cost: null });",
         "server/drivers/acp/core.ts|create||other|emit({ ...base(threadId, turnId), type: \"turn.started\" });",
         "server/drivers/acp/core.ts|create||other|emit({ ...base(threadId, turnId), type: 'request.resolved', requestId,",
         "server/drivers/acp/core.ts|create||other|emit({ ...base(threadId, turnId), type: 'runtime.error', message: 'The engine did not acknowledge the changed permission level.' });",
@@ -5866,6 +6099,7 @@
         "server/drivers/acp/core.ts|create||other|if (!state.settled && !state.cancelRequested && !state.stopRequested) emit({ ...base(threadId, turnId), type: \"turn.diagnostic\", category, quietMs });",
         "server/drivers/acp/core.ts|create||other|if (cut.notRun && !toolRows.has(u.toolCallId)) { toolRows.add(u.toolCallId); emit({ ...base(threadId, turnId), type: \"item.started\", itemType: \"tool\", origin: \"engine\", itemId: u.toolCallId, title: resolveToolLabel(u.title, u.rawInput).name }); }",
         "server/drivers/acp/core.ts|create||other|if (deliverWipeGuardTerminal(event, terminal => emit(terminal, source))) return;",
+        "server/drivers/acp/core.ts|create||other|if (engineCloseFailure) emit({ ...base(threadId, turnId), type: \"runtime.error\", ...engineCloseFailure });",
         "server/drivers/acp/core.ts|create||other|if (entries) emit({ ...base(threadId, turnId), type: \"plan.updated\", entries });",
         "server/drivers/acp/core.ts|create||other|if (hermes.errors.length > errors) emit({ ...base(threadId, turnId), type: \"runtime.error\", message: \"Hermes permission could not be bound to the approved action; Murage rejected it.\" });",
         "server/drivers/acp/core.ts|create||other|if (preparing) emit({ ...base(threadId, turnId), type: \"item.completed\", itemId: preparingId, itemType: \"tool\", ok: true });",
@@ -5959,9 +6193,10 @@
         "server/drivers/codex.ts|create|const connectionError = msg.method === \"error\" && p.threadId === undefined && p.turnId === undefined;|other|emit({ ...base(threadId, turnId), type: \"item.completed\", itemType: \"tool\", itemId: item.id, ok: true });",
         "server/drivers/codex.ts|create|const connectionError = msg.method === \"error\" && p.threadId === undefined && p.turnId === undefined;|other|emit({ ...base(threadId, turnId), type: \"item.started\", itemType: \"tool\", origin: \"murage\", itemId: item.id, title: \"compact\" });",
         "server/drivers/codex.ts|create|const connectionError = msg.method === \"error\" && p.threadId === undefined && p.turnId === undefined;|other|emit({ ...base(threadId, turnId), type: \"item.updated\", itemType: \"reasoning\", tokens: null });",
+        "server/drivers/codex.ts|create|const connectionError = msg.method === \"error\" && p.threadId === undefined && p.turnId === undefined;|other|emit({ ...base(threadId, turnId), type: \"runtime.error\", ...CODEX_SIGN_IN, message: codexSignInWords(refusal!), ...(CODEX_401.test(refusal!) ? { httpStatus: 401 } : {}), ...(workSeen && { workSeen: true as const }) });",
         "server/drivers/codex.ts|create|const connectionError = msg.method === \"error\" && p.threadId === undefined && p.turnId === undefined;|other|emit({ ...base(threadId, turnId), type: \"runtime.error\", message: gatewayBusyLine(\"Flux\", \"keyBlocked\"), providerError: refusal, fluxDecision: refusal.fluxDecision, httpStatus: refusal.httpStatus });",
         "server/drivers/codex.ts|create|const connectionError = msg.method === \"error\" && p.threadId === undefined && p.turnId === undefined;|other|emit({ ...base(threadId, turnId), type: \"runtime.error\", message: lastProviderError, providerError, ...(providerError?.fluxDecision ? {fluxDecision:providerError.fluxDecision,httpStatus:providerError.httpStatus,gatewayResetsAt:providerError.fluxResetsAt} : {}) });",
-        "server/drivers/codex.ts|create|const connectionError = msg.method === \"error\" && p.threadId === undefined && p.turnId === undefined;|other|emit({ ...base(threadId, turnId), type: \"runtime.error\", message: terminalMessage, providerError, ...(providerError?.fluxDecision ? {fluxDecision:providerError.fluxDecision,httpStatus:providerError.httpStatus,gatewayResetsAt:providerError.fluxResetsAt} : {}) });",
+        "server/drivers/codex.ts|create|const connectionError = msg.method === \"error\" && p.threadId === undefined && p.turnId === undefined;|other|emit({ ...base(threadId, turnId), type: \"runtime.error\", message: terminalMessage, ...(limited ? { errorKind: \"codex-routine-429\" } : {}), providerError, ...(providerError?.fluxDecision ? {fluxDecision:providerError.fluxDecision,httpStatus:providerError.httpStatus,gatewayResetsAt:providerError.fluxResetsAt} : {}) });",
         "server/drivers/codex.ts|create|const connectionError = msg.method === \"error\" && p.threadId === undefined && p.turnId === undefined;|other|emit({ ...base(threadId, turnId), type: \"runtime.error\", message: windowsSandboxSetupLine() });",
         "server/drivers/codex.ts|create|const connectionError = msg.method === \"error\" && p.threadId === undefined && p.turnId === undefined;|other|if (asyncQuestions) emit({ ...base(threadId, turnId), type: \"question.async\", questions: asyncQuestions });",
         "server/drivers/codex.ts|create|const connectionError = msg.method === \"error\" && p.threadId === undefined && p.turnId === undefined;|other|if (delta) emit({ ...base(threadId, turnId), type: \"content.delta\", streamKind: \"reasoning_text\", delta });",
@@ -5990,12 +6225,13 @@
         "server/drivers/codex.ts|create||other|emit({ ...base(threadId, turnId), type: \"item.started\", itemType: \"tool\", origin: \"murage\", itemId, title: message, toolKind: \"notice\" });",
         "server/drivers/codex.ts|create||other|emit({ ...base(threadId, turnId), type: \"runtime.error\", message: engineNotClosedSentence(ENGINE) });",
         "server/drivers/codex.ts|create||other|emit({ ...base(threadId, turnId), type: \"runtime.error\", message: line });",
+        "server/drivers/codex.ts|create||other|emit({ ...base(threadId, turnId), type: \"runtime.error\", message: refusal.cause! });",
+        "server/drivers/codex.ts|create||other|emit({ ...base(threadId, turnId), type: \"turn.retrying\", reason: \"codex-routine-429\", attempt: answerRetries, maxAttempts: 3, delayMs });",
         "server/drivers/codex.ts|create||other|emit({ ...base(threadId, turnId), type: 'request.resolved', requestId,",
-        "server/drivers/codex.ts|create||other|if (!state.settled && !abandoned) emit({ ...base(threadId, turnId), type: \"runtime.error\", message: refused.message, localFailure: scopeLocalFailureOf(refused), localFailureEngine: ENGINE });",
         "server/drivers/codex.ts|create||other|if (deliverWipeGuardTerminal(event, terminal => emit(terminal, source))) return;",
         "server/drivers/codex.ts|create||other|if (preparing) emit({ ...base(threadId, turnId), type: \"item.completed\", itemId: preparingId, itemType: \"tool\", ok: true });",
         "server/drivers/codex.ts|create||other|if (subtask) emit({ ...base(threadId, turnId), type: \"turn.subtask\", subtask, subtasks: helpers.tracker.snapshot() });",
-        "server/drivers/codex.ts|create||other|if (text.trim() && !refusal.refused && !fencedOf({ fenced: turnOwner.fenced, releaseBinding: turn.releaseBinding })) emit({ ...base(threadId, turnId), type: \"item.completed\", itemType: \"assistant_text\", origin: \"engine\", text });",
+        "server/drivers/codex.ts|create||other|if (text.trim() && !refusal.refused && !fencedOf(turnOwner)) emit({ ...base(threadId, turnId), type: \"item.completed\", itemType: \"assistant_text\", origin: \"engine\", text });",
         "server/drivers/murage-exec-wipe.ts|askExecWipe||other|port.emit({ ...base(), type: 'request.opened', requestId, requestType: 'permission',",
         "server/drivers/murage-exec-wipe.ts|askExecWipe||other|port.emit({ ...base(), type: 'request.resolved', requestId, behavior: allow ? 'allow' : 'deny', source: behavior === 'allow' && !allow ? 'system' : source });",
         "server/drivers/muse-code.ts|create||other|emit({",
@@ -6115,6 +6351,8 @@
         "server/io-proxy-receipts.ts|endpoint||other|else if(message.type===\"exit\"){stats.exits++;ended=true;child.emit(\"exit\",message.code,message.signal);socket.end();}",
         "server/io-proxy-receipts.ts|endpoint||other|socket.on(\"close\",()=>{sockets.delete(socket);if(authenticated&&!ended)child.emit(\"exit\",null,\"SIGKILL\");});",
         "server/io-proxy-receipts.ts|endpoint||other|}else if(message.type===\"sample\")child.emit(\"message\",message.message);",
+        "server/limit-warnings.ts|claimLimitWarnings||other|emit(\"flux\", { kind: \"flux\", threshold: crossed, spentUsd: total.spentUsd, limitUsd, resetsAt, stopped: held, willPause: pause.capability === \"on\" }, news);",
+        "server/limit-warnings.ts|claimLimitWarnings||other|emit(id, { ...plan, threshold });",
         "server/mcp-listed.ts|createMcpCatalogWriter|if (shape?.method === \"initialize\") chat = isChatClient(shape.params);|other|send: (frame: unknown): Promise<void> => emit(frame, null),",
         "server/mcp-listed.ts|observeRequest|if (shape?.method === \"initialize\") chat = isChatClient(shape.params);|other|respond: (answer, replace, options) => claim(\"a second response\") ? emit(answer, entry ?? null, replace, true, options?.stillWanted) : Promise.resolve(),",
         "server/memory/field-policy.fixture.ts|fixture||other|for(const emit of nativeListeners)emit({type:'request.opened',threadId,requestId,turnId:'native-turn',providerInstanceId:'fake-provider',tool,summary:'Synthetic Sable shape',requestType:'permission',toolCall:{name:tool,input}});",
@@ -6246,6 +6484,7 @@
         "server/store.ts|pinGroupCwd||other|this.emit({ type: \"group\", groupId: group.id });",
         "server/store.ts|pinTaskCwd||other|this.emit({ type: \"bot\", botId });",
         "server/store.ts|preparePackageAddition||other|for (const group of groups) this.emit({ type: \"group\", groupId: group.id });",
+        "server/store.ts|preparePackageAddition||other|if (previous) this.emit({ type: \"bot\", botId: previous.id });",
         "server/store.ts|preparePackageAddition||other|this.emit({ type: \"bot\", botId: bot.id });",
         "server/store.ts|preparePackageAddition||other|}finally{this.emit({type:\"workroot-reset\"});}",
         "server/store.ts|raiseTaskPermissions||other|if (error instanceof RosterPostCommitError) { this.publishCommitted(bot, error.normalized); this.emit({ type: \"bot\", botId }); throw error; }",
@@ -6350,7 +6589,7 @@
       "zone": "other",
       "code": "try{this.saveBots(this.bots.map(current=>current===bot?candidate:current));}",
       "callers": [
-        "server/index.ts|releaseForgetStampCounts|if (m && method === \"POST\") {|other|const result = store.followBotModel(record.id, (threadId) => directThreadBusy(record.id, threadId));"
+        "server/index.ts|releaseForgetStampCounts|if (m && method === \"POST\") {|other|const result = store.followBotModel(record.id, (threadId) => directThreadBusy(record.id, threadId), new Set(chats.map(chat => chat.threadId)));"
       ]
     },
     "classification": "owner-settings",
@@ -6367,6 +6606,7 @@
       "callers": [
         "server/index.ts|heldRoomRunEnded||other|store.holdTaskContinuation(botId, threadId, item.text, { ...item, runId, error: HELD_RUN_ENDED_LINE, state: \"authority\", retryAt: undefined, runEnded: true });",
         "server/index.ts|holdQueuedRoomContinuation||other|store.holdTaskContinuation(botId, threadId, prompt, { id: request.id, requestId: request.id, cardId: request.sourceMessageId ?? undefined, dispatcher: \"room-request\", principal: existing?.principal ?? JSON.stringify(threadHumanPrincipal(threadId)),",
+        "server/index.ts|holdReadyWork||other|const hold = () => { store.holdTaskContinuation(owner, threadId, item.text, { ...item, state: \"authority\", retryAt: undefined, error: \"Stopped by you\" }, false); clearRefusedSend(key); };",
         "server/index.ts|parkHeldContinuation||other|store.holdTaskContinuation(botId, threadId, item.text, { ...item, error: HELD_SENT_ONCE, state: \"authority\", retryAt: undefined });",
         "server/index.ts|releaseForgetStampCounts|if (m && method === \"POST\") {|other|store.holdTaskContinuation(botId, threadId, item.text, { ...item, state: \"ready\", error: undefined, retryAt: undefined, restoreHeld: undefined, restoreGen: undefined, terminal: undefined,",
         "server/index.ts|retryHeldRoomRequest||other|store.holdTaskContinuation(botId, threadId, item.text, { ...item, error: message, ...heldRefusalState(error, retry) });",
@@ -6392,6 +6632,7 @@
       "callers": [
         "server/index.ts|heldRoomRunEnded||other|store.holdTaskContinuation(botId, threadId, item.text, { ...item, runId, error: HELD_RUN_ENDED_LINE, state: \"authority\", retryAt: undefined, runEnded: true });",
         "server/index.ts|holdQueuedRoomContinuation||other|store.holdTaskContinuation(botId, threadId, prompt, { id: request.id, requestId: request.id, cardId: request.sourceMessageId ?? undefined, dispatcher: \"room-request\", principal: existing?.principal ?? JSON.stringify(threadHumanPrincipal(threadId)),",
+        "server/index.ts|holdReadyWork||other|const hold = () => { store.holdTaskContinuation(owner, threadId, item.text, { ...item, state: \"authority\", retryAt: undefined, error: \"Stopped by you\" }, false); clearRefusedSend(key); };",
         "server/index.ts|parkHeldContinuation||other|store.holdTaskContinuation(botId, threadId, item.text, { ...item, error: HELD_SENT_ONCE, state: \"authority\", retryAt: undefined });",
         "server/index.ts|releaseForgetStampCounts|if (m && method === \"POST\") {|other|store.holdTaskContinuation(botId, threadId, item.text, { ...item, state: \"ready\", error: undefined, retryAt: undefined, restoreHeld: undefined, restoreGen: undefined, terminal: undefined,",
         "server/index.ts|retryHeldRoomRequest||other|store.holdTaskContinuation(botId, threadId, item.text, { ...item, error: message, ...heldRefusalState(error, retry) });",
@@ -6560,6 +6801,7 @@
         "server/index.ts|browserSetupWorkflow||other|store.patchBot(botId,{browser:true});",
         "server/index.ts|importLibraryPackage||other|const bot = store.patchBot(id, { hidden: true, chiefOfStaff: false });",
         "server/index.ts|importLibraryPackage||other|store.patchBot(created.id, {",
+        "server/index.ts|moveBot||other|store.patchBot(botId, patch, { preserveTaskSettings: true });",
         "server/index.ts|prepareOwnWrite||other|const safeBot = store.patchBot(created.id, {",
         "server/index.ts|prepareOwnWrite||other|if (createdByLead) store.patchBot(id, { createdByBotId: chief.id });",
         "server/index.ts|releaseForgetStampCounts|...((method === \"PUT\" || (method === \"POST\" && path.endsWith(\"/revert\"))) && onOwnerBrowser(req.headers) ? {|other|if (bot && id === \"chief-of-staff\") store.patchBot(botId, { builtinSkills: { ...bot.builtinSkills, [id]: on } });",
@@ -6629,7 +6871,10 @@
         "server/index.ts|releaseForgetStampCounts|if (m && method === \"PATCH\") {|other|const updated = store.patchGroup(m[1], patch);",
         "server/index.ts|releaseForgetStampCounts|if (m && method === \"POST\") {|other|const group = changes ? store.patchGroup(m[1], { unread }) : store.group(m[1]);",
         "server/index.ts|releaseForgetStampCounts|if (method === \"POST\" && path === \"/api/groups\") {|other|group = store.patchGroup(group.id, { channelProject }) ?? group;",
+        "server/index.ts|releaseForgetStampCounts|if (projectFileDrop && method === \"GET\") {|engine|store.patchGroup(group.id, { channelProject: { ...current.channelProject, sources: refs } });",
         "server/index.ts|releaseForgetStampCounts|if (projectFileDrop && method === \"GET\") {|engine|store.patchGroup(group.id, { channelProject: { ...project, ...(references.length ? { sources: references } : {}) } });",
+        "server/index.ts|routineAnswerWaitMs||other|store.patchGroup(group.id, { unread: true });",
+        "server/index.ts|runGroupMemberTurnDispatch||other|roomEndRow(() => store.patchGroup(group.id, { unread: true }));",
         "server/index.ts|runGroupMemberTurnDispatch||other|store.patchGroup(currentGroup.id, { unread: true });",
         "server/index.ts|runGroupMemberTurnDispatch||other|store.patchGroup(group.id, { unread: true });",
         "server/index.ts|serveVenuePost||other|store.patchGroup(group.id, { unread: true });",
@@ -6637,7 +6882,6 @@
         "server/index.ts|syncRoomBusyMirror||other|if ((group.busyBotId ?? null) !== busy) store.patchGroup(group.id, { busyBotId: busy });",
         "server/index.ts|syncRoutineRunToSource||other|if (target.group) store.patchGroup(target.group.id, { unread: true });",
         "server/index.ts|syncRoutineRunToSource||other|patchGroup: (id, patch) => store.patchGroup(id, patch),",
-        "server/index.ts|workingThreadsOf||other|store.patchGroup(group.id, { unread: true });",
         "server/project-migration.ts|reconcileProjectRecords||other|if (group.channelProject) store.patchGroup(group.id, { channelProject: undefined, bulletin: currentReadableProjectBrief(db, group.id)?.rules ?? \"\" });",
         "server/project-migration.ts|reconcileProjectRecords||other|store.patchGroup(group.id, {",
         "server/project-migration.ts|reconcileProjectRecords||other|store.patchGroup(group.id, { channelProject: { ...group.channelProject, status, updatedAt: settings.updatedAt, completedAt: settings.closedAt ?? undefined } });",
@@ -6691,11 +6935,13 @@
         "server/index.ts|legacyInboxRoutineRuns||other|if (bot) { store.patchTask(bot.id, threadId, { unread: true }); return; }",
         "server/index.ts|mainChatFits||other|surfaceHeld: (botId, threadId) => { if (threadId) store.patchTask(botId, threadId, { unread: true }); },",
         "server/index.ts|markTaskContextExternallyUpdated||other|store.patchTask(bot.id, threadId, { unread: true });",
+        "server/index.ts|moveChat||other|store.patchTask(botId, threadId, { modelSelection });",
         "server/index.ts|recoverLimitFailovers||other|apply: (row) => Boolean(store.patchTask(row.botId, row.threadId, { modelSelection: structuredClone(row.to), limitFailover: row.rowId, resumeCursors: {} })),",
         "server/index.ts|releaseForgetStampCounts|if (m && method === \"PATCH\") {|other|const task = store.patchTask(m[1],m[2],patch);",
         "server/index.ts|releaseForgetStampCounts|if (m && method === \"POST\") {|other|const patched = store.patchTask(record.id, task.threadId, preview.patch);",
         "server/index.ts|releaseForgetStampCounts|if (m && method === \"POST\") {|other|for (const task of store.tasks(record.id)) if (task.alwaysAllow?.includes(key)) store.patchTask(record.id, task.threadId, { alwaysAllow: task.alwaysAllow.filter((held) => held !== key) });",
         "server/index.ts|releaseForgetStampCounts|if (m && method === \"POST\") {|other|if((store.taskByThread(selected.id,selected.threadId)?.unread??false)!==unread)store.patchTask(selected.id,selected.threadId,{unread});",
+        "server/index.ts|releaseForgetStampCounts|if (m && method === \"POST\") {|other|return targetCheck(registry, gen, selection) && store.patchTask(record.id, ownerThreadId, { modelSelection: selection, limitFailover: undefined, resumeCursors: {} }) ? \"moved\" : \"stale\";",
         "server/index.ts|releaseForgetStampCounts|if (m && method === \"POST\") {|other|store.patchTask(bot.id, task.threadId, { cwd: startFolder, cwdOwnerSet: true });",
         "server/index.ts|releaseForgetStampCounts|if (m && method === \"POST\") {|other|store.patchTask(bot.id,bot.threadId, { rewound: true });",
         "server/index.ts|settleRefusedLeaseTerminal||other|if (!routineReportGroup && !replacementOwnsThread && !stoppedByPerson) store.patchTask(bot.id,event.threadId, { unread: true });",
@@ -7284,7 +7530,7 @@
       "zone": "other",
       "code": "onRollback(() => { task.sealGeneration = previous; this.saveBots(); });",
       "callers": [
-        "server/index.ts|releaseForgetStampCounts|...(method === \"POST\" && connectorCallId(path, ownBody) ? { callId: connectorCallId(path, ownBody) } : {}),|engine|seal:()=>{store.sealThread(internalClaim.botId,internalClaim.threadId);},",
+        "server/index.ts|releaseForgetStampCounts|connectedMail: path === CONNECTOR_MOUNT && method === \"POST\" && connectedMailRead(ownBody),|engine|seal:()=>{store.sealThread(internalClaim.botId,internalClaim.threadId);},",
         "server/index.ts|startTurnAdmitting||other|seal: () => { store.sealThread(bot.id, threadId); },"
       ]
     },
@@ -7300,7 +7546,7 @@
       "zone": "other",
       "code": "this.saveBots();",
       "callers": [
-        "server/index.ts|releaseForgetStampCounts|...(method === \"POST\" && connectorCallId(path, ownBody) ? { callId: connectorCallId(path, ownBody) } : {}),|engine|seal:()=>{store.sealThread(internalClaim.botId,internalClaim.threadId);},",
+        "server/index.ts|releaseForgetStampCounts|connectedMail: path === CONNECTOR_MOUNT && method === \"POST\" && connectedMailRead(ownBody),|engine|seal:()=>{store.sealThread(internalClaim.botId,internalClaim.threadId);},",
         "server/index.ts|startTurnAdmitting||other|seal: () => { store.sealThread(bot.id, threadId); },"
       ]
     },

@@ -68,6 +68,8 @@ export function checkpointLedger(buffer:SharedArrayBuffer,owner=0,deadlineMs=200
    if(Atomics.compareExchange(slots,0,0n,mine)===0n){held=mine;return;}
    if(mainThread){
     if(clock.now()-t0<MAIN_RETRY_MS)continue;
+    // The holder may have released while this thread was paused after the failed exchange.
+    if(Atomics.compareExchange(slots,0,0n,mine)===0n){held=mine;return;}
     const error=new Error("ADMISSION_LOCK_TIMEOUT: the ledger lock is held (the main thread never waits for it)");
     error.name="AdmissionLockTimeout";
     throw error;

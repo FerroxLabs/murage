@@ -83,6 +83,8 @@ async function record() {
 
 beforeAll(async () => {
   restore = installDOMHarness();
+  // jsdom 31 has pointer capture and refuses the made-up pointer a test dispatches; a browser holds a real one.
+  delete (window.Element.prototype as { setPointerCapture?: unknown }).setPointerCapture;
   window.matchMedia ??= ((query: string) => ({ matches: false, media: query, addEventListener() {}, removeEventListener() {} })) as unknown as typeof window.matchMedia;
   server = createServer(async (req, res) => {
     await handleTranscribeRoute(req.method ?? 'GET', new URL(req.url ?? '/', base), req, res, {
@@ -404,11 +406,11 @@ describe('hold to talk', () => {
     expect(button()).toBeTruthy();
   });
 
-  it('stops a continuous hold at two minutes', async () => {
+  it('stops a continuous hold at eighteen minutes', async () => {
     vi.useFakeTimers();
     try {
       await act(async () => { press(); });
-      await act(async () => { vi.advanceTimersByTime(119_999); });
+      await act(async () => { vi.advanceTimersByTime(18 * 60_000 - 1); });
       expect(Recorder.latest.state).toBe('recording');
       await act(async () => { vi.advanceTimersByTime(1); });
       expect(Recorder.latest.state).toBe('inactive');
@@ -480,4 +482,164 @@ describe('a transcript is never dropped (UI-09)', () => {
     await vi.waitFor(() => expect(readComposerDraft(id).text).toContain(CLEAN));
     expect(readComposerDraft(id).text).toBe(`typed since ${CLEAN}`);
   });
+});
+
+describe('long recorded dictation', () => {
+  it('holds through eighteen minutes, counts down the last thirty seconds and posts the final audio', async () => {
+    const uploads: Blob[] = [];
+    vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+      if (!url.startsWith('/api/voice/transcribe')) return { ok: true, json: async () => ({}) };
+      uploads.push(init.body as Blob);
+      return { ok: true, json: async () => ({ text: 'first and last words' }) };
+    });
+    vi.useFakeTimers();
+    try {
+      const button = document.querySelector<HTMLButtonElement>('button[aria-label="Hold to talk"]')!;
+      await act(async () => { button.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true })); });
+      const recorder = Recorder.latest;
+      recorder.ondataavailable?.({ data: new Blob([audio]) });
+      await act(async () => { vi.advanceTimersByTime(18 * 60_000 - 31_000); });
+      expect(recorder.state).toBe('recording');
+      expect(document.body.textContent).not.toContain('0:31');
+      await act(async () => { vi.advanceTimersByTime(1000); });
+      expect(document.body.textContent).toContain('0:30');
+      await act(async () => { vi.advanceTimersByTime(29_999); });
+      expect(document.body.textContent).toContain('0:01');
+      expect(recorder.state).toBe('recording');
+      await act(async () => { vi.advanceTimersByTime(1); });
+      expect(recorder.state).toBe('inactive');
+      expect(uploads).toEqual([]);
+      await act(async () => { recorder.deliver(); });
+      expect(uploads.map(clip => clip.size)).toEqual([audio.length * 2]);
+      expect(document.querySelector('textarea')?.value).toContain('first and last words');
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('retries the identical recording after a failed upload without opening the microphone again', async () => {
+    const uploads: Blob[] = [];
+    vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+      if (!url.startsWith('/api/voice/transcribe')) return { ok: true, json: async () => ({}) };
+      uploads.push(init.body as Blob);
+      if (uploads.length === 1) throw new Error('Offline');
+      return { ok: true, json: async () => ({ text: 'recovered words' }) };
+    });
+    const recorder = await record();
+    await act(async () => { recorder.stop(); recorder.deliver(); });
+    const retry = () => [...document.querySelectorAll('button')].find(button => button.textContent === 'Try again');
+    expect(retry()).toBeTruthy();
+    expect(uploads).toHaveLength(1);
+    await act(async () => { retry()!.click(); });
+    expect(uploads).toHaveLength(2);
+    expect(uploads[1]).toBe(uploads[0]);
+    expect(Recorder.latest).toBe(recorder);
+    expect(retry()).toBeUndefined();
+    expect(document.querySelector('textarea')?.value).toContain('recovered words');
+  });
+
+  it('keeps the first and final buffers for a retry only in the original chat after unmount', async () => {
+    const uploads: Blob[] = [];
+    vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+      if (!url.startsWith('/api/voice/transcribe')) return { ok: true, json: async () => ({}) };
+      uploads.push(init.body as Blob);
+      return { ok: false, json: async () => ({ reason: 'rate_limit' }) };
+    });
+    const recorder = await record();
+    recorder.ondataavailable?.({ data: new Blob([audio]) });
+    const original = current;
+    app.unmount();
+    current = { ...original, id: 'other-chat' };
+    app = mount(tree());
+    await act(async () => { recorder.deliver(); });
+    expect(uploads[0]?.size).toBe(2 * audio.length);
+    expect(document.body.textContent).not.toContain('Try again');
+    app.unmount();
+    current = original;
+    app = mount(tree());
+    expect(document.body.textContent).toContain('Try again');
+    const discard = document.querySelector<HTMLButtonElement>('button[aria-label="Discard recording"]');
+    await act(async () => { discard?.click(); });
+    expect(document.body.textContent).not.toContain('Try again');
+    expect(uploads).toHaveLength(1);
+  });
+
+  it.each(['late', 'final'])('keeps only whole buffers for Retry when a %s buffer exceeds the upload limit', async phase => {
+    const uploads: Blob[] = [];
+    vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+      if (!url.startsWith('/api/voice/transcribe')) return { ok: true, json: async () => ({}) };
+      uploads.push(init.body as Blob);
+      if (uploads.length === 1) throw new Error('Offline');
+      return { ok: true, json: async () => ({ text: 'recovered words' }) };
+    });
+    const recorder = await record();
+    const prefix = new Blob([new Uint8Array(4 * 1024 * 1024 - 256 * 1024)]);
+    await act(async () => {
+      recorder.ondataavailable?.({ data: prefix });
+      if (phase === 'final') recorder.stop();
+      recorder.ondataavailable?.({ data: new Blob([new Uint8Array(256 * 1024 + 1)]) });
+    });
+    expect(recorder.state).toBe('inactive');
+    await act(async () => { recorder.deliver(); });
+    expect(uploads.map(clip => clip.size)).toEqual([prefix.size]);
+    const retry = [...document.querySelectorAll('button')].find(button => button.textContent === 'Try again');
+    expect(retry).toBeTruthy();
+    await act(async () => { retry!.click(); });
+    expect(uploads[1]).toBe(uploads[0]);
+    expect(document.querySelector('textarea')?.value).toContain('recovered words');
+  });
+
+  it('stops short of the upload ceiling when the encoder ignores the requested rate', async () => {
+    const uploads: Blob[] = [];
+    vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+      if (!url.startsWith('/api/voice/transcribe')) return { ok: true, json: async () => ({}) };
+      uploads.push(init.body as Blob);
+      return { ok: true, json: async () => ({ text: 'all words' }) };
+    });
+    const recorder = await record();
+    const data = new Blob([new Uint8Array(4 * 1024 * 1024 - 128 * 1024)]);
+    await act(async () => { recorder.ondataavailable?.({ data }); });
+    expect(recorder.state).toBe('inactive');
+    await act(async () => { recorder.deliver(); });
+    expect(uploads.map(clip => clip.size)).toEqual([data.size + audio.length]);
+  });
+});
+
+describe('dictation capture lifetime', () => {
+  it.each(['release', 'pending release', 'leave chat', 'close window', 'lost device', 'recorder error', 'start error', 'stop error'])('%s ends the track', async (reason) => {
+    const track = { stop: vi.fn(), onended: null as (() => void) | null };
+    let grant!: () => void;
+    navigator.mediaDevices.getUserMedia = vi.fn(async () => {
+      if (reason === 'pending release') await new Promise<void>(resolve => { grant = resolve; });
+      return { getTracks: () => [track] } as unknown as MediaStream;
+    });
+    if (reason === 'start error') vi.spyOn(Recorder.prototype, 'start').mockImplementation(() => { throw new Error('start'); });
+    if (reason === 'stop error') vi.spyOn(Recorder.prototype, 'stop').mockImplementation(() => { throw new Error('stop'); });
+    const button = document.querySelector<HTMLButtonElement>('button[aria-label="Hold to talk"]')!;
+    const press = (type: string) => button.dispatchEvent(new MouseEvent(type, { bubbles: true }));
+    await act(async () => { press('pointerdown'); });
+    expect(navigator.mediaDevices.getUserMedia).toHaveBeenCalledOnce();
+    await act(async () => {
+      switch (reason) {
+        case 'pending release': press('pointerup'); grant(); break;
+        case 'release': case 'stop error': press('pointerup'); break;
+        case 'leave chat': current = { ...current, id: 'another' }; app.rerender(tree()); break;
+        case 'close window': window.dispatchEvent(new Event('pagehide')); break;
+        case 'lost device': track.onended?.(); break;
+        case 'recorder error': (Recorder.latest as unknown as MediaRecorder).onerror?.(new ErrorEvent('error')); break;
+      }
+    });
+    expect(track.stop).toHaveBeenCalledOnce();
+    if (reason.includes('error')) expect(document.querySelector('[aria-label="Hold to talk"]')).toBeTruthy();
+  });
+});
+
+it('recorder error delivers the final audio to the draft once', async () => {
+  const recorder = await record();
+  recorder.state = 'inactive';
+  await act(async () => {
+    (recorder as unknown as MediaRecorder).onerror?.(new ErrorEvent('error'));
+    recorder.deliver();
+  });
+  expect(urls).toHaveLength(1);
+  await vi.waitFor(() => expect(document.querySelector<HTMLTextAreaElement>('textarea')?.value).toBe(CLEAN));
+  expect(urls).toHaveLength(1);
 });

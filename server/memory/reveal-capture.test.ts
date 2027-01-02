@@ -194,3 +194,21 @@ it("a dirty scan mark meets a held lock within the background budget under the i
     expect(performance.now() - started).toBeLessThan(600); // background budget, not the 1 s owner budget (see above)
   } finally { other.exec("ROLLBACK"); other.close(); }
 });
+
+it("shared wait keeps reveal evidence until the connection recovers",async()=>{
+  vi.useFakeTimers({toFake:["Date"]});
+  canon();
+  const job=message("I watched the fictional light by the sea.");
+  const extract=evaluator(true);
+  extract.learningConnection="fixture";
+  const failed=Object.assign(new Error("unavailable"),{status:503});
+  const ground=vi.mocked(extract.ground!);
+  for(let n=0;n<3;n++)ground.mockRejectedValueOnce(failed);
+  for(let n=0;n<4;n++)await captureBotReveals(job,()=>roster,extract,signal());
+  expect(reveals()).toHaveLength(0);
+  expect(ground).toHaveBeenCalledTimes(3);
+  vi.setSystemTime(Date.now()+300_000);
+  expect(pendingBotRevealJobs()).toContain(job);
+  await captureBotReveals(job,()=>roster,extract,signal());
+  expect(reveals()).toHaveLength(1);
+});

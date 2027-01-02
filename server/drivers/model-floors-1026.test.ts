@@ -80,12 +80,25 @@ it.each(["missing", "broken", "old", "signed out", "unknown"])("Codex Check agai
   } finally { await instance.dispose(); }
 });
 
-it.each([GrokAgentDriver, ClaudeDriver, PiDriver, AntigravityDriver])("a broken $driverKind offers repair", async driver => {
+it.each([GrokAgentDriver, ClaudeDriver, CodexDriver, PiDriver, AntigravityDriver])("a broken $driverKind offers repair", async driver => {
   const { home, cli } = codexWithFailedModelList("0.180.0");
   writeFileSync(cli, "#!/usr/bin/env node\nconsole.log('1.0.0'); process.exit(1);\n");
   const instance = await driver.create({ instanceId: "broken", displayName: "Fixture", enabled: true,
     environment: { HOME: home }, config: { ...driver.defaultConfig(), cli } as never });
   try {
     expect(await instance.snapshot()).toMatchObject({ state: "unavailable", setupAction: "repair", reason: expect.stringMatching(/did not start/) });
+  } finally { await instance.dispose(); }
+});
+
+it("recognizes a missing Codex and its replacement on the next snapshot", async () => {
+  const { home } = codexWithFailedModelList("0.180.0");
+  const cli = join(home, "replacement");
+  const instance = await CodexDriver.create({ instanceId: "replace", displayName: "Codex", enabled: true,
+    environment: { HOME: home }, config: CodexDriver.decodeConfig({ cli }) });
+  try {
+    expect.soft(await instance.snapshot()).toMatchObject({ state: "unavailable", reason: expect.stringMatching(/not found|not installed/) });
+    writeFileSync(cli, '#!/usr/bin/env node\nif (process.argv[2] === "--version") console.log("codex-cli 0.180.0"); else process.exit(1);\n', { mode: 0o755 });
+    expect(await instance.snapshot()).toMatchObject({ state: "available", version: "codex-cli 0.180.0" });
+    expect(instance.models.options).toContainEqual(expect.objectContaining({ id: "gpt-6.2-sol" }));
   } finally { await instance.dispose(); }
 });

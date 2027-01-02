@@ -338,7 +338,7 @@ posixOnly("G03 A4: Keep / Remove limit on the 1.0.26 update line, through the re
   });
 
   it("R3-offline names the missing folder and offers neither answer", async () => {
-    await openPage("offline", "Your old board is under Threads.", "");
+    await openPage("offline", "If your project still has a board, open Project settings → Advanced → Board on your computer.", "");
     const text = document.querySelector('[data-testid="murage-row"]')?.textContent;
     expect({ missing: text?.includes(join(base, "offline-second")), unavailable: text?.includes("Unavailable"), ...askShown() })
       .toEqual({ missing: true, unavailable: true, turnOn: false, keepAsking: false, ok: false });
@@ -408,9 +408,14 @@ posixOnly("G03 A4: Keep / Remove limit on the 1.0.26 update line, through the re
     const runs = async () => (await remote("GET", "/api/routines")).runs.filter((r: { routineId: string }) => r.routineId === routine.id);
     await settle(async () => (await runs()).length >= 2, 500);
     const between = await runs();
-    const last = await run();
-    expect({ between: between.map((r: { manual: boolean }) => r.manual), same: first.run.id === last.run.id, count: (await runs()).length })
-      .toEqual({ between: [false, true], same: true, count: 2 });
+    const clock = join(server.info.dataDir, "limit-clock");
+    try {
+      // Keep the final press inside the coalescing window while the scheduler runs on wall time.
+      writeFileSync(clock, String(first.run.createdAt + 500));
+      const last = await run();
+      expect({ between: between.map((r: { manual: boolean }) => r.manual), same: first.run.id === last.run.id, count: (await runs()).length })
+        .toEqual({ between: [false, true], same: true, count: 2 });
+    } finally { rmSync(clock, { force: true }); }
   });
 
   it("PC-split shows two named groups and live minutes on the updated project", async () => {
@@ -547,7 +552,7 @@ posixOnly("G03 A4: Keep / Remove limit on the 1.0.26 update line, through the re
     const path = `/api/groups/${projects.keep.id}/project`;
     const { id, revision, periodStart } = (await remote("GET", path)).budgets[0];
     await remote("PATCH", path + "/budget", { budgetId: id, periodStart, expectedRevision: revision, maxWorkMinutes: 180 });
-    await openPage("keep", "Your old board is under Threads.", "Project settings");
+    await openPage("keep", "If your project still has a board, open Project settings → Advanced → Board on your computer.", "Project settings");
     const fresh = () => document.body.textContent?.includes("180 min a week, 50 used.") ?? false;
     await settle(fresh, 3000);
     expect(fresh()).toBe(true);
@@ -577,10 +582,10 @@ posixOnly("G03 A4: Keep / Remove limit on the 1.0.26 update line, through the re
   }, 90000);
 
   it("R2-folders does not offer a removed slot or a missing folder", async () => {
-    await openPage("folders", "Your old board is under Threads.", "");
+    await openPage("folders", "If your project still has a board, open Project settings → Advanced → Board on your computer.", "");
     expect(document.querySelector('[data-testid="murage-row"]')?.textContent).toContain(join(base, "missing"));
     expect(document.body.textContent).not.toContain("removed-work-folders");
-    expect({ profile: (await askHeld("folders")).profile, offered: askShown().turnOn, board: document.body.textContent?.includes("Your old board is under Threads.") }).toEqual({ profile: "ask", offered: false, board: true });
+    expect({ profile: (await askHeld("folders")).profile, offered: askShown().turnOn, board: document.body.textContent?.includes("If your project still has a board, open Project settings → Advanced → Board on your computer.") }).toEqual({ profile: "ask", offered: false, board: true });
   }, 90000);
 
   it("R2-double two quick manual presses return the same run", async () => {

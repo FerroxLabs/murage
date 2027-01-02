@@ -56,6 +56,8 @@ export interface ConnectAppOptions {
    * refuses.
    */
   desktop: boolean | null;
+  /** Only while Flux Router is still this connection (its revision). */
+  flux?: string;
   /**
    * The label the person confirmed in the label form (ConnectLabelForm),
    * the same rule the connected apps dialog keeps (#758): nothing is
@@ -84,7 +86,7 @@ export const CONNECT_APP_LABEL_TAKEN = "That label is already in use. Try anothe
 export const CONNECT_APP_NO_URL = "That app did not give us a connection page. Try it again in a moment.";
 
 /** The label to send, or null when there is none to confirm. The one place a
- *  ConfirmedConnectLabel is made; the label form is its one caller in the app. */
+ *  ConfirmedConnectLabel is made: for the label form, and for Connect on a first-run job, which takes the first free one. */
 export function confirmedConnectLabel(draft: string): ConfirmedConnectLabel | null {
   const alias = typeof draft === "string" ? draft.trim() : "";
   return alias && alias.length <= CONNECT_APP_LABEL_MAX ? (alias as ConfirmedConnectLabel) : null;
@@ -221,7 +223,7 @@ export async function connectApp(slug: string, options: ConnectAppOptions): Prom
   if (!alias) throw new Error(CONNECT_APP_NEEDS_LABEL);
   const authorized = await options.request(`/api/connectors/${encodeURIComponent(slug)}/authorize`, {
     method: "POST",
-    body: JSON.stringify({ alias }),
+    body: JSON.stringify({ alias, ...(options.flux ? { flux: options.flux } : {}) }),
   });
   const url = typeof authorized?.url === "string" ? authorized.url : "";
   if (!url) throw new Error(CONNECT_APP_NO_URL);

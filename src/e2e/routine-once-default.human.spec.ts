@@ -9,7 +9,7 @@ import react from "@vitejs/plugin-react";
 import tailwindcss from "./scoped-tailwind";
 import { fileURLToPath } from "node:url";
 import { join } from "node:path";
-import { dismissFirstRunWelcome, openSidebar } from "./fixtures.ts";
+import { openAfterFirstStart, openSidebar } from "./fixtures.ts";
 import { openSidebarPlace } from "./sidebar-nav";
 
 interface VerificationServer { info: { url: string; dataDir: string }; close(): Promise<void> }
@@ -50,9 +50,7 @@ test.afterAll(async () => { try { await vite?.close(); } finally { await fixture
 const setup = async (page: import("@playwright/test").Page) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.addInitScript(() => { localStorage.setItem("murage-email-gate", "skipped"); localStorage.setItem("murage-flux-invite-dismissed", "1"); localStorage.setItem("murage-setup-seen", "1"); localStorage.setItem("help.seen.chat.level-chip", "1"); });
-  await page.goto(origin);
-  // A fresh data dir meets the first-run welcome; press its one button as a person would.
-  if (await page.getByRole("dialog", { name: "Welcome to Murage", exact: true }).waitFor({ timeout: 10_000 }).then(() => true, () => false)) await dismissFirstRunWelcome(page);
+  await openAfterFirstStart(page, origin);
   const sidebar = await openSidebar(page);
   await openSidebarPlace(sidebar, "routines");
   await expect(page.getByRole("heading", { name: "Routines", exact: true })).toBeVisible();

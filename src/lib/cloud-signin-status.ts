@@ -143,3 +143,9 @@ export function signInOfferHere(engine: string, env: { homePage: boolean; bridge
   if ((env.homePage || env.bridge) && LAUNCH_HIDDEN_ENGINES.includes(engine)) return false;
   return env.bridge || !env.homePage || BROWSER_SIGNIN_ENGINES.includes(engine);
 }
+
+/** A chat can use a different engine from the bot's default. No other bot proves this sign-in. */
+export function cloudChatSignedIn(bots: readonly { id: string; engine?: string; signedIn?: boolean; signedInEngines?: string[] }[] | undefined, id: string, engine: string): boolean {
+  const own = bots?.find(row => row.id === id);
+  return own?.engine === engine ? own.signedIn === true : own?.signedInEngines?.includes(engine) === true;
+}

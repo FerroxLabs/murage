@@ -38,8 +38,10 @@ describe("SU03 Settings > Bots brings an archived bot back", () => {
     const restore = q('[data-bots-restore="o1"]');
     expect(restore?.textContent).toBe("Restore");
     expect(q('[data-bots-restore="n1"]')).toBeNull();
+    expect(mocks.api.mock.calls.every(([, init]) => init?.method === undefined || init.method === "GET")).toBe(true);
     await click(restore!);
-    const calls = mocks.api.mock.calls.map(([path, init]) => ({ path: String(path), method: (init as RequestInit).method, body: JSON.parse(String((init as RequestInit).body)) }));
+    // The list also reads which bots can answer (settings-problems.tsx): every request that writes is here.
+    const calls = mocks.api.mock.calls.filter(([, init]) => init).map(([path, init]) => ({ path: String(path), method: (init as RequestInit).method, body: JSON.parse(String((init as RequestInit).body)) }));
     expect(calls).toEqual([{ path: "/api/bots/o1", method: "PATCH", body: { hidden: false } }]);
     expect(mocks.dispatch).toHaveBeenCalledWith(expect.objectContaining({ type: "botPatched", bot: { id: "o1", hidden: false } }));
     expect(document.body.textContent).toContain("Orion: restored");

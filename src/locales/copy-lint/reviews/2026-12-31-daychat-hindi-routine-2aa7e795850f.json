@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "reviewer": {
+    "kind": "agent",
+    "name": "MAIN",
+    "account": "MurageMain"
+  },
+  "author": "cl-1029-daychat",
+  "date": "2026-12-31",
+  "base": "6846a25dc5a6425176762e37f0e8bf9ba0912adb",
+  "scope": "MAIN r2026 Hindi routine status replacement",
+  "strings": {
+    "hi:runtimeError.waiting.computer.routine": {
+      "text": "कतार में {place}। रूटीन पूरा होने का इंतज़ार है।",
+      "en": "{place} in line. Waiting for the routine to finish.",
+      "verdict": "pass",
+      "note": "MAIN r2026 accepted the exact replacement from settings-1029-copyrev-bc."
+    }
+  },
+  "files": {}
+}

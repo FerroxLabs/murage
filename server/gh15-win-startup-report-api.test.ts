@@ -89,7 +89,7 @@ it('GH15 Windows: a report due while Murage was closed runs after start-up and i
     await expect.poll(async () => {
       const state = await api('GET','/api/routines');
       run = state.body.runs.find((r:any) => r.routineId === routineId);
-      return run?.status;
+      return run?.error ? `${run.status}: ${run.error}` : run?.status;
     }, { timeout: 120_000 }).toBe('completed');
     expect((await api('GET','/api/routines')).body.runs.filter((r:any) => r.routineId === routineId), 'one overdue occurrence runs once').toHaveLength(1);
     expect(run.triggerSource).toBe('schedule');

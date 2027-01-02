@@ -38,7 +38,8 @@ async function home(chats: string[]) {
 }
 type Call = (method: string, path: string) => Promise<{ status: number; body: any }>;
 async function onServer<T>(use: (call: Call, run: ReturnType<typeof startServer>) => Promise<T>, env: Record<string, string> = {}): Promise<T> {
-  const port = await freePortBlock([0, 1], 19_961, 2_000), run = startServer(dirname(DATA_DIR), port, { MURAGE_DATA_DIR: DATA_DIR, ...env });
+  const port = await freePortBlock([0, 1], 19_961, 2_000), run = startServer(dirname(DATA_DIR), port, { MURAGE_DATA_DIR: DATA_DIR, ...env,
+    NODE_OPTIONS: [env.NODE_OPTIONS, `--import=${new URL("./testing/idle-load-preload.mjs", import.meta.url).href}`].filter(Boolean).join(" ") });
   try {
     expect(await healthOk(port, run, 150_000), run.out().slice(-4000)).toBe(true);
     const headers = await desktopHeaders(port);

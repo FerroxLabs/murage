@@ -4,6 +4,11 @@ import { formatDollars } from "./spend-meter";
 import { opensPurchasePages } from "./native-shell";
 import { t } from "./i18n";
 
+export function spendCredentialId(model: string, connectionId?: string): string | null {
+  if (connectionId && connectionId !== "legacy-flux") return `bank:${connectionId}`;
+  return /^flux(?:-|::)/.test(model) || connectionId === "legacy-flux" ? "account" : null;
+}
+
 /** A response from a retired key can never put its holds on the current one. */
 export function matchedPause(answer: unknown, fingerprint: string | null | undefined): SpendPauseStatus | null {
   if (!fingerprint || !answer || typeof answer !== "object") return null;

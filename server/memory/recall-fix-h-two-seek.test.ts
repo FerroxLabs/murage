@@ -17,7 +17,7 @@ import { stampFreshSession } from './testing/writetime-fixture.ts';
 import { removeTempDir } from '../testing/cleanup.ts';
 import { settleTestHandles } from '../test-handle-registry.ts';
 import { storeAnchorMessage } from './testing/anchor-message.ts';
-import { sqlWork } from './testing/sql-work.ts';
+import { fullScans, sqlWork } from './testing/sql-work.ts';
 import { thawRootSetWritesForTest } from './replay-lineage.ts';
 import { REVOKE_PACE, REVOKE_PACE_COMMIT, REVOKE_WRITE_BUDGET, resetRevokeWriteBudget } from './revoke-budget.ts';
 const original = { bytes: REVOKE_WRITE_BUDGET.bytesPerMinute, pace: REVOKE_PACE.bytesPerMinute, rows: REVOKE_PACE_COMMIT.rows };
@@ -65,15 +65,13 @@ it.each([10, 1000, 20_000, 100_000])("the next turn after a forget resets a sess
   const revoked = () => Number(db.prepare("SELECT count(*) AS n FROM memory_disclosures WHERE native_session='session-1' AND state='revoked'").get()!.n);
   const before = revoked();
   const why: { reason?: string } = {};
-  const t0 = performance.now();
   const currentAccess = access();
   const { result, work } = sqlWork(db, () => continuationMemoryRevoked(LineageAllowance.tool(), "private", "claude", "session-1", currentAccess, why));
   expect(result).toBe(true);
-  const elapsed = performance.now() - t0;
   expect(why.reason).toMatch(/^writetime-session-forgotten$/);
   expect(revoked() - before).toBeLessThanOrEqual(1);
   const seeks = [...work.sqls].reduce((total, [sql, count]) => total + (/^\s*(SELECT|WITH)\b/i.test(sql) ? count : 0), 0);
   // MAIN :25310: the current proof has a fixed ceiling of 22 reads. The extra lookup is a keyed thread binding.
   expect(seeks, "continuation reads after a Forget").toBeLessThanOrEqual(22);
-  expect(elapsed).toBeLessThan(20);
+  expect(fullScans(db, work.sqls.keys()).scans.filter(scan => /SCAN memory_disclosures\b/.test(scan))).toEqual([]);
 }, 300_000);

@@ -79,6 +79,7 @@ describe("thread-scoped Approve all preview over HTTP", () => {
       },
       stdio: ["ignore", "pipe", "pipe", "ipc"],
     });
+    child.stdout!.resume(); // unread, a full pipe stops the server on Windows
     child.stderr!.on("data", (c) => (stderr += c));
     const deadline = Date.now() + 150_000;
     for (;;) {

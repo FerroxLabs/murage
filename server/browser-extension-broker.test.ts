@@ -10,6 +10,7 @@ import { removeTempDir } from "./testing/cleanup.ts";
 const SHORT_ROOT = process.platform === 'win32' ? os.tmpdir() : realpathSync(process.env.MURAGE_TEST_TMPDIR ?? '/tmp');
 import { fork, type ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
+import { randomUUID } from 'node:crypto';
 import { dataDirLeasePaths } from '../electron/data-dir-lease.mjs';
 import { startBrowserExtensionBroker } from './browser-extension-broker.ts';
 import { runNativeHost, readHostConfig, FrameDecoder, encodeFrame } from '../electron/browser-extension-host.mjs';
@@ -167,15 +168,24 @@ describe('R6 crash recovery boundary (real isolated child processes)', () => {
   // Another computer has another host name AND another boot session (upstream
   // #2018: a renamed host in the same boot is still this computer).
   it('preserves foreign-host and malformed prior leases', async () => {
-    for (const kind of ['foreign','malformed']) {
-      const f=await crashedFixture(), lease=dataDirLeasePaths(f.stateDir).leasePath;
-      const originalBytes=await fs.readFile(lease);const original=JSON.parse(originalBytes.toString('utf8'));
-      try {
-      await fs.writeFile(lease,kind==='foreign'?JSON.stringify({...original,host:'foreign.invalid',boot:'another-computer-boot'}):'malformed');
-      const before=await fs.readFile(f.alias), inode=(await fs.lstat(f.alias)).ino;
-      await expect(startBrowserExtensionBroker({stateDir:f.stateDir,configAlias:'native-host.json'})).rejects.toThrow();
-      expect((await fs.readFile(f.alias)).equals(before)).toBe(true); expect((await fs.lstat(f.alias)).ino).toBe(inode);
-      } finally { await fs.writeFile(lease,originalBytes); }
+    for (const code of ['LEASE_FOREIGN_HOST', 'LEASE_INVALID']) {
+      const { stateDir, alias } = await crashedFixture();
+      const lease = dataDirLeasePaths(stateDir).leasePath;
+      const original = await fs.readFile(lease, 'utf8');
+      cleanup.push(() => fs.writeFile(lease, original));
+      const record = code === 'LEASE_FOREIGN_HOST'
+        ? JSON.stringify({ ...JSON.parse(original), host: 'foreign.invalid', boot: 'another-computer-boot', token: randomUUID() })
+        : 'malformed';
+      await fs.writeFile(lease, record);
+      const before = await fs.readFile(alias), inode = (await fs.lstat(alias)).ino;
+      const start = startBrowserExtensionBroker({ stateDir, configAlias: 'native-host.json' }).then(broker => {
+        cleanup.push(() => broker.close());
+        return broker;
+      });
+      await expect(start).rejects.toMatchObject({ code });
+      expect(await fs.readFile(lease, 'utf8')).toBe(record);
+      expect(await fs.readFile(alias)).toEqual(before);
+      expect((await fs.lstat(alias)).ino).toBe(inode);
     }
   });
   it('preserves malformed, symlink, mode, inode, outside endpoint and legacy aliases', async () => {

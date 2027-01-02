@@ -61,7 +61,7 @@ describe("Usage: this month by routine", () => {
 
   it("wires the card into the Usage page and the routine into both banking calls, with plain copy", () => {
     const page = readFileSync(new URL("../components/UsageSection.tsx", import.meta.url), "utf8");
-    expect(page).toContain("monthRoutineUsage(shown)");
+    expect(page).toContain("monthRoutineUsage(shown, now)");
     expect(page).toContain('t("settings.l6.usage.byRoutine")');
     expect(page).toContain('t("settings.l6.usage.notRoutine")');
     expect(page).toContain('t("settings.l6.usage.otherRoutines")');

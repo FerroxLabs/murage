@@ -16,7 +16,7 @@ import type { RoutineGrantOffer } from "./approval-grant-request.ts";
 import { durableGrantAllowed } from "./durable-grant-allowed.ts";
 import { APP_ACTION_PREFIX } from "./app-action-words.ts";
 import { parseAcpToolKey } from "./mount-identity.ts";
-import { parseExactCommandKey } from "./exact-command.ts";
+import { parseExactCommandKey, parseRoutineScriptKey } from "./exact-command.ts";
 import { isCommandTool } from "./grant-tool-names.ts";
 
 export type CardReason = AutoVerdictSource | "question";
@@ -255,8 +255,12 @@ export function foldScopes(cardClass: CardClass | undefined, keys: CardKeys): Fo
   if (!cardClass) return legacyRows(keys);
   // host consent, guards, questions, unattended turns: nothing
   if (cardClass.scope === "local-computer") return [];
-  if (REASON_FOLD[cardClass.reason] !== "class") return [];
   if (cardClass.unattended) return [];
+  if (cardClass.reason === "always-ask" && cardClass.rule === "unreadable" && !cardClass.stop
+    && cardClass.routine && cardClass.keys.includes("routineAllowKey") && parseRoutineScriptKey(keys.routineAllowKey)) {
+    return routineRow({ routineAllowKey: keys.routineAllowKey }, cardClass.routine.routineId);
+  }
+  if (REASON_FOLD[cardClass.reason] !== "class") return [];
   // a routine's card: the routine's own row, never a bot-level scope
   if (cardClass.routine) return cardClass.keys.includes("routineOffer") || cardClass.keys.includes("routineAllowKey") ? routineRow(keys, cardClass.routine.routineId) : [];
   if (cardClass.stop) return stopRows(cardClass, keys);

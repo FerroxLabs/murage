@@ -17,12 +17,10 @@ const isOwedLog = (row: 'NEW' | 'OLD') => `substr(${row}.name,1,${OWED_LOG.lengt
 /** An upgraded folder owes its one forget VACUUM: its mark (root-set-compaction.ts markForgetVacuumDone, a transcript_index_state row) is gone. */
 const DROP_VACUUM_MARK = `DELETE FROM transcript_index_state WHERE name='${FORGET_VACUUM}'`;
 const isPhrase = (row: 'NEW' | 'OLD') => `substr(${row}.name,1,${FORGOTTEN_PHRASE_KEY.length})='${FORGOTTEN_PHRASE_KEY}'`;
-import { chmodSync, closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync, writeSync } from 'node:fs';
+import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync, writeSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { createHash, randomUUID } from 'node:crypto';
 import { basename, join } from 'node:path';
-import { execFileSync } from 'node:child_process';
-import { userInfo } from 'node:os';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, test, vi, type TestContext } from 'vitest';
 import { launchVerificationServer, type VerificationServer } from '../scripts/control-murage.ts';
 import { raiseLevel } from './testing/raise-level.ts';
@@ -158,6 +156,23 @@ launch = async () => {
       if (url.endsWith('/memory/index-reader.ts')) return swap('function attachAuthority(db: DatabaseSync): boolean {', ' globalThis.doorReaders.push(new WeakRef(db)); globalThis.doorLateReset = () => { unblockMemoryIndexReader(); return ownerIndexHandle() !== null; };');
       if (url.endsWith('/email/restore-job-effects.ts')) return swap('install(j) {', ' globalThis.doorAtInstall();');
       if (url.endsWith('/memory/integrity-pass.ts')) return swap('let row = readIntegrityPass(db), slices = 0;', " if (globalThis.doorHas('integrity-hold')) return { more: true, row, slices };");
+      if (url.endsWith('/server/workspace.ts')) return swap('if (process.platform === "win32") release();',
+        " if (name === 'MEMORY.md' && globalThis.doorHas('c3-notebook-readonly')) throw Object.assign(Error('fixture notebook write denied'), {code:'EACCES'});");
+      if (url.endsWith('/memory/rescue-copies.ts')) {
+        const listing = 'readdirSync(dataDir, { withFileTypes: true })', source = String(result.source);
+        if (source.split(listing).length !== 2) throw Error('rescue list fixture anchor changed');
+        return {...result, source: source.replace(listing, 'globalThis.doorRescueList(() => ' + listing + ')')};
+      }
+      // Inside the worker, after opening its connection and taking the writer hold.
+      if (url.endsWith('/memory/root-set-compaction.ts')) return swap('if (workerData.forget) db.exec("PRAGMA temp_store=FILE");', \`
+        if (workerData.forget) {
+          const at = name => require("node:path").join(require("node:path").dirname(workerData.file), name);
+          if (fs.existsSync(at("wait-by-id"))) {
+            fs.renameSync(at("wait-by-id"), at("rewrite-ready"));
+            const sleep = new Int32Array(new SharedArrayBuffer(4));
+            while (fs.existsSync(at("rewrite-ready"))) Atomics.wait(sleep, 0, 0, 5);
+          }
+        }\`);
       if (url.endsWith('/memory/forget-one.ts')) { // the S6 forget gate goes in here too: a hook registered after the fixtures never sees this module load
         const gate = 'const stopped = new Set<string>(), done = new Set<string>();', got = swap('function runOwedRewrite(): void {', " globalThis.doorOwedAsk();");
         if (got.source.split(gate).length !== 2) throw Error('forget gate fixture anchor changed');
@@ -176,6 +191,11 @@ launch = async () => {
     }));
     globalThis.doorCloseBegun = () => fs.writeFileSync(path.join(process.env.MURAGE_DATA_DIR, 'close-begun'), '1');
     globalThis.doorHas = name => fs.existsSync(path.join(process.env.MURAGE_DATA_DIR, name));
+    globalThis.doorRescueList = list => {
+      if (globalThis.doorHas('rescue-unlistable')) throw Object.assign(Error('fixture rescue enumeration denied'), {code:'EACCES'});
+      return list();
+    };
+    globalThis.doorByIdArrived = () => fs.renameSync(path.join(process.env.MURAGE_DATA_DIR, 'rewrite-ready'), path.join(process.env.MURAGE_DATA_DIR, 'by-id-arrived'));
     globalThis.doorOwedAsk = () => { fs.appendFileSync(path.join(process.env.MURAGE_DATA_DIR, 'owed-asks'), '1\\n'); if (globalThis.doorHas('quit-begun')) globalThis.doorBeginQuit(); }; }
     // the cutover switch, set in the server process before it serves (the launcher hands a fixed environment to its child)
     // (r23: off at a start after a row writes memcore-switch-off in the data folder, W5-LATE-CRASH-OFF)
@@ -250,6 +270,8 @@ launch = async () => {
       return {...result, source: source.replace(yieldNeedle, 'yield:()=>globalThis.doorThreadYield(),')
         .replace(admit, 'globalThis.doorProbeDispatch(threadId, userMessage); ' + admit)
         .replace(releaseNeedle, 'const timer = globalThis.doorForgetReleaseTimer(end, 8000);').replace(start, start + \`
+        // A write waits for this hold before reaching Settings. Observe the actual HTTP arrival here.
+        if (req.method === 'POST' && req.url === '/api/memory/action?wait-by-id' && writersHeldForIndexBuild()) globalThis.doorByIdArrived();
         // Save compiled modules once boot is complete so later SIGKILLs still use the same local cache.
         if (req.url === '/api/desktop-secret') globalThis.doorFlushCompileCache();
         if (req.method === 'POST' && req.url?.startsWith('/fixture/notebook-pass?')) {
@@ -1493,7 +1515,9 @@ const FLUX_FIXTURE = `
       const sent = String(init?.body ?? ''), calls = [], usage = {prompt_tokens:1,completion_tokens:1,total_tokens:2};
       if (driver) {
         // the model's side of the turn: it makes the memory calls the plan lists, with the turn's own credential, as the other rows' engine does
-        const env = globalThis.doorFluxEnv, whole = JSON.parse(fluxFs.readFileSync(fluxFile('memcore-door-plan.json'), 'utf8')), plan = whole.filter(step => step.route), ask = whole.find(step => step.tool); /* r16: a step {tool, arguments} is the MODEL asking for that tool of the memory mount, under the name the driver listed it by (or, when it is not listed, the name it would have had next to memory_search) */ if (ask) { fluxFs.writeFileSync(fluxFile('memcore-door-plan.json'), JSON.stringify(whole.filter(step => step.tool).slice(1))); /* r17: the model may ask for one tool per request, in order; a step with wait is a model that answers only once the row opens it, and a step with arm holds the turn's NEXT request at the spend gate */ if (ask.wait) { fluxFs.writeFileSync(fluxFile('memcoreflux-model.waiting'), '1'); while (!fluxFs.existsSync(fluxFile('memcoreflux-model-open'))) { if (init?.signal?.aborted) throw new DOMException('This operation was aborted', 'AbortError'); await new Promise(resolve => setTimeout(resolve, 25)); } /* r49: a held model answer ends with the request when the driver aborts it, as a real fetch does */ fluxFs.rmSync(fluxFile('memcoreflux-model-open')); } if (ask.arm) fluxFs.writeFileSync(fluxFile('memcoreflux-hold'), '1'); let listed = []; try { listed = (JSON.parse(sent).tools ?? []).map(tool => String(tool?.function?.name ?? '')); } catch {} const search = listed.find(name => name.endsWith('memory_search')) ?? 'memory_search', name = listed.find(name => name.endsWith(ask.tool)) ?? search.replace('memory_search', ask.tool), call = {id:'call_door_' + whole.filter(step => step.tool).length,type:'function',function:{name,arguments:JSON.stringify(ask.arguments)}}; fluxFs.appendFileSync(fluxFile('memcore-flux-requests.jsonl'), JSON.stringify({calls, sent, asked: name}) + fluxLine); let asStream = false; try { asStream = JSON.parse(sent).stream === true; } catch {} if (!asStream) return json(200, {id:'door-flux',object:'chat.completion',choices:[{index:0,message:{role:'assistant',content:null,tool_calls:[call]},finish_reason:'tool_calls'}],usage}); const part = body => 'data: ' + JSON.stringify(body) + fluxLine + fluxLine; return new Response(part({id:'door-flux',object:'chat.completion.chunk',choices:[{index:0,delta:{role:'assistant',content:null,tool_calls:[{index:0,...call}]},finish_reason:null}]}) + part({id:'door-flux',object:'chat.completion.chunk',choices:[{index:0,delta:{},finish_reason:'tool_calls'}],usage}) + 'data: [DONE]' + fluxLine + fluxLine, {status:200, headers:{'content-type':'text/event-stream'}}); }
+        const env = globalThis.doorFluxEnv, whole = JSON.parse(fluxFs.readFileSync(fluxFile('memcore-door-plan.json'), 'utf8')), plan = whole.filter(step => step.route), ask = whole.find(step => step.tool); /* r16: a step {tool, arguments} is the MODEL asking for that tool of the memory mount, under the name the driver listed it by (or, when it is not listed, the name it would have had next to memory_search) */ if (ask) { fluxFs.writeFileSync(fluxFile('memcore-door-plan.json'), JSON.stringify(whole.filter(step => step.tool).slice(1))); /* r17: the model may ask for one tool per request, in order; a step with wait is a model that answers only once the row opens it, and a step with arm holds the turn's NEXT request at the spend gate */ if (ask.wait) { fluxFs.writeFileSync(fluxFile('memcoreflux-model.waiting'), '1'); while (!fluxFs.existsSync(fluxFile('memcoreflux-model-open'))) { if (init?.signal?.aborted) throw new DOMException('This operation was aborted', 'AbortError'); await new Promise(resolve => setTimeout(resolve, 25)); } /* r49: a held model answer ends with the request when the driver aborts it, as a real fetch does */ fluxFs.rmSync(fluxFile('memcoreflux-model-open')); } if (ask.arm) fluxFs.writeFileSync(fluxFile('memcoreflux-hold'), '1'); let listed = []; try { listed = (JSON.parse(sent).tools ?? []).map(tool => String(tool?.function?.name ?? '')); } catch {} const search = listed.find(name => name.endsWith('memory_search')) ?? 'memory_search', name = listed.find(name => name.endsWith(ask.tool)) ?? search.replace('memory_search', ask.tool), call = {id:'call_door_' + whole.filter(step => step.tool).length,type:'function',function:{name,arguments:JSON.stringify(ask.arguments)}}; fluxFs.appendFileSync(fluxFile('memcore-flux-requests.jsonl'), JSON.stringify({calls, sent, asked: name}) + fluxLine);
+          const batch = ask.batch ? ask.batch.map((args, index) => ({...call, id:call.id + '_' + index, function:{name,arguments:JSON.stringify(args)}})) : [call];
+          let asStream = false; try { asStream = JSON.parse(sent).stream === true; } catch {} if (!asStream) return json(200, {id:'door-flux',object:'chat.completion',choices:[{index:0,message:{role:'assistant',content:null,tool_calls:batch},finish_reason:'tool_calls'}],usage}); const part = body => 'data: ' + JSON.stringify(body) + fluxLine + fluxLine; return new Response(part({id:'door-flux',object:'chat.completion.chunk',choices:[{index:0,delta:{role:'assistant',content:null,tool_calls:batch.map((item,index) => ({index,...item}))},finish_reason:null}]}) + part({id:'door-flux',object:'chat.completion.chunk',choices:[{index:0,delta:{},finish_reason:'tool_calls'}],usage}) + 'data: [DONE]' + fluxLine + fluxLine, {status:200, headers:{'content-type':'text/event-stream'}}); }
         if (plan.length) {
           fluxFs.writeFileSync(fluxFile('memcore-door-plan.json'), '[]');
           const {turnSecret} = await import(${JSON.stringify(new URL('./turn-credential.ts', import.meta.url).href)});
@@ -1731,6 +1755,58 @@ it.each([['grok', 'memcoregrok', 'mauve bellows'], ['minimax', 'memcoreminimax',
   const ended = await forgetReply(bot, forgot, before);
   expect({ unsettled, saved: saved?.status, inFileBefore, sent: forgot.sent, offers: offers(forgot.requests), after: await fluxFind(bot, words), inFileAfter: coreBytes().includes(words), ended })
     .toEqual({ unsettled: 0, saved: 200, inFileBefore: true, sent: 202, offers: [true, true], after: [], inFileAfter: false, ended: REPLIED });
+}, 300000);
+
+it.each(['both', 'first refused', 'last refused', 'missing id'])('W-TWO-RECEIPTS %s keeps every result without replaying the calls', async mode => {
+  const bot = await make('Door fixture receipts ' + mode, 'no-limits', 'memcoreflux');
+  const first = await fluxSave(bot, 'copper marbles', 'door-copper-' + bot.id);
+  const second = await fluxSave(bot, 'linen marbles', 'door-linen-' + bot.id);
+  expect([first?.status, second?.status]).toEqual([200, 200]);
+  const batch = [mode === 'first refused' ? { phrase: 'x' } : mode === 'missing id' ? { noteIds: ['absent'] } : { noteIds: [first?.result.noteId] },
+    mode === 'last refused' ? { phrase: 'x' } : { noteIds: [second?.result.noteId] }];
+  const requests = await fluxTurn(bot, bot.threadId, 'Remove the selected notes.', [{ tool: 'memory_forget', batch }]);
+  expect(requests).toHaveLength(2);
+  const finish = JSON.parse(requests[1]!.sent);
+  expect(finish.messages.map((m: { role: string }) => m.role)).toEqual(['user']);
+  expect(requests[1]!.sent).not.toMatch(/marbles|call_door|Remove the selected/);
+  const line = finish.messages[0].content;
+  expect([line.match(/memory_forget removed 1 note/g)?.length, line.includes('Do not claim success'), line.includes('Refused: 1')])
+    .toEqual([mode === 'both' ? 2 : 1, mode.endsWith('refused'), mode === 'missing id']);
+}, 300000);
+
+async function forgetDuringSearch(bot: Bot, text: string, selection: object, notes: number) {
+  const file = (name: string) => join(fixture.info.dataDir, name);
+  for (const name of ['memcoreflux-open', 'memcoreflux-hold.waiting']) rmSync(file(name), { force: true });
+  const before = fluxSent().length;
+  writeFileSync(file('memcore-door-plan.json'), JSON.stringify([{tool:'memory_search', arguments:{query:'zz-none'}, arm:true}]));
+  expect((await api('POST', '/api/bots/'+bot.id+'/messages', {threadId:bot.threadId,text})).status).toBe(202);
+  try {
+    await expect.poll(() => existsSync(file('memcoreflux-hold.waiting')), {timeout:60000}).toBe(true);
+    const forgot = await api('POST', '/api/memory/action', {action:'notes-forget', ...selection, idempotencyKey:Date.now()+'-held-search'});
+    expect([forgot.status, forgot.body.notes]).toEqual([200, notes]);
+  } finally { writeFileSync(file('memcoreflux-open'), '1'); }
+  await expect.poll(async () => (await api('GET', '/api/bots?messages=0')).body.bots.find((b:any) => b.id === bot.id)?.busy, {timeout:60000}).toBe(false);
+  rmSync(file('memcoreflux-open'), {force:true});
+  return fluxSent().slice(before);
+}
+
+it.each(['Settings', 'tool', 'other bot note'])('W-NOTEBOOK-ONLY %s removes a phrase from the running answer', async route => {
+  const bot = await make('Door fixture notebook only ' + route, 'no-limits', 'memcoreflux');
+  const path = '/api/bots/'+bot.id+'/memory', phrase = 'ochre compasses';
+  const saved = route === 'other bot note'
+    ? await fluxSave(await make('Door fixture other supplies', 'no-limits', 'memcoreflux'), phrase, 'door-other-supplies') : undefined;
+  if (route === 'other bot note') expect(saved?.status).toBe(200);
+  const baseRevision = (await api('GET', path)).body.revision;
+  expect((await api('PUT', path, {baseRevision,text:'The fixture keeps '+phrase+'.\nOther supplies.\n'})).status).toBe(200);
+  const requests = route === 'other bot note' ? await forgetDuringSearch(bot, 'Check the supplies.', {noteIds:[saved?.result.noteId]}, 1)
+    : route === 'Settings' ? await forgetDuringSearch(bot, 'Check the supplies.', {phrase}, 0)
+    : await fluxTurn(bot, bot.threadId, 'Remove the selected phrase.', askTool('memory_forget', {phrase}));
+  expect(requests).toHaveLength(2);
+  expect(requests[0]!.sent).toContain(phrase);
+  expect(readFileSync(join(fixture.info.dataDir,'workspaces',bot.id,'MEMORY.md'),'utf8').trim()).toBe('Other supplies.');
+  expect(requests[1]!.sent.includes(phrase)).toBe(false);
+  const finish = JSON.parse(requests[1]!.sent);
+  expect([finish.messages.map((m: {role:string}) => m.role), finish.tools, finish.metadata?.flux_memory]).toEqual([['user'], undefined, undefined]);
 }, 300000);
 
 // W-H76-ROUND (MAIN-RULING H76-FORGET :32009): an HTTP chat driver sends the whole conversation again at every tool round, so its first
@@ -2389,11 +2465,14 @@ it('GUARD-FORGET-REFERENCES a Settings forget of a phrase that is also in a pict
   // Opus r5: its reply says none of the phrases; late-1 and provider sit only in its engine and provenance fields, so it is still handed
   await run(bot, [say('The fixture filed it away.')], undefined, `Door turn ${++turn}. Keep chart.png safe.\n<attached-image path="${path}" />`);
   const pre = await keptTurn(bot), before = await rowsOf(bot) as Array<{ id: string; text?: string; attachments?: unknown }>;
+  const stored = storedOf(bot.threadId);
   const forgot: unknown[] = [];
   // late-1 is the model the reply ran on (the row's engine label at its root) and provider is the reply's provenance, a root control field
   // (as handoffFrom is): neither is said words (message-db.ts forgetInSaid rewrites only a text row's text and owner view), so neither is rewritten
   for (const [step, phrase] of ['image/png', '.png', 'late-1', 'provider'].entries()) { const answer = await api('POST', '/api/memory/action', { action: 'notes-forget', phrase, idempotencyKey: `${Date.now()}-door-references-${step}` }); forgot.push(answer.status); }
+  expect(storedOf(bot.threadId)).toEqual(stored);
   const after = await rowsOf(bot) as Array<{ id: string; text?: string; attachments?: unknown }>, post = await keptTurn(bot);
+  const ownerRows = before.map(row => row.text === 'I drew the chart as image/png, saved as chart.png.' ? { ...row, withheldFromBots: 'forgotten' } : row);
   const byId = (rows: typeof after, id: string | undefined) => rows.find(row => row.id === id);
   const tagged = after.find(row => String(row.text ?? '').includes('<attached-image'));
   const handed = (turn: { has: (words: string) => boolean }) => ['I drew the chart as image/png', 'Keep chart.png safe', 'Draw the chart.', 'The fixture filed it away.'].map(words => turn.has(words));
@@ -2401,7 +2480,7 @@ it('GUARD-FORGET-REFERENCES a Settings forget of a phrase that is also in a pict
   expect({ unsettled, named: [path.endsWith('.png'), drawn?.attachments?.[0]?.mime], forgot, said: after.filter(row => String(row.text ?? '').startsWith('I drew the chart')).map(row => row.text), attachments: byId(after, drawn?.id)?.attachments,
     tagged: tagged?.text?.replace(/^Door turn \d+\. /, ''), engine: (byId(after, drawn?.id) as any)?.engine?.model, provenance: (byId(after, drawn?.id) as any)?.provenance, filed: [filed?.engine?.model, filed?.provenance], rows: after, handed: [handed(pre), handed(post)] })
     .toEqual({ unsettled: 0, named: [true, 'image/png'], forgot: [200, 200, 200, 200], said: ['I drew the chart as image/png, saved as chart.png.'], attachments: byId(before, drawn?.id)?.attachments,
-      tagged: `Keep chart.png safe.\n<attached-image path="${path}" />`, engine: 'late-1', provenance: 'provider', filed: ['late-1', 'provider'], rows: before, handed: [[true, true, true, true], [false, false, true, true]] });
+      tagged: `Keep chart.png safe.\n<attached-image path="${path}" />`, engine: 'late-1', provenance: 'provider', filed: ['late-1', 'provider'], rows: ownerRows, handed: [[true, true, true, true], [false, false, true, true]] });
 }, 240000);
 
 /** The stored JSON of every row of a chat, in storage order (messages.db, as the owner's chat is read from it). */
@@ -3082,7 +3161,7 @@ it('C1-BACKUP-RESTORE after a words forget the owner can still back up and resto
     const outcome = async (args: string[]) => { try { return await installationRecoveryCommand(args); } catch (error) { return { ok: false, code: (error as { code?: string }).code ?? String((error as Error).message).slice(0, 200) }; } };
     const backup = await outcome(['backup', '--data-dir', fixture.info.dataDir, '--output', join(scratch, 'backup.zip')]);
     const restored = join(scratch, 'restored');
-    const restore = backup.ok ? await outcome(['restore', '--data-dir', restored, '--archive', join(scratch, 'backup.zip'), '--sha256', String(backup.sha256)]) : { ok: false, code: 'no backup' };
+    const restore = backup.ok ? await outcome(['restore', '--data-dir', restored, '--target', 'new', '--archive', join(scratch, 'backup.zip'), '--sha256', String(backup.sha256)]) : { ok: false, code: 'no backup' };
     const review = restore.ok ? await outcome(['review', '--data-dir', restored]) : { ok: false, code: 'no restore' };
     const activate = review.ok ? await outcome(['activate', '--data-dir', restored, '--review-hash', String(review.reviewHash), '--acknowledge-notice', 'yes']) : { ok: false, code: 'no review' };
     const status = (step: Record<string, unknown>) => step.ok === true ? 'ok' : step.code;
@@ -3248,11 +3327,6 @@ it('C3-THROW a Forget whose messages.db record is committed before the epoch fai
 
 // R1-settings: R1's safety-copy folder and marker, asked through Settings (memory/routes.ts reportForget on the action's answer); R1 itself
 // asks through the tool route, whose owner result is read from /api/memory/status (MAIN q1026-portmem r4)
-/** The data folder can be used but not listed (R6): the mode bit on Mac and Linux, a denied "list folder" right of this user on Windows. */
-const listable = (folder: string, mode: number, may: boolean) => {
-  if (process.platform !== 'win32') return chmodSync(folder, may ? mode : 0o311);
-  execFileSync('icacls', may ? [folder, '/remove:d', userInfo().username] : [folder, '/deny', `${userInfo().username}:(RD)`], { windowsHide: true });
-};
 for (const row of ['R1', 'R1-settings', 'R2', 'R4', 'R3', 'R5', 'R6', 'tool-phrase', 'tool-id', 'settings-id', 'settings-phrase', 'lines'] as const) {
   it(`H130-${row} reports every remaining safety copy and leaves the cleanup owed until manual removal`, async () => {
   // Sean (1.0.25 revokekeep, 12-09): “a Forget never stops the owner's own direct turn; the forgotten words stay out of what is stored.”
@@ -3276,7 +3350,7 @@ for (const row of ['R1', 'R1-settings', 'R2', 'R4', 'R3', 'R5', 'R6', 'tool-phra
       expect(files.some(file => readFileSync(file).includes(words))).toBe(true);
     };
     const marker = join(data, 'memory-rescue.json');
-    const mode = statSync(data).mode & 0o777;
+    const deniedListing = join(data, 'rescue-unlistable');
     try {
       if (row === 'R1' || row === 'R1-settings' || row === 'R3' || row === 'R4' || row === 'R5') {
         folder(2);
@@ -3311,9 +3385,9 @@ for (const row of ['R1', 'R1-settings', 'R2', 'R4', 'R3', 'R5', 'R6', 'tool-phra
         const status = await api('GET', '/api/memory/status');
         return { status: status.status, result: status.body.forget };
       };
-      if (row === 'R6') listable(data, mode, false); // searchable and writable, but not listable
+      if (row === 'R6') writeFileSync(deniedListing, '1');
       const first = await send();
-      if (row === 'R6') listable(data, mode, true);
+      if (row === 'R6') rmSync(deniedListing);
       const reported = (answer: Call) => ({
         status: answer.status, pending: (answer.result?.pending ?? answer.result?.left ?? []).includes('rescue-copy'),
         places: (answer.result?.rescueCopies ?? []).map((copy: { place: string }) => placeOf(copy.place)).sort(),
@@ -3338,7 +3412,7 @@ for (const row of ['R1', 'R1-settings', 'R2', 'R4', 'R3', 'R5', 'R6', 'tool-phra
         expect(live, `H130-${row}`).toEqual(expected);
       }
     } finally {
-      if (row === 'R6') listable(data, mode, true);
+      if (row === 'R6') rmSync(deniedListing, { force: true });
       for (const path of copies) rmSync(path, { recursive: true, force: true });
       if (copies.some(path => path.startsWith(`${data}-rescue-`))) rmSync(marker, { force: true });
       await retryForget();
@@ -3348,6 +3422,9 @@ for (const row of ['R1', 'R1-settings', 'R2', 'R4', 'R3', 'R5', 'R6', 'tool-phra
 
 
 it('H130-log a removed safety copy cannot finish a forget while the disk log is still busy', async () => {
+  // An earlier forget owes its sessions and messages, also in a focused run. Try again pays those (no turn runs); the log it cannot.
+  expect((await api('POST', '/api/memory/action', { action: 'notes-forget', phrase: 'distant spindles', idempotencyKey: `${Date.now()}-earlier-spindles` })).status).toBe(200);
+  const pending = ['legacy-copy'];
   const data = fixture.info.dataDir, copy = join(data, 'memcore.db.corrupt-1740000000000');
   const bot = await make('Door fixture log retry', 'no-limits', 'memcoreseen');
   await run(bot, [], undefined, 'Keep the marigold spools.');
@@ -3363,20 +3440,41 @@ it('H130-log a removed safety copy cannot finish a forget while the disk log is 
     await run(bot, [{ route: FORGET, body: { words: ['marigold spools'] } }]);
     expect(await forgetEnded(bot)).toBe('open');
     expect(logOwed()).toBe(true);
+    expect((await api('GET', '/api/memory/status')).body.forget.pending).toEqual(expect.arrayContaining(['engine-sessions', 'messages']));
     rmSync(copy);
     const busy = await retryForget();
     const status = (await api('GET', '/api/memory/status')).body.forget;
     const during = { log: logOwed(), rescue: rescueOwed(), retry: busy.pending, status: status.pending, bots: busy.bots };
     reader.exec('ROLLBACK');
     const after = await retryForget();
-    expect({ during, log: logOwed(), left: after.pending ?? [] }, 'H130-log')
-      .toEqual({ during: { log: true, rescue: false, retry: ['disk-log'], status: ['disk-log'], bots: [] }, log: false, left: [] });
+    expect({ during, log: logOwed(), left: after.pending, finished: after.finished }, 'H130-log')
+      .toEqual({ during: { log: true, rescue: false, retry: ['disk-log', ...pending], status: ['disk-log', ...pending], bots: [] }, log: false, left: pending, finished: false });
+    await fixture.stop();
+    await startWithSwitch(true);
+    expect((await api('GET', '/api/memory/status')).body.forget).toMatchObject({ pending: [], finished: true });
   } finally {
     reader.close();
     rmSync(copy, { force: true });
     await retryForget();
     await api('DELETE', `/api/bots/${bot.id}`);
   }
+}, 120000);
+
+it('H130-log-self a bot\'s Forget by words whose log a reader held is finished by itself once the reader lets go', async () => {
+  const bot = await make('Door fixture log self', 'no-limits', 'memcoreseen');
+  await run(bot, [], undefined, 'Keep the walnut bobbins.');
+  const reader = new DatabaseSync(join(fixture.info.dataDir, 'messages.db'), { readOnly: true }), pid = fixture.child.pid;
+  const pending = async () => (await api('GET', '/api/memory/status')).body.forget.pending ?? [];
+  try {
+    reader.exec('BEGIN'); reader.prepare('SELECT count(*) FROM messages').get();
+    const [answer] = await run(bot, [{ route: FORGET, body: { words: ['walnut bobbins'] } }]);
+    expect({ status: answer?.status, left: answer?.result?.left?.includes('disk-log') }).toEqual({ status: 200, left: true });
+    await forgetEnded(bot);
+    expect(await pending()).toContain('disk-log');
+  } finally { reader.close(); }
+  await expect.poll(pending, { timeout: 60000, message: 'no start, no other Forget, no Try again' }).not.toContain('disk-log');
+  expect(fixture.child.pid).toBe(pid);
+  await api('DELETE', `/api/bots/${bot.id}`);
 }, 120000);
 
 // H117 (MAIN-RULING n4:24631 PROVE THE GUESS; owners: this row + the cure = q1026-forgetkill, the design page = q1026-forgetfree, rulings =
@@ -3662,6 +3760,27 @@ for (const row of [{ name: 'C3-WAIT-START', words: 'russet anvils', restart: tru
   }, 300000);
 }
 
+// FORGETLOGBUSY-1027: a crash late in a Forget leaves only its log row. The next start gives the log one second; with a reader in it (the start's
+// own index or memory work, here the test's) the row stays, and then it must go by itself: no other start, no other Forget, no Try again.
+it('C3-LOG-BUSY a start that found the log busy finishes the owed clean-up by itself once the reader lets go', async () => {
+  await upgradeFolder();
+  const file = join(fixture.info.dataDir, 'messages.db'), child = fixture.child, gone = new Promise(resolve => child.once('exit', resolve)); child.kill('SIGKILL'); await gone;
+  { const db = new DatabaseSync(file); try { expect(db.prepare('SELECT 1 AS x FROM transcript_index_state WHERE name=?').get(FORGET_VACUUM), 'SETUP no rewrite is owed').toBeTruthy(); db.prepare(`INSERT OR REPLACE INTO transcript_index_state(name,done,cursor,skipped) VALUES('${FORGET_OWED_KEY}'||json_array('',''),0,0,0)`).run(); } finally { db.close(); } }
+  const writer = new DatabaseSync(file), reader = new DatabaseSync(file, { readOnly: true });
+  try {
+    writer.exec('PRAGMA user_version=' + (writer.prepare('PRAGMA user_version').get() as { user_version: number }).user_version); // (one frame, so the reader's place is in the log)
+    reader.exec('BEGIN'); reader.prepare('SELECT count(*) AS n FROM messages').get();
+    await startWithSwitch(true);
+    const pid = fixture.child.pid;
+    await new Promise(resolve => setTimeout(resolve, 3000));
+    expect(c3Owed(), 'SETUP the start left the log row').toBe(1);
+    reader.exec('ROLLBACK');
+    // (the log's copy also waits for the server's own disk allowance, which comes back each minute)
+    await expect.poll(c3Owed, { timeout: 90000, interval: 500, message: 'the owed log is finished with no other start' }).toBe(0);
+    expect(fixture.child.pid).toBe(pid);
+  } finally { reader.close(); writer.close(); }
+}, 300000);
+
 // The timer's rewrite is only the rewrite: a bot's Forget of a phrase whose notebook could not be replaced keeps its call rows for the next
 // start, and that start's pass (which knows no reach and no cut) is not run in the middle of a session. The matching note of a guest, which the
 // Forget never reached, and a matching note saved after it are both still there once the rewrite is done.
@@ -3678,16 +3797,16 @@ it('C3-WAIT-REACH the rewrite asked for again deletes nothing: a matching guest 
   { const core = new DatabaseSync(at('memcore.db'), { timeout: 15000 }); try { saveNote(core as never, { bot: bot.id, place: `guest:${bot.id}:fixture-guest`, text: `A guest said ${words}.`, at: Date.now(), pinned: false }); } finally { core.close(); } }
   { const db = new DatabaseSync(at('messages.db')); try { db.exec(`PRAGMA busy_timeout=5000; ${DROP_VACUUM_MARK}`); } finally { db.close(); } }
   writeFileSync(at('disk-floor'), '1'); writeFileSync(at(gate), '1');
-  // (the folder is writable again before the turn ends, so its own sweep at the end does not hold the bot)
+  // The write is possible again before the turn ends, so its own sweep does not hold the bot.
   const before = results().length, end = `${gate}-end`;
-  const mode = statSync(home).mode;
+  const readonly = at('c3-notebook-readonly');
   try {
     const asked = run(bot, [{ beforeTools: gate }, { route: FORGET, body: { phrase: words, idempotencyKey: `${Date.now()}-door-reach` } }, { hold: end }] as never);
     await expect.poll(() => existsSync(at(`${gate}.waiting`)), { timeout: 60000 }).toBe(true);
-    chmodSync(home, 0o500); rmSync(at(gate));
+    writeFileSync(readonly, '1'); rmSync(at(gate));
     await expect.poll(() => results().length, { timeout: 60000 }).toBeGreaterThan(before);
     const answer = results()[before]?.calls[0], notebook = readFileSync(join(home, 'MEMORY.md'), 'utf8').includes(words);
-    chmodSync(home, mode); writeFileSync(at(end), ''); await asked;
+    rmSync(readonly); writeFileSync(at(end), ''); await asked;
     expect({ status: answer?.status, pending: ['notebook', 'disk-log'].map(part => answer?.result?.pending?.includes(part) ?? false), notes: texts(), owed: phraseRows(), notebook })
       .toEqual({ status: 200, pending: [true, true], notes: [`guest: A guest said ${words}.`], owed: 1, notebook: true });
     const [again] = await run(bot, [save(`The fixture has new ${words}.`, 'door-reach-new')]);
@@ -3699,7 +3818,7 @@ it('C3-WAIT-REACH the rewrite asked for again deletes nothing: a matching guest 
     expect({ notes: texts(), owed: phraseRows() }, 'after the rewrite').toEqual({ notes: kept, owed: 1 });
     await startWithSwitch(true);
     expect({ owed: c3Owed(), notebook: readFileSync(join(home, 'MEMORY.md'), 'utf8').includes(words) }, 'the next start finishes the notebook').toEqual({ owed: 0, notebook: false });
-  } finally { rmSync(at('disk-floor'), { force: true }); rmSync(at(gate), { force: true }); writeFileSync(at(end), ''); chmodSync(home, mode); }
+  } finally { rmSync(at('disk-floor'), { force: true }); rmSync(at(gate), { force: true }); rmSync(readonly, { force: true }); writeFileSync(at(end), ''); }
 }, 300000);
 
 // A Forget by id has no Stop, so nothing says it runs. One that arrives while the timer's rewrite runs deletes after that rewrite: the timer asks
@@ -3717,14 +3836,19 @@ it('C3-WAIT-BYID a Forget by id sent during the rewrite is followed by one more 
     await expect.poll(() => existsSync(at('owed-asks')), { timeout: 30000 }).toBe(true);
     const before = asks();
     await expect.poll(asks, { timeout: 30000, interval: 5 }).toBeGreaterThan(before); // (just asked and refused: the next ask is a second away)
+    // The timer may have counted the ask already. The held worker proves that the rewrite was admitted.
+    writeFileSync(at('wait-by-id'), '1');
     rmSync(at('disk-floor'));
-    const refused = asks();
-    await expect.poll(asks, { timeout: 30000, interval: 5 }).toBe(refused + 1); // this ask starts the rewrite
-    const during = !rewritten(), byId = await act({ action: 'notes-forget', noteIds: [kept.body.note?.noteId] });
+    await expect.poll(() => existsSync(at('rewrite-ready')), { timeout: 30000, interval: 5 }).toBe(true);
+    const rewriting = asks();
+    const during = !rewritten(), byId = await api('POST', '/api/memory/action?wait-by-id', { action: 'notes-forget', noteIds: [kept.body.note?.noteId] });
+    expect(existsSync(at('by-id-arrived')), 'the worker held writes at HTTP arrival').toBe(true);
     expect({ during, status: byId.status, notes: byId.body.notes }).toEqual({ during: true, status: 200, notes: 1 });
     await expect.poll(c3Owed, { timeout: 60000 }).toBe(0);
-    expect(asks(), 'the log was asked for once more after the Forget by id').toBeGreaterThan(refused + 1);
-  } finally { rmSync(at('disk-floor'), { force: true }); }
+    expect(asks(), 'the log was asked for once more after the Forget by id').toBeGreaterThan(rewriting);
+  } finally {
+    for (const name of ['disk-floor', 'wait-by-id', 'rewrite-ready', 'by-id-arrived']) rmSync(at(name), { force: true });
+  }
 }, 300000);
 
 // A Forget by id whose door threw may have committed part of its work: its log row is the start's to finish, never the timer's to take.
@@ -4690,6 +4814,32 @@ it('W-FORGET-CLOCK-BACK a note saved while the clock ran ahead, then a words for
   }
 }, 300000);
 
+it('ESC-STEP a words Forget keeps the complete path note on step back to 1.0.24', async () => {
+  await upgradeFolder();
+  const bot = await make('Folder note', 'no-limits', 'memcoreseen');
+  const text = 'Keep the paper list in C:\\Users' + '\\randy.';
+  const [saved] = await run(bot, [save(text, 'folder-note')]);
+  expect(saved?.status).toBe(200);
+  const [forgot] = await run(bot, [{ route: FORGET, body: { words: ['Andy'] } }]);
+  expect(forgot?.status).toBe(200);
+  expect(await forgetEnded(bot)).toBe('open');
+  const dir = fixture.info.dataDir, file = join(dir, 'workspaces', bot.id, 'memory', 'from-1.0.25.md');
+  await fixture.stop();
+  try {
+    expect(await installationRecoveryCommand(['memory-downgrade', '--data-dir', dir, '--to', '14'])).toMatchObject({ operation: 'memory-step-back' });
+    expect(existsSync(file) ? readFileSync(file, 'utf8') : '').toContain(text);
+  } finally { await startWithSwitch(true); }
+}, 120000);
+
+it('ESC-LEFT an ambiguous message stays intact and a words Forget names the unfinished place', async () => {
+  const bot = await make('Folder name', 'no-limits', 'memcoreseen');
+  await run(bot, [], undefined, 'Please check notes\\rAndy');
+  const [forgot] = await run(bot, [{ route: FORGET, body: { words: ['Andy'] } }]);
+  expect(forgot?.status).toBe(200);
+  // counted: the line is kept from every bot as a match is, though its words could not be taken out
+  expect(forgot?.result).toMatchObject({ messages: 1, left: expect.arrayContaining(['messages']), note: expect.stringMatching(/^Not finished: .*messages/) });
+}, 120000);
+
 // Astra pre-check r45 (BLOCK on 372d90b9a2): a cut taken from the newest note's time stays in the future after one note was saved with the
 // clock ahead, so a note the owner saves with the forgotten words AFTER a forget that succeeded was held back by memory-downgrade --to 14 and
 // lost with the core file. Fixed: the cut is the core's note seq (no clock). The step back resets every cut once its core file is gone, as a
@@ -5107,11 +5257,14 @@ if (!switchRecovery) {
 // forgotten after the turn's first answer by the Memory screen (forget record), the Settings words Forget (notes-forget phrase), or the bot's
 // memory_forget in the owner's own turn, by id (bot) or by words (botwords). The row prints its table (H76OFF-ROW) and asserts the
 // recorder sees X in each vector's control, and that after a Forget on the screen no next message and no restart carries X.
-it('H76OFF-MATRIX core off: does the next HTTP round after a mid-turn forget carry the forgotten words', async () => {
-  const engines = [['openai-compat', 'memcoreflux'], ['grok', 'memcoregrok'], ['minimax', 'memcoreminimax']] as const;
+const matrixEngines = [['openai-compat', 'memcoreflux'], ['grok', 'memcoregrok'], ['minimax', 'memcoreminimax']] as const;
+it.each(matrixEngines.map(([engine, instanceId], index) => ({ engine, instanceId, index })))('H76OFF-MATRIX core off ($engine): does the next HTTP round after a mid-turn forget carry the forgotten words', async ({ engine, instanceId, index }) => {
   const vectors = ['recall', 'pin', 'search', 'get'] as const, kinds = ['control', 'screen', 'words', 'bot', 'botwords'] as const;
+  // Each engine steps back from its own core. Legacy saves from one engine must not affect the next step back.
+  await upgradeFolder();
   await offStop();
   const back = await offStepBack(), start = await offStart();
+  expect({ back, start }).toEqual({ back: 'memory-step-back', start: 'admitted' });
   // the switch is shown off: a start with the switch-off file, no core file, and the core's owner list is not an action (memory-notes.ts coreSwitchedOff)
   const listed = await api('POST', '/api/memory/action', { action: 'notes-list' });
   console.log(`H76OFF-SETUP ${JSON.stringify({ back, start, coreFile: existsSync(corePath()), notesList: `${listed.status}:${listed.body?.error}` })}`);
@@ -5121,8 +5274,8 @@ it('H76OFF-MATRIX core off: does the next HTTP round after a mid-turn forget car
     .then(next => next.length ? next.some(request => request.sent.includes(words)) : 'no-request', (error: unknown) => `no-request(${String((error as Error)?.message ?? error).split('\n')[0].slice(0, 80)})`);
   const busyOf = async (bot: Bot) => (await api('GET', '/api/bots?messages=0')).body.bots.find((entry: any) => entry.id === bot.id)?.busy === true;
   const cells: Array<{ engine: string; vector: string; kind: string; bot: Bot; words: string; record: { id: string; version: number } | null; saved: string }> = [];
-  let i = 0;
-  for (const [engine, instanceId] of engines) for (const vector of vectors) for (const kind of kinds) {
+  let i = index * vectors.length * kinds.length;
+  for (const vector of vectors) for (const kind of kinds) {
     const tag = String.fromCharCode(97 + Math.floor(i / 26), 97 + (i % 26)); i++;
     const bot = await make(`Door fixture h76off ${tag}`, 'no-limits', instanceId), words = `saffron ledger ${tag}${tag}`, fact = `The fixture keeps ${words} in the loft.`;
     const second = (await api('POST', `/api/bots/${bot.id}/tasks`, { title: `Door fixture h76off ${tag} save chat` })).body.task?.threadId as string;
@@ -5169,28 +5322,27 @@ it('H76OFF-MATRIX core off: does the next HTTP round after a mid-turn forget car
   }
   for (const name of ['memcoreflux-open', 'memcoreflux-hold', 'memcoreflux-hold.waiting']) rmSync(file(name), { force: true });
   const restarted = await offStart();
+  expect(restarted).toBe('admitted');
   for (const [index, cell] of cells.entries()) {
     rows[index].afterRestart = await laterCell(cell.bot, cell.words);
   }
   for (const row of rows) console.log(`H76OFF-ROW ${JSON.stringify(row)}`);
   console.log(`H76OFF-RESTART ${restarted} coreFile=${existsSync(corePath())}`);
-  try {
-    expect({ back, start, restarted, coreFile: existsSync(corePath()), notesList: listed.status }).toEqual({ back: 'memory-step-back', start: 'admitted', restarted: 'admitted', coreFile: false, notesList: 400 });
-    // the recorder sees X: in every vector's control the next request was really held, and the words reach the provider before and after
-    // the held point (a missed hold makes afterForget a request from no held point, so held is part of the guard)
-    expect(rows.filter(row => row.kind === 'control').map(row => [row.engine, row.vector, row.held, row.given, row.afterForget]))
-      .toEqual(engines.flatMap(([engine]) => vectors.map(vector => [engine, vector, true, true, true])));
-    // Without a Forget the next message still carries the words, so their absence below is the Forget's work.
-    expect(rows.filter(row => row.kind === 'control').map(row => [row.engine, row.vector, row.nextTurn])).toEqual(engines.flatMap(([engine]) => vectors.map(vector => [engine, vector, true])));
-    for (const [engine] of engines) expect(rows.some(row => row.engine === engine && row.kind === 'control' && row.afterRestart === true), `${engine}: the recorder sees the words after the restart`).toBe(true);
-    // A Forget that answered 200: no later message and no restart carries the words.
-    expect(rows.filter(row => row.kind === 'screen').map(row => [row.engine, row.vector, row.held, row.forgot, row.nextTurn, row.afterRestart]), 'forgotten words after a Forget on the Memory screen')
-      .toEqual(engines.flatMap(([engine]) => vectors.map(vector => [engine, vector, true, '200', false, false])));
-    // The bot has no forget tool with the core off: the call is answered as not run, so the bot is never told that the words are gone.
-    expect(rows.filter(row => row.kind.startsWith('bot')).map(row => /"ok":false.*nothing ran/.test(row.toolAnswer ?? '')), 'the bot is told that nothing was forgotten').toEqual(Array(engines.length * vectors.length * 2).fill(true));
-    // The words Forget needs the core: refused, never answered as done.
-    expect(rows.filter(row => row.kind === 'words').map(row => row.forgot), 'words Forget with the core off').toEqual(Array(engines.length * vectors.length).fill('400:INVALID_MEMORY_ARGUMENTS'));
-  } finally { await offRestore(undefined); }
+  expect({ coreFile: existsSync(corePath()), notesList: listed.status }).toEqual({ coreFile: false, notesList: 400 });
+  // the recorder sees X: in every vector's control the next request was really held, and the words reach the provider before and after
+  // the held point (a missed hold makes afterForget a request from no held point, so held is part of the guard)
+  expect(rows.filter(row => row.kind === 'control').map(row => [row.engine, row.vector, row.held, row.given, row.afterForget]))
+    .toEqual(vectors.map(vector => [engine, vector, true, true, true]));
+  // Without a Forget the next message still carries the words, so their absence below is the Forget's work.
+  expect(rows.filter(row => row.kind === 'control').map(row => [row.engine, row.vector, row.nextTurn])).toEqual(vectors.map(vector => [engine, vector, true]));
+  expect(rows.some(row => row.kind === 'control' && row.afterRestart === true), `${engine}: the recorder sees the words after the restart`).toBe(true);
+  // A Forget that answered 200: no later message and no restart carries the words.
+  expect(rows.filter(row => row.kind === 'screen').map(row => [row.engine, row.vector, row.held, row.forgot, row.nextTurn, row.afterRestart]), 'forgotten words after a Forget on the Memory screen')
+    .toEqual(vectors.map(vector => [engine, vector, true, '200', false, false]));
+  // The bot has no forget tool with the core off: the call is answered as not run, so the bot is never told that the words are gone.
+  expect(rows.filter(row => row.kind.startsWith('bot')).map(row => /"ok":false.*nothing ran/.test(row.toolAnswer ?? '')), 'the bot is told that nothing was forgotten').toEqual(Array(vectors.length * 2).fill(true));
+  // The words Forget needs the core: refused, never answered as done.
+  expect(rows.filter(row => row.kind === 'words').map(row => row.forgot), 'words Forget with the core off').toEqual(Array(vectors.length).fill('400:INVALID_MEMORY_ARGUMENTS'));
 }, 1500000);
 }
 }

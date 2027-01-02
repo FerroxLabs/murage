@@ -12,7 +12,7 @@
 //   W5 the copy is inspected whole before each write that can fire a trigger (one row per write and per branch that copies on, SITES.md).
 // On the base (07e0b38f40) W1 fails at the backup assertion (DATABASE_SCHEMA_UNSUPPORTED), W2 at the named-object assertion and W3 at
 // the trigger-text assertion.
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { copyFileSync, createWriteStream, existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -31,6 +31,7 @@ import { captureFailureDiagnostic, skippedOutcomeLine } from "../electron/backup
 import { backupFailureNotice } from "../electron/backup-failure-notice.mjs";
 import { BackupCoordinator } from "./backup-coordinator.ts";
 import * as encryption from "./installation-backup-encryption.ts";
+import * as transport from "./installation-windows-backup-transport.ts";
 import { inspectInstallationArchive, writeInstallationArchive } from "./installation-archive.ts";
 import { inspectEncryptedInstallationBackup, restoreEncryptedInstallationNew, writeEncryptedInstallationBackup } from "./installation-encrypted-backup.ts";
 import { MEMORY_LEFT_OUT_ITEM, inspectInstallationDatabase, memoryProofFailure } from "./installation-database-snapshot.ts";
@@ -65,9 +66,23 @@ function folder1023(extra?: (db: DatabaseSync) => void, triggers: "1.0.20" | "th
   return { parent: f.parent, data: f.data, before };
 }
 
+/** On Windows the backup first proves the signed helper beside the app, which then makes the private folder and decrypts. No tool is
+ *  used here, so that proof stands as passed and the helper is a pass-through like the age process. */
+const passedTool = () => {
+  const proof = vi.spyOn(encryption, "resolveWindowsBackupRuntime").mockResolvedValue({ ageExecutable: "/nonexistent/age", verifyHelper: async () => {} } as never);
+  const helper = vi.spyOn(transport, "runWindowsBackupTransport").mockImplementation(async (request: any) => {
+    const directory = join(request.parentDirectory, `.murage-backup-${randomUUID()}`), plaintext = request.operation === "decrypt" ? join(directory, "authenticated.zip") : undefined;
+    mkdirSync(directory);
+    if (plaintext) copyFileSync(request.ciphertext, plaintext);
+    const { value } = await request.validate({ directory, plaintext, signal: new AbortController().signal });
+    return { value, directory, plaintext } as never;
+  });
+  return { mockRestore: () => { proof.mockRestore(); helper.mockRestore(); } };
+};
+
 /** The real encrypted backup path; only the age process is a pass-through (no fixture tool is needed). */
 async function backupOutcome(parent: string, data: string): Promise<{ outcome: string; message: string; archive?: string; sha256?: string }> {
-  const encrypt = vi.spyOn(encryption, "encryptBackupStream").mockImplementation(async (_tool, _recipient, input, output) => { await pipeline(input, createWriteStream(output)); return undefined as never; });
+  const tool = passedTool(), encrypt = vi.spyOn(encryption, "encryptBackupStream").mockImplementation(async (_tool, _recipient, input, output) => { await pipeline(input, createWriteStream(output)); return undefined as never; });
   const decrypt = vi.spyOn(encryption, "decryptBackupFile").mockImplementation(async (_tool, _identity, input, output) => { copyFileSync(input, output); return undefined as never; });
   const archive = join(parent, `backup-${Date.now()}.age`);
   try {
@@ -76,16 +91,16 @@ async function backupOutcome(parent: string, data: string): Promise<{ outcome: s
   } catch (error) {
     const chain: string[] = []; for (let e: unknown = error; e && chain.length < 6; e = (e as { cause?: unknown }).cause) chain.push(String((e as Error).message));
     return { outcome: String((error as { code?: string }).code ?? (error as Error).message), message: chain.join(" | ") };
-  } finally { encrypt.mockRestore(); decrypt.mockRestore(); }
+  } finally { tool.mockRestore(); encrypt.mockRestore(); decrypt.mockRestore(); }
 }
 
 /** The real restore of that archive into a new data folder, then the owner's review and activation of it (each inspects the database
  *  byte-strict); only the age process is a pass-through, as in backupOutcome. */
 async function restoreOutcome(parent: string, archive: string, sha256: string): Promise<string> {
-  const decrypt = vi.spyOn(encryption, "decryptBackupFile").mockImplementation(async (_tool, _identity, input, output) => { copyFileSync(input, output); return undefined as never; });
+  const tool = passedTool(), decrypt = vi.spyOn(encryption, "decryptBackupFile").mockImplementation(async (_tool, _identity, input, output) => { copyFileSync(input, output); return undefined as never; });
   const restored = join(parent, "restored");
   try { await restoreEncryptedInstallationNew(restored, archive, sha256, { ageExecutable: "/nonexistent/age", identity: "AGE-SECRET-KEY-FIXTURE" }); }
-  finally { decrypt.mockRestore(); }
+  finally { tool.mockRestore(); decrypt.mockRestore(); }
   expect(activateInstallation(restored, reviewInstallation(restored).reviewHash, { acknowledgedNotice: true }).status).toBe("reviewed-engines-disabled");
   return restored;
 }
@@ -168,7 +183,7 @@ describe("GitHub #50: a SQLite-recovered conversation database", () => {
     const restored = join(parent, "sqlite-restored");
     expect(recoveryWorker(keys
       ? ["restore-encrypted-new", "--data-dir", restored, "--archive", first.archive, "--sha256", first.saved.sha256, "--age-tool", keys.ageExecutable]
-      : ["restore", "--data-dir", restored, "--archive", first.archive, "--sha256", first.saved.sha256], keys?.identity)).toMatchObject({ ok: true });
+      : ["restore", "--data-dir", restored, "--target", "new", "--archive", first.archive, "--sha256", first.saved.sha256], keys?.identity)).toMatchObject({ ok: true });
     for (const words of [mailWords, forgottenWords]) expect(holding(restored, words)).toEqual([]);
     const copy = new DatabaseSync(join(restored, "messages.db"), { readOnly: true });
     try { expect(rows(copy)).toBe(before); } finally { copy.close(); }
@@ -427,7 +442,7 @@ describe("GitHub #50: no trigger the inspection does not compare fires on the ba
 const INTENTS_TRIGGER = `CREATE TABLE search_intents(seq INTEGER PRIMARY KEY AUTOINCREMENT, nonce INTEGER NOT NULL, rowid INTEGER, thread_key TEXT, CHECK ((rowid IS NULL) <> (thread_key IS NULL)), CHECK (thread_key IS NULL OR length(CAST(thread_key AS BLOB)) <= 72));
       INSERT INTO search_intents(nonce,rowid,thread_key) VALUES(1,NULL,'fixture');
       CREATE TRIGGER fixture_intents_fired AFTER DELETE ON search_intents BEGIN SELECT RAISE(ABORT,'fixture-trigger-fired'); END;`;
-const W5_SITES: Array<{ site: string; sql: string; names: RegExp; triggers?: "this build"; memoryProof?: boolean }> = [
+const W5_SITES: Array<{ site: string; sql: string; names: RegExp; triggers?: "this build"; memoryProof?: boolean; gone?: string }> = [
   { site: "projection drop (discardInboxProjection, its foreign-key cascade)", names: /trigger fixture_cascade_fired/,
     sql: `CREATE TABLE retired1_inbox_items(source_key TEXT PRIMARY KEY);
       CREATE TABLE fixture_cascade_child(k TEXT PRIMARY KEY, item TEXT REFERENCES retired1_inbox_items(source_key) ON DELETE CASCADE);
@@ -441,14 +456,17 @@ const W5_SITES: Array<{ site: string; sql: string; names: RegExp; triggers?: "th
       CREATE TRIGGER fixture_email_fired AFTER DELETE ON email_payloads BEGIN SELECT RAISE(ABORT,'fixture-trigger-fired'); END;` },
   // the other branches where the first inspection stops before it has read the whole schema and the copy still goes on (this build's
   // own trigger text, memory in the file): memory left out of the copy (1.0.22), and memory rows still to be set aside
-  { site: "memory left out, search intents delete", names: /trigger fixture_intents_fired/, sql: INTENTS_TRIGGER, triggers: "this build", memoryProof: false },
+  // memory has a column this build does not write, so it is what gets left out; the foreign trigger alone no longer refuses memory
+  { site: "memory left out, search intents delete", names: /trigger fixture_intents_fired/, sql: `ALTER TABLE memory_scopes ADD COLUMN fixture_extra TEXT; ${INTENTS_TRIGGER}`, triggers: "this build", memoryProof: false,
+    gone: "SELECT 1 FROM sqlite_schema WHERE name='memory_scopes'" },
   { site: "memory row set aside, search intents delete", names: /trigger fixture_intents_fired/, triggers: "this build", memoryProof: true,
+    gone: "SELECT 1 FROM memory_learning_events WHERE id='e1'",
     sql: `PRAGMA foreign_keys=OFF; INSERT INTO memory_learning_events(id,scope_id,kind,created_at) VALUES('e1','scope-gone','activated',1); PRAGMA foreign_keys=ON;
       ${INTENTS_TRIGGER}` },
 ];
 
 describe("GitHub #50: a foreign trigger leaves the backup copy before its first write that can fire one", () => {
-  it.each(W5_SITES)("W5 $site: an unknown trigger on that write is left out by name and never fires on the copy", async ({ sql, names, triggers, memoryProof }) => {
+  it.each(W5_SITES)("W5 $site: an unknown trigger on that write is left out by name and never fires on the copy", async ({ sql, names, triggers, memoryProof, gone }) => {
     const { parent, data, before } = folder1023(db => db.exec(sql), triggers);
     if (memoryProof !== undefined) {
       // precondition (not the witness): the branch the row names is the one the first inspection takes
@@ -462,7 +480,11 @@ describe("GitHub #50: a foreign trigger leaves the backup copy before its first 
     expect(result.outcome, result.message).toBe("made");
     expect(said).toMatch(new RegExp(`left out of the backup copy: ${names.source}`));
     const copy = new DatabaseSync(join(await restoreOutcome(parent, result.archive!, result.sha256!), "messages.db"), { readOnly: true });
-    try { expect(rows(copy)).toBe(before); } finally { copy.close(); }
+    try {
+      expect(rows(copy)).toBe(before);
+      // the row's own branch ran: what it left out of memory is not in the copy
+      if (gone) expect(copy.prepare(gone).all()).toEqual([]);
+    } finally { copy.close(); }
   }, 120_000);
 });
 
@@ -530,7 +552,8 @@ describe("GitHub #50: an object Murage did not make never costs the whole backup
     expect((manifest.skipped ?? []).filter(item => item.reason === "unrecognised").map(item => item.path)).toEqual(left.map(name => `messages.db/${name}`));
     expect(holding(directory, "foreign words canary")).toEqual([]);
     const restored = join(parent, "foreign-restored");
-    expect(recoveryWorker(["restore", "--data-dir", restored, "--archive", archive, "--sha256", createHash("sha256").update(readFileSync(archive)).digest("hex")])).toMatchObject({ ok: true });
+    const back = recoveryWorker(["restore", "--data-dir", restored, "--target", "new", "--archive", archive, "--sha256", createHash("sha256").update(readFileSync(archive)).digest("hex")]);
+    expect(back, JSON.stringify(back)).toMatchObject({ ok: true });
     const copy = new DatabaseSync(join(restored, "messages.db"), { readOnly: true });
     try { inspectInstallationDatabase(copy); expect(rows(copy)).toBe(before); } finally { copy.close(); }
   }, 120_000);

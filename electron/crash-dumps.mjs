@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // Legacy crash dumps from earlier versions. New app launches never start
-// Crashpad: a local-only memory dump still persists secrets. Keep discovery and
-// explicit export for existing files; no code in this module creates a dump.
+// Crashpad: a local-only memory dump still persists secrets. Only track and
+// prune existing files locally.
 import fs from "node:fs";
 import path from "node:path";
 
@@ -129,24 +129,4 @@ export function createCrashDumpLinker({
  * before it could write one. Returns the names, oldest first, for one line each. */
 export function unnamedCrashDumps(directory, claimed, fsImpl = fs) {
   return listCrashDumps(directory, fsImpl).filter((dump) => !claimed.has(dump.name)).reverse().map((dump) => dump.name);
-}
-
-export const CRASH_DUMP_QUESTION = {
-  message: "Add the latest crash file to your report?",
-  detail: "A crash file shows us why Murage closed. It can hold parts of what was open at the time, such as messages, so it is only added when you choose it. It is saved next to your report and goes nowhere else unless you send it.",
-  buttons: ["Leave it out", "Add crash file"],
-};
-
-/** After a diagnostics report is saved, offer the newest dump. Nothing is
- * copied unless ask() resolves to true. The copy sits beside the report, is
- * never overwritten onto an existing file, and is private to the user. */
-export async function includeCrashDumpOnRequest({ reportPath, directory, ask, fsImpl = fs, platform = process.platform }) {
-  if (typeof reportPath !== "string" || !reportPath) return null;
-  const [latest] = listCrashDumps(directory, fsImpl);
-  if (!latest) return null;
-  if ((await ask(CRASH_DUMP_QUESTION)) !== true) return null;
-  const target = path.join(path.dirname(reportPath), `${path.basename(reportPath).replace(/\.txt$/i, "")}-crash.dmp`);
-  fsImpl.copyFileSync(latest.path, target, fs.constants.COPYFILE_EXCL);
-  if (platform !== "win32") fsImpl.chmodSync(target, 0o600);
-  return target;
 }
