@@ -9,11 +9,12 @@ import { isTerminal } from "../../shared/flux-busyloop.ts";
 // a tools field, asks for a json-schema response where the endpoint supports
 // it, sets max_tokens, counts the body and cancels it at the cap, and reports
 // the isolation facts a socket can state (no tools, no files, finish_reason).
+import { learningHttpTimeout, reportLearningInterruption } from "../memory/learning-pause.ts";
 import { reportMemoryUsage, type MemoryUsageReport } from "../memory/extract.ts";
 import { isMemorySendBusy } from "../memory/learning-send.ts";
 import { MemorySendFenced, isMemorySendFenced } from "../memory/learning-send-fence.ts";
 import { checkLocalServerUrl } from "../local-address-guard.ts";
-import { fluxCallHeaders, isFluxUrl } from "../flux-memory-headers.ts";
+import { checkFluxPageReply, fluxCallHeaders, fluxPageFor, isFluxUrl } from "../flux-memory-headers.ts";
 import { providerDispatcher } from "../provider-dispatcher.ts";
 import { schemaPromptInstruction } from "./headless-text-only.ts";
 import {
@@ -32,6 +33,7 @@ export interface HttpTextOnlyOptions {
   /** Raw body cap; defaults to max(64 KB, 4 x maxOutputBytes) to leave room for the envelope. */
   maxBodyBytes?: number;
   fetchImpl?: typeof fetch;
+  checkAccount?: () => void;
 }
 
 const TOOL_FIELDS = ["tools", "tool_choice", "functions", "function_call", "stream_options"];
@@ -81,7 +83,7 @@ export async function httpTextOnlyTurn(turn: TextOnlyTurnInput, o: HttpTextOnlyO
   const endpoint = `${o.baseUrl.replace(/\/+$/, "")}/chat/completions`;
   const deadlineAt = turn.transport?.deadlineAt ?? Date.now() + RUN_BOUND_MS;
   const bodyCap = o.maxBodyBytes ?? Math.max(65_536, turn.maxOutputBytes * 4);
-  const signal = AbortSignal.any([turn.signal, AbortSignal.timeout(Math.max(1, deadlineAt - Date.now()))]);
+  const signal = AbortSignal.any([turn.signal, AbortSignal.timeout(Math.min(learningHttpTimeout(new URL(endpoint), RUN_BOUND_MS), Math.max(1, deadlineAt - Date.now())))]);
   const request = JSON.stringify(textOnlyBody(o, turn, turn.model));
   const toFlux = fluxRouteFor(o.baseUrl).routed;
   const reportUsage = (usage: MemoryUsageReport) => reportMemoryUsage(toFlux ? fluxUsageReport(usage) : usage);
@@ -94,25 +96,41 @@ export async function httpTextOnlyTurn(turn: TextOnlyTurnInput, o: HttpTextOnlyO
     // the last await is behind us: the request is checked and released under the write lock through the call's gate
     // (memory/learning-send.ts) and the fetch starts before COMMIT (r8 section 1, the aliased fetch)
     const fetcher = o.fetchImpl ?? fetch;
+    const check = o.checkAccount;
+    const transport = providerDispatcher(endpoint, check ? (_wire, write) => {
+      check();
+      return write();
+    } : undefined);
     const init = {
       method: "POST", redirect: "error", signal,
-      headers: { "content-type": "application/json", authorization: `Bearer ${o.apiKey}`, ...(isFluxUrl(o.baseUrl) ? fluxCallHeaders("pip-reflection", { usage: { botId: turn.context?.botId } }) : {}) },
-      body: request, dispatcher: providerDispatcher(endpoint),
+      headers: { "content-type": "application/json", authorization: `Bearer ${o.apiKey}`, ...(isFluxUrl(o.baseUrl) ? fluxCallHeaders("pip-reflection", { model: turn.model, usage: { botId: turn.context?.botId } }) : {}) },
+      body: request, dispatcher: transport,
     } as RequestInit;
-    response = await gate.send(() => fetcher(fluxRouteFor(endpoint).requestUrl, init));
+    try {
+      response = await gate.send(() => {
+        check?.();
+        return fetcher(fluxRouteFor(endpoint).requestUrl, init);
+      });
+    } finally { if (check) void transport.close().catch(() => {}); }
   } catch (error) {
     // a moved read is not a provider failure: it reaches the caller as itself, never as a transient refusal
     if (isReadMoved(error) || isMemorySendBusy(error) || isMemorySendFenced(error)) throw error;
-    if (toFlux && gate.released > releasedBefore) reportUsage({ atReserve: true });
+    if (gate.released > releasedBefore) {
+      reportLearningInterruption(gate);
+      if (toFlux) reportUsage({ atReserve: true });
+    }
     if (turn.signal.aborted) throw cancelled();
     return settled({ state: "refused", reason: "transient", detail: "request-failed", counted: false });
   }
   const fluxResponse = await inspectFluxResponse(response, toFlux, signal, true);
+  if (toFlux && (!fluxResponse.decision || fluxResponse.decision.action === "PASS")) checkFluxPageReply(response, fluxPageFor(turn.model));
   if (turn.signal.aborted) {
     if (toFlux) reportUsage({ atReserve: true });
     await response.body?.cancel().catch(() => {});
     throw cancelled();
   }
+  if ((response.status >= 500 && fluxResponse.decision?.action !== "STOP") ||
+      (response.status === 200 && fluxResponse.decision?.reason === "unknownLimit")) reportLearningInterruption(gate);
   if (fluxResponse.decision && fluxResponse.decision.action !== "PASS") {
     const plan = fluxResponse.decision.reason === "planLocked";
     const usage = plan ? readUsage(fluxResponse.rawBody) : undefined;
@@ -163,6 +181,7 @@ export async function httpTextOnlyTurn(turn: TextOnlyTurnInput, o: HttpTextOnlyO
     }
   } catch {
     interrupted = true;
+    reportLearningInterruption(gate);
     if (turn.signal.aborted) throw cancelled();
     return settled({ state: "refused", reason: "transient", detail: "body-failed", counted: false });
   } finally {
@@ -182,6 +201,7 @@ export async function httpTextOnlyTurn(turn: TextOnlyTurnInput, o: HttpTextOnlyO
   if (content === null) return { text: "", isolation, verdict: { state: "refused", reason: "bad-output", detail: "no-content", counted: true }, usage };
   // A schema-in-prompt reply may come back in one ```json fence; the object itself goes to the unchanged validator.
   const verdict = httpVerdict({ finishReason, content: toFlux ? unwrapJsonFence(content, turn.maxOutputBytes) : content, outputSchema: turn.outputSchema, maxOutputBytes: turn.maxOutputBytes, exited: true });
+  if (verdict.state === "refused" && verdict.detail === "truncated") reportLearningInterruption(gate);
   return {
     text: verdict.state === "validated" ? JSON.stringify(verdict.structured) : "", isolation, verdict, usage,
     ...(isReportedOverLimit(usageNumber(json.usage?.completion_tokens), turn.maxOutputTokens) ? { reportedOverLimit: true } : {}),

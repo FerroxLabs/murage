@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "reviewer": {
+    "kind": "agent",
+    "name": "desktop-words-reader",
+    "account": "gpt-6.3-astra read-only, independent desktop interface and help review"
+  },
+  "author": "desktop-words-writer",
+  "date": "2026-12-31",
+  "base": "eb240db61aa79fc29c9ce0b9c1df4209342b92d0",
+  "scope": "usage-step-two-fr",
+  "strings": {
+    "fr:settings.usagePage.fluxOnlyTotal": {
+      "text": "Flux Router indique seulement le total de ton compte.",
+      "en": "Flux Router reports only the account total.",
+      "verdict": "pass"
+    }
+  },
+  "files": {}
+}

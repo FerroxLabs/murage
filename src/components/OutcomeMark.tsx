@@ -60,7 +60,6 @@ export const useOutcomes = (): ThreadOutcomes | null => useContext(OutcomesConte
 
 type BotLike = { name?: string; title?: string; description?: string };
 const ICONS: Record<OutcomeKind, typeof Trophy> = { won: Trophy, lost: CircleX, good: ThumbsUp, bad: ThumbsDown };
-const RAIL_BUTTON = "rounded-md p-1.5 text-ink-secondary opacity-0 transition-opacity hover:bg-raised hover:text-ink focus-visible:opacity-100 group-hover:opacity-100 group-focus-within:opacity-100";
 const FIELD = "rounded-md border border-hairline/50 bg-transparent px-2 py-1 text-[13px] text-ink placeholder:text-ink-secondary/60 focus:outline-none focus-visible:ring-2 focus-visible:ring-accent/50";
 const QUIET = "rounded-md px-1.5 py-0.5 text-[12.5px] text-ink-secondary hover:bg-raised hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50";
 
@@ -89,7 +88,7 @@ export function OutcomeRailButtons({ bot, messageId, message, botId }: { bot: Bo
   const [pending, setPending] = useState<OutcomeKind | null>(null);
   const failed = useSyncExternalStore(subscribeMarkFailures, () => markFailures.get(messageId), () => undefined);
   if (!outcomes || !isMarkableReply(message)) return null;
-  const current = outcomes.marks.get(messageId)?.kind;
+  const current = outcomes.marks.get(messageId);
   return (
     <>
       {outcomeChoices(bot).map(choice => {
@@ -98,13 +97,20 @@ export function OutcomeRailButtons({ bot, messageId, message, botId }: { bot: Bo
           <button
             key={choice.kind}
             type="button"
-            aria-label={markLabel(choice.kind)}
-            aria-pressed={current === choice.kind}
-            title={failed ?? markLabel(choice.kind)}
-            disabled={pending !== null}
+            tabIndex={-1}
+            aria-label={choice.kind === "good" ? t("reply.good") : choice.kind === "bad" ? t("reply.bad") : markLabel(choice.kind)}
+            aria-pressed={current?.kind === choice.kind}
+            title={failed}
+            aria-disabled={pending !== null}
             aria-busy={pending === choice.kind}
-            onClick={() => { setPending(choice.kind); void markVisibly(outcomes, messageId, choice.kind, botId).finally(() => setPending(null)); }}
-            className={cn(RAIL_BUTTON, "disabled:opacity-60", (current === choice.kind || pending === choice.kind) && "text-ink opacity-100")}
+            onClick={() => {
+              if (pending) return;
+              setPending(choice.kind);
+              const change = current?.kind === choice.kind
+                ? outcomes.undo(current).catch(error => setMarkFailure(messageId, failedText(error)))
+                : markVisibly(outcomes, messageId, choice.kind, botId);
+              void change.finally(() => setPending(null));
+            }}
           >
             <Icon size={14} />
           </button>

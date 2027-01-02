@@ -26,8 +26,22 @@ beforeAll(async () => {
     const originalFetch=globalThis.fetch;
     globalThis.fetch=(input,init)=>{
       const url=String(input);
+      const auth=init?.headers?.authorization;
+      const noMonthly = auth === 'Bearer sk-flux-FAKE_NO_MONTHLY';
+      if(url==='https://api.fluxrouter.ai/key/info') {
+        // prod-00000000/14-402 documents the free key's native-budget sentinel.
+        return Promise.resolve(Response.json({info:{max_budget:noMonthly ? 1e9 : 90,spend:1}}));
+      }
+      if(url==='https://api.fluxrouter.ai/v1/key/limits') {
+        return Promise.resolve(Response.json({
+          key_monthly_budget_usd:noMonthly ? null : 40,
+          spent_usd_this_month:auth === 'Bearer sk-flux-FAKE_NO_SPEND' ? undefined : 7.25,
+          spend_basis:auth === 'Bearer sk-flux-FAKE_ESTIMATE' ? 'estimate' : 'customer_billed_sale',
+          as_of:new Date(Date.now() - (auth === 'Bearer sk-flux-FAKE_OLD' ? 120_000 : 0)).toISOString(),
+          resets_at:new Date(Date.now() + (auth === 'Bearer sk-flux-FAKE_RESET' ? -1_000 : 3600_000)).toISOString()
+        }));
+      }
       if(url==='https://api.fluxrouter.ai/v1/models'){
-        const auth=init?.headers?.authorization;
         // Flux Router answering, and saying no to this key.
         if(auth==='Bearer sk-flux-FAKE_REFUSED')return Promise.resolve(new Response('{"error":"invalid api key"}',{status:401}));
         if(auth==='Bearer sk-flux-FAKE_REFUSED_AT_FIRST_RUN')return Promise.resolve(new Response('{}',{status:401}));
@@ -51,6 +65,10 @@ it("selects conflicting keys explicitly, preserves aliases, tests catalog and di
   expect((await api("POST", "/api/flux-connection/mutate", { action: "replace", revision: initial.body.revision, key: "sk-flux-FAKE_NEXT" })).status).toBe(409);
   const selected = await api("POST", "/api/flux-connection/mutate", { action: "select", revision: initial.body.revision, connectionId: "old-flux" });
   expect(selected.status).toBe(200); expect(selected.body.conflict).toBe(false);
+  const limit = await api("GET", "/api/flux-connection?limit=1");
+  expect.soft(limit.body.reading).toMatchObject({ state: "ok", maxBudget: 40, spend: 7.25, validUntil: expect.any(Number) });
+  expect(JSON.stringify(limit.body)).not.toContain("FAKE");
+  expect((await api("GET", "/api/flux-connection")).body.reading).toBeUndefined();
   const listed = await api("GET", "/api/provider-connections");
   expect(listed.body.connections.filter((row: any) => row.preset === "flux").map((row: any) => row.id)).toEqual(["legacy-flux"]);
   // The old ids are no rows of their own any more, but bots still hold them: the server says whose account they are, never a key.
@@ -76,6 +94,24 @@ it("selects conflicting keys explicitly, preserves aliases, tests catalog and di
   expect((await api("GET", "/api/provider-connections/old-flux/catalog")).status).toBe(404);
   expect((await api("POST", "/api/flux-connection/test", {})).status).toBe(409);
 }, 30_000);
+
+it.each([
+  ["NO_MONTHLY", { state: "ok", maxBudget: null, spend: null }],
+  ["NO_SPEND", { state: "unknown" }],
+  ["ESTIMATE", { state: "unknown" }],
+  ["OLD", { state: "old" }],
+  ["RESET", { state: "old" }],
+] as const)("withholds a monthly amount for %s", async (scenario, expected) => {
+  const initial = await api("GET", "/api/flux-connection");
+  const saved = await api("POST", "/api/flux-connection/mutate", { action: "connect", revision: initial.body.revision, key: `sk-flux-FAKE_${scenario}` });
+  expect(saved.status).toBe(200);
+  const limit = await api("GET", "/api/flux-connection?limit=1");
+  expect(limit.status).toBe(200);
+  expect.soft(limit.body.reading).toMatchObject(expected);
+  expect.soft(limit.body.reading.maxBudget ?? null).toBeNull();
+  expect.soft(limit.body.reading.spend ?? null).toBeNull();
+  expect((await api("POST", "/api/flux-connection/mutate", { action: "disconnect", revision: saved.body.revision })).status).toBe(200);
+});
 
 /**
  * A KEY FLUX ROUTER REFUSED AND A KEY NOBODY COULD ASK ABOUT ARE NOT THE SAME

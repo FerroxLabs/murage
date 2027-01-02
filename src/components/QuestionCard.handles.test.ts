@@ -50,7 +50,9 @@ describe("F8 question handles", () => {
   });
   it("expired card send-as-message uses stored-card handles", () => {
     const { container } = mount(createElement(QuestionCard, { message: message({ expired: true, questions: questions.slice(0, 1) }), threadId: "t1", groupId: "g1" }));
-    click(container.querySelector('[role="radio"]')!);
+    click(container.querySelector("button[aria-expanded]")!);
+    click(container.querySelector("summary")!);
+    click(container.querySelector('details [role="radio"]')!);
     click(button(container, "Send as a message"));
     expect(dispatch.mock.calls[0]![0].displayAction).toEqual({ requestHandle: "q.card-1", action: "answer", sentAsMessage: true, answers: [{ questionHandle: "q.0", optionHandles: ["o.0.0"] }] });
   });

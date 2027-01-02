@@ -920,6 +920,131 @@
       "kind": "agent",
       "name": "stuck-words-reader",
       "account": "gpt-6.3-astra read-only, codex acct7"
+    },
+    {
+      "kind": "agent",
+      "name": "waitlimit-1029-copyrev",
+      "account": "claude subagent, fresh read-only copy seat for cl-1029-waitlimit: the 1.0.29 usage limit and waiting message lines in eight languages; wrote none of the drafts; proposed the seven replacement texts that ship, then passed the corrected text"
+    },
+    {
+      "kind": "agent",
+      "name": "step-size-copy-reader",
+      "account": "Independent read-only review of the step size card, Edit message, chat help in eight languages and reviewer list."
+    },
+    {
+      "kind": "agent",
+      "name": "routine-cost-copy-reader",
+      "account": "Independent read-only review of the Today routine cost words in eight languages and the reviewer list"
+    },
+    {
+      "kind": "agent",
+      "name": "startconnect-copy-reader",
+      "account": "Independent review of the Ember first start screens by the connection card lane"
+    },
+    {
+      "kind": "agent",
+      "name": "startui-copy-reader",
+      "account": "Independent wording review of first connection cards by the first start screens lane"
+    },
+    {
+      "kind": "agent",
+      "name": "desktop-words-reader",
+      "account": "gpt-6.3-astra read-only, independent desktop interface and help review"
+    },
+    {
+      "kind": "agent",
+      "name": "MAIN",
+      "account": "MurageMain"
+    },
+    {
+      "kind": "agent",
+      "name": "question-notice-copy-reader",
+      "account": "Independent read-only review of the two open-question notices in eight languages and the reviewer list"
+    },
+    {
+      "kind": "agent",
+      "name": "rv-1027-setappsjoin-astra",
+      "account": "Astra independent review seat for the Connected Apps merge"
+    },
+    {
+      "kind": "agent",
+      "name": "rv-1027-settingscopy2-astra",
+      "account": "Astra independent review seat for Settings copy"
+    },
+    {
+      "kind": "agent",
+      "name": "settingslook-copy-reader",
+      "account": "Independent read-only Astra review of the Settings frame, Overview and Usage copy in eight languages"
+    },
+    {
+      "kind": "agent",
+      "name": "settingslook-copy-repair-reader",
+      "account": "Independent read-only Astra review of the revised Settings copy and its reviewer registry entry"
+    },
+    {
+      "kind": "agent",
+      "name": "settings-1029-copyrev-bc",
+      "account": "claude-fable-5-2, independent read-only copy seat"
+    },
+    {
+      "kind": "agent",
+      "name": "settings-1029-copyrev-d",
+      "account": "claude-fable-5-2, independent read-only copy seat"
+    },
+    {
+      "kind": "agent",
+      "name": "setlookd-copy-reader",
+      "account": "Independent reviewer of the five Settings pages, verdict relayed by MAIN in r2015"
+    },
+    {
+      "kind": "agent",
+      "name": "settings-1029-copyrev-de",
+      "account": "claude-fable-5-2, independent read-only copy seat"
+    },
+    {
+      "kind": "agent",
+      "name": "setlooke-copy-reader",
+      "account": "Independent reviewer of the four Settings pages, verdict relayed by MAIN in r2016"
+    },
+    {
+      "kind": "agent",
+      "name": "daychat-followup-copy-reader",
+      "account": "Independent read-only Opus review of the desktop follow-up wording in eight languages"
+    },
+    {
+      "kind": "agent",
+      "name": "help-memory-intro-copy-reader",
+      "account": "claude-fable-5-2, independent read-only copy read, verdict relayed by MAIN in r2117a"
+    },
+    {
+      "kind": "agent",
+      "name": "awake-1029-copy-reader",
+      "account": "Independent read-only copy seat for the stay-awake wording in eight languages"
+    },
+    {
+      "kind": "agent",
+      "name": "cl-1029-signinnotice-copyrev",
+      "account": "claude opus subagent, fresh read-only copy seat for cl-1029-signinnotice: the three lines about a question waiting after a sign-in, in eight languages; wrote none of them, and proposed the three Hindi replacement texts"
+    },
+    {
+      "kind": "agent",
+      "name": "cl-1029-signinnotice-copyrev2",
+      "account": "claude opus subagent, second fresh read-only copy seat for cl-1029-signinnotice: the three Hindi texts the first seat proposed, and this reviewers list; wrote and proposed none of them"
+    },
+    {
+      "kind": "agent",
+      "name": "join2-1029-copy-reader",
+      "account": "claude-fable-5-2, independent read-only copy read of the day-and-team lines in eight languages; wrote none of them"
+    },
+    {
+      "kind": "agent",
+      "name": "end-files-1029-copy-reader",
+      "account": "claude-fable-5-2, independent read-only copy read of the End project lines with the sentence about files, in eight languages; wrote none of them"
+    },
+    {
+      "kind": "agent",
+      "name": "fable-copyrev-0101",
+      "account": "claude-fable-5-2, independent read-only copy reader for MurageMain, 1 January 2027"
     }
   ]
 }

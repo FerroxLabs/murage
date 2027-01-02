@@ -29,14 +29,6 @@ let hasFocusSpy: { mockRestore: () => void } | null = null;
 const stubHasFocus = (value: boolean) => { hasFocusSpy?.mockRestore(); hasFocusSpy = vi.spyOn(document, "hasFocus").mockReturnValue(value); };
 const addOutside = () => { outside = document.createElement("input"); document.body.append(outside); return outside; };
 const area = () => container.querySelector("textarea")!;
-// jsdom ignores .blur() on a disabled element, so model Chromium blurring a field that becomes disabled.
-const disabledBlur = async (el: HTMLTextAreaElement) => {
-  expect(el.disabled).toBe(true);
-  let related: unknown = "unset";
-  el.addEventListener("focusout", event => { related = (event as FocusEvent).relatedTarget; }, { once: true });
-  await act(async () => { el.disabled = false; el.blur(); el.disabled = true; });
-  expect(document.activeElement).not.toBe(el); expect(related).toBeNull();
-};
 const refocusButton = async (btn: HTMLButtonElement) => {
   let fired = 0; const count = () => { fired++; };
   btn.addEventListener("focusin", count);
@@ -50,6 +42,27 @@ const startRefresh = async (map?: (item: AttentionItems["items"][number]) => Att
   await push();
   return async () => { await act(async () => finish({ ...data, rev: ++rev,
     items: data.items.map(item => { const next = { ...item, actionToken: "fresh-action", openToken: "fresh-open", replyFocusToken: "fresh-focus" }; return map ? map(next) : next; }) })); };
+};
+const refreshWhileTyping = async () => {
+  const input = area();
+  expect(document.activeElement).toBe(input);
+  let related: EventTarget | null | undefined;
+  const recordBlur = (event: FocusEvent) => { related = event.relatedTarget; };
+  input.addEventListener("focusout", recordBlur, { once: true });
+  try {
+    const finish = await startRefresh();
+    expect(input.disabled).toBe(true);
+    // Model Chromium's blur on disable when the DOM fixture has not emitted it.
+    await act(async () => {
+      if (document.activeElement === input) {
+        input.disabled = false; input.blur(); input.disabled = true;
+      }
+      if (related === undefined) input.dispatchEvent(new FocusEvent("focusout", { bubbles: true, relatedTarget: null }));
+    });
+    expect(document.activeElement).not.toBe(input);
+    expect(related).toBeNull();
+    return finish;
+  } finally { input.removeEventListener("focusout", recordBlur); }
 };
 const restoreDraft = async (value = "Draft survives") => {
   data.pill!.state = "expanded"; data.items[0]!.replyFocusToken = "focus";
@@ -293,9 +306,7 @@ describe("pill", () => {
     stubHasFocus(true); const other = addOutside();
     data.pill!.state = "expanded"; data.items[0]!.replyFocusToken = "focus";
     await mount(); await click(t("trayPanel.reply")); await enter("Words stay");
-    const input = area(); expect(document.activeElement).toBe(input);
-    const finish = await startRefresh(); expect(input.disabled).toBe(true);
-    await disabledBlur(input);
+    const finish = await refreshWhileTyping();
     await act(async () => { other.focus(); });
     await finish();
     expect(document.activeElement).toBe(other); expect(area().value).toBe("Words stay");
@@ -304,8 +315,8 @@ describe("pill", () => {
     stubHasFocus(true);
     data.pill!.state = "expanded"; data.items[0]!.replyFocusToken = "focus";
     await mount(); await click(t("trayPanel.reply")); await enter("Words stay");
-    const input = area(); const finish = await startRefresh();
-    await disabledBlur(input);
+    await act(async () => { area().focus(); });
+    const finish = await refreshWhileTyping();
     await act(async () => { document.body.dispatchEvent(new Event("pointerdown", { bubbles: true })); });
     await finish();
     expect(document.activeElement).not.toBe(area()); expect(area().value).toBe("Words stay");
@@ -314,8 +325,7 @@ describe("pill", () => {
     stubHasFocus(true);
     data.pill!.state = "expanded"; data.items[0]!.replyFocusToken = "focus";
     await mount(); await click(t("trayPanel.reply")); await enter("Words stay");
-    const input = area(); const finish = await startRefresh();
-    await disabledBlur(input); await finish();
+    const finish = await refreshWhileTyping(); await finish();
     expect(document.activeElement).toBe(area());
   });
   it("P4e guard: blurring to nowhere (not refreshing, window focused) is respected after a refresh", async () => {
@@ -400,11 +410,20 @@ describe("pill", () => {
     await act(async () => { area().blur(); });
     const replyBtn = reply() as HTMLButtonElement;
     await act(async () => { replyBtn.focus(); });
+    expect(document.activeElement).toBe(replyBtn);
+    const refocus = vi.spyOn(area(), "focus");
     await act(async () => { replyBtn.click(); });
     expect(openCalls().at(-1)).toBe("fresh-open");
-    const finish = await startRefresh(); await finish();
+    const finish = await startRefresh();
+    expect(replyBtn.disabled).toBe(true);
+    const focusDuringRefresh = document.activeElement;
+    expect([replyBtn, document.body]).toContain(focusDuringRefresh);
+    await finish();
+    expect(refocus).not.toHaveBeenCalled();
     expect(document.activeElement).not.toBe(area());
-    expect(document.activeElement).toBe(replyBtn);
+    expect(document.activeElement).toBe(focusDuringRefresh);
+    expect(area().value).toBe("Words");
+    refocus.mockRestore();
   });
   it("P10 a stale act refusal after a token refresh shows nothing", async () => {
     data.pill!.state = "expanded"; holdAct = true;

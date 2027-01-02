@@ -4,7 +4,7 @@
 // F16 follow-up (designs/DELETION-BANNER.md): a deletion whose engine home was skipped because Murage's own turn on that engine was
 // still running ("engine-running") is tried again as soon as that turn ends, and is never left to the hours-long cadence. Sean's log
 // on 10-21 showed "home left pending (claude): engine-running" four times, and the line never cleared.
-import { EventEmitter } from "node:events";
+import { EventEmitter, once } from "node:events";
 import { mkdirSync, mkdtempSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -32,8 +32,6 @@ class ScriptedWorker extends EventEmitter {
   postMessage(message: EngineHistoryJob) { setImmediate(() => this.emit("message", { type: "result", result: runEngineHistoryJob(message) })); }
   terminate() { setImmediate(() => this.emit("exit", 0)); return Promise.resolve(0); }
 }
-const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
-
 function serviceFor(fx: Fixture, options: Partial<ConstructorParameters<typeof ConversationDeletions>[0]>): ConversationDeletions {
   const data = join(fx.root, "data");
   mkdirSync(data, { recursive: true });
@@ -69,13 +67,20 @@ describe("one attempt per deletion at a time (GrokBuild High, deletion-banner)",
     const fx = buildFixture("codex", scratch);
     const holds = new InstanceHolds();
     holds.noteStarted("claude-main", "another-conversation");
-    const { seen, holdHomes } = countingHold(holds, async (n) => { if (n === 2) await delay(100); });
+    const gate = new EventEmitter();
+    const entered = once(gate, "entered");
+    const release = once(gate, "release");
+    const { seen, holdHomes } = countingHold(holds, async (n) => {
+      if (n === 2) { gate.emit("entered"); await release; }
+    });
     const deletions = serviceFor(fx, { holdHomes });
     await runConversationDeletion(deletions, { threadIds: [THREAD], engineHomes: fx.homes }, () => true);
     const first = deletions.retryNow();
-    await delay(20);
+    await entered;
     holds.noteEnded("claude-main", "another-conversation");
-    await Promise.all([first, deletions.retryNow()]);
+    const second = deletions.retryNow();
+    gate.emit("release");
+    await Promise.all([first, second]);
     expect(seen.most).toBe(1);
     expect(seen.n).toBe(3); // the delete, the attempt in flight, and the one asked for while it ran
     expect(deletions.pending()).toEqual([]);

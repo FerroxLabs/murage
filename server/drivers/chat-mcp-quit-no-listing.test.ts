@@ -71,9 +71,11 @@ afterEach(async () => {
 
 /** One mount server as a stop sees it: its stdin and its process group. */
 function mountServer(events: Array<{ what: string; atMs: number }>, began: () => number) {
+  // The process table and the descendant tracker must both use the fixture's macOS path.
+  Object.defineProperty(process, "platform", { value: "darwin" });
   const stdin = new PassThrough();
   const child = { pid: ROOT, stdin } as unknown as ChildProcess;
-  const descendants = new ChatMcpDescendants(child, "darwin");
+  const descendants = new ChatMcpDescendants(child);
   // what ChatMcpConnection and the relay do at a stop (cli-mount-relay.ts settle): stdin ends and the group is signalled only once
   // ready() resolved
   const end = async () => {
@@ -113,7 +115,7 @@ it("a Stop already waiting for its process list is released the moment Quit begi
   let quitAt = 0;
   const server = mountServer(events, () => quitAt);
   const stopping = server.end();
-  await new Promise((resolve) => setTimeout(resolve, 300));
+  await vi.waitFor(() => expect(ps.calls.some((argv) => argv.includes("-A"))).toBe(true));
   expect(events).toEqual([]);
   quitAt = Date.now();
   await quit([() => stopping], events, quitAt);
@@ -158,10 +160,10 @@ it("the real mount relay at Quit: the mount server's stdin is ended and its tree
       pid: ROOT, exitCode: null, signalCode: null, connected: Boolean(env.MURAGE_RELEASE_INSTANCE),
       send: vi.fn((_message: unknown, callback: (error: Error | null) => void) => { callback(null); return true; }),
     }) as unknown as ChildProcess;
+    // Bind the relay on the host first. Only the descendant tracker needs the macOS ps fixture.
+    Object.defineProperty(process, "platform", { value: "darwin" });
     children.push(child); return child;
   });
-  // the relay builds its own ChatMcpDescendants for the running platform: off Linux its snapshot is the `ps` listing
-  Object.defineProperty(process, "platform", { value: "darwin" });
   const relay = await CliMountRelay.create(turn, { one: { command: "fixture-mcp", args: [], env: {} } }, { one: { MURAGE_COMMS_TOKEN: "turn-secret" } }, cred, spawn);
   cleanups.push(() => relay.finish());
   const cli = Object.assign(new EventEmitter(), { stdin: new PassThrough(), pid: undefined, exitCode: null, signalCode: null }) as unknown as ChildProcess;

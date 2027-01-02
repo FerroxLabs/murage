@@ -34,6 +34,7 @@ export function LimitOfferCard({ threadId, message, instances }: { threadId: str
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const settled = limitChoiceSettled(message);
+  const held = settled && card.answered === "Wait";
   const answer = async (label: string) => {
     setBusy(true); setError("");
     try {
@@ -44,8 +45,10 @@ export function LimitOfferCard({ threadId, message, instances }: { threadId: str
   return (
     <div data-limit-offer className="w-full max-w-[840px] rounded-xl border border-hairline/40 bg-card p-4">
       <div className="text-[15px] font-medium text-ink">{card.title}</div>
-      <div className="mt-0.5 text-[13px] text-ink-secondary">{card.subtitle}</div>
-      {settled ? <div className="mt-3 text-[13px] text-ink-secondary">{card.answered && display(card.answered)}</div> : (
+      <div className="mt-0.5 text-[13px] text-ink-secondary">{settled && card.dismissed ? t("slik.limitClosed")
+        : held ? [offer.resetsAt === null && t("slik.limitUnknown"), t("slik.limitKept"), t("slik.limitHeld")].filter(Boolean).join(" ")
+        : !settled && card.subtitle}</div>
+      {settled ? !held && !card.dismissed && <div className="mt-3 text-[13px] text-ink-secondary">{card.answered && display(card.answered)}</div> : (
         <>
           <div className="mt-3 flex flex-wrap gap-2">
             {(message.limitApplication ? card.options.filter((_option, index) => index === message.limitApplication!.optionIndex) : card.options).map((option) => (

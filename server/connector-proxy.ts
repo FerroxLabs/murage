@@ -846,6 +846,11 @@ async function handle(received: Json, req: McpRequest): Promise<void> {
   let message = received;
   const id = message.id;
   const method = String(message.method ?? "");
+  const error = req.callError;
+  if (error) {
+    if (id !== undefined) send(req, { jsonrpc: "2.0", id, result: error });
+    return;
+  }
   // Keep the alias resolver's approval dependencies off the initialize and discovery path.
   if (ALIASES && method === "tools/call") {
     const { aliasMessage } = await import("../shared/connected-app-aliases.ts");

@@ -238,6 +238,8 @@ describe.skipIf(process.platform === "win32")("ACP command session identity", ()
     }
     await fixture.restart();
     proof = (await api("/api/desktop-secret")).body.secret;
+    // The restarted Grok catalog probe writes its own ACP frames into the same fixture log.
+    if (instanceId === "binding") expect((await api("/api/instances?fresh=1")).status).toBe(200);
     const count = frames(instanceId).length;
     expect(await send("/compact")).toMatchObject({ status: 409, body: { noticeCode: "compactNeedsSession" } });
     expect(frames(instanceId)).toHaveLength(count);

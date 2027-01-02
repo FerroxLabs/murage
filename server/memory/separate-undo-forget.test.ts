@@ -204,7 +204,7 @@ async function coreUndoFixture(root: string) {
   const id = saveNote(index.database, { bot: "fixture-bot", place: "bot", text: "The fixture remembers a spare lantern." })!.id;
   index.close();
   const { sha256 } = await installationRecoveryCommand(["backup", "--data-dir", original, "--output", archive]);
-  await installationRecoveryCommand(["restore", "--data-dir", selected, "--archive", archive, "--sha256", String(sha256)]);
+  await installationRecoveryCommand(["restore", "--data-dir", selected, "--target", "new", "--archive", archive, "--sha256", String(sha256)]);
   const { reviewHash } = await installationRecoveryCommand(["review", "--data-dir", selected]);
   await installationRecoveryCommand(["activate", "--data-dir", selected, "--review-hash", String(reviewHash), "--acknowledge-notice", "yes"]);
   const restored = new MemoryIndex(join(selected, "memcore.db"));
@@ -303,7 +303,7 @@ async function realCopy(root: string) {
   try { messages.prepare("VACUUM INTO ?").run(join(original, "messages.db")); } finally { messages.close(); }
   removeTempDirSync(DATA_DIR);
   const { sha256 } = await installationRecoveryCommand(["backup", "--data-dir", original, "--output", archive]);
-  await installationRecoveryCommand(["restore", "--data-dir", DATA_DIR, "--archive", archive, "--sha256", String(sha256)]);
+  await installationRecoveryCommand(["restore", "--data-dir", DATA_DIR, "--target", "new", "--archive", archive, "--sha256", String(sha256)]);
   memoryRestore.mergeOriginalMemoryDeletions(original, DATA_DIR);
   const { reviewHash } = await installationRecoveryCommand(["review", "--data-dir", DATA_DIR]);
   await installationRecoveryCommand(["activate", "--data-dir", DATA_DIR, "--review-hash", String(reviewHash), "--acknowledge-notice", "yes"]);
@@ -368,7 +368,7 @@ async function realCopyAfterPhrase(root: string, kept: string, prepare?: (origin
   forgetPhrase(original, PHRASE);
   prepare?.(original);
   const { sha256 } = await installationRecoveryCommand(["backup", "--data-dir", original, "--output", archive]);
-  await installationRecoveryCommand(["restore", "--data-dir", DATA_DIR, "--archive", archive, "--sha256", String(sha256)]);
+  await installationRecoveryCommand(["restore", "--data-dir", DATA_DIR, "--target", "new", "--archive", archive, "--sha256", String(sha256)]);
   memoryRestore.mergeOriginalMemoryDeletions(original, DATA_DIR);
   const { reviewHash } = await installationRecoveryCommand(["review", "--data-dir", DATA_DIR]);
   await installationRecoveryCommand(["activate", "--data-dir", DATA_DIR, "--review-hash", String(reviewHash), "--acknowledge-notice", "yes"]);

@@ -1,7 +1,7 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, test } from "vitest";
 import { parse } from "yaml";
@@ -415,7 +415,7 @@ test("the image tree gate scans when started through the release link: rejected 
 
 test("the image tree gate scans when started through the release link: a clean tree reports the scan", () => {
   const result = linkedRelease({ "server/cloud-home/boot.ts": "export const ok = 1;\n" }, custodyEnv);
-  expect(result.stdout).toMatch(/^Repository custody: no prohibited operational files or private paths under .*\/murage\.\n$/);
+  expect(result.stdout.replaceAll(sep, "/")).toMatch(/^Repository custody: no prohibited operational files or private paths under .*\/murage\.\n$/);
   expect(result.status, result.stderr).toBe(0);
 });
 
@@ -475,7 +475,7 @@ test.skipIf(process.platform !== "linux")("Ask receipts from real Vitest shards 
 
 // A substitute package runner stands in for Vitest so the replay reaches its receipt writes quickly.
 // Runners that clean up through safe-wipe need its import closure in the fixture.
-const SAFE_WIPE = ["server/testing/safe-wipe.mjs", "electron/data-dir-lease.mjs", "electron/windows-native.mjs", "shared/win-hide-child-process.mjs", "shared/win-hide-child-process.cjs"];
+const SAFE_WIPE = ["server/testing/safe-wipe.mjs", "server/safe-wipe.mjs", "electron/data-dir-lease.mjs", "electron/windows-native.mjs", "shared/win-hide-child-process.mjs", "shared/win-hide-child-process.cjs"];
 function replayFixture(files) {
   const fixture = gitFixture(["scripts/evidence-path.mjs", "scripts/check-repository-custody.mjs", ...files]);
   const temp = mkdtempSync(join(tmpdir(), "murage-replay-custody-"));

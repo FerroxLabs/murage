@@ -10,8 +10,8 @@ import { emailTurns, type EmailToolMode, type EmailTurnKind, type EmailTurnRecor
 import { EMAIL_SEND_TOOL_NAMES, type EmailToolName } from "../drivers/email-tool-schemas.ts";
 
 /** A direct call that fails the predicate (3.1). */
-export const EMAIL_OFF = "Email is off. Turn it on in Settings > Bot email.";
-export const EMAIL_DISCONNECTED = "Email is disconnected. Turn it on in Settings > Bot email.";
+export const EMAIL_OFF = "Email is off. Turn it on in Settings > Connected apps > Bot email.";
+export const EMAIL_DISCONNECTED = "Email is disconnected. Turn it on in Settings > Connected apps > Bot email.";
 export const EMAIL_UNAVAILABLE = "Email is not available in this conversation.";
 /** Primer lines for an owner turn where the tools are absent (3.2 engine matrix). */
 export const EMAIL_ENGINE_ABSENT = "This bot's engine cannot use Murage's email tools.";

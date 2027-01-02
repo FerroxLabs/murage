@@ -54,10 +54,21 @@ export function useMemoryRefresh(enabled: boolean | "live" = true, includeCounts
   return [revision, refresh] as const;
 }
 
-export function useMemoryWaiting(): WaitingSnapshot {
-  install();
+/** `ask` hears whether the read behind the shared counts answered; a new `ask.turn` reads again. */
+export function useMemoryWaiting(enabled = true, ask?: { turn: unknown; answered: (ok: boolean | undefined) => void }): WaitingSnapshot {
+  if (enabled) install();
   const snapshot = useSyncExternalStore(subscribeWaiting, getWaiting, getWaiting);
-  useEffect(() => { void refreshWaiting().catch(() => { /* shown as zero until the next frame */ }); }, []);
+  useEffect(() => {
+    if (!enabled) return;
+    let live = true;
+    const answered = (ok: boolean | undefined) => { if (live) ask?.answered(ok); };
+    answered(undefined);
+    // After a failure the last confirmed counts stay on screen.
+    void refreshWaiting().then(() => answered(true), () => answered(false));
+    return () => { live = false; };
+    // `ask.answered` is a new function on every render.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [enabled, ask?.turn]);
   return snapshot;
 }
 

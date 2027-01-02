@@ -102,6 +102,38 @@ describe("rule 1: one classification", () => {
   });
 });
 
+describe("a report Murage wrote for the owner", () => {
+  const report = (id: string, extra: Partial<Message> = {}) => murageLine({ id, role: "bot", kind: "text", text: "Two kiln orders are late", at: 1, notTurnInput: true, ...extra }) as Message;
+  it("is no engine's output, and bots read, quote, find and replay it", () => {
+    const thread = "report-read", row = report("r-paper");
+    appendMessage(thread, row);
+    expect(isEngineOutput(row)).toBe(false);
+    expect(isMurageVoice(row)).toBe(false);
+    expect(botRows(database(), BOT, thread, [row]).map(read => read.text)).toEqual([row.text]);
+    expect(botMessages(database(), BOT, thread, [row]).map(read => read.text)).toEqual([row.text]);
+    expect(botWindow(database(), BOT, thread, [row], () => false, 600).window.map(read => read.id)).toEqual([row.id]);
+    expect(promptQuoteTargets({ messageById: (t, id) => readMessage(t, id) ?? undefined }, database(), "bot-a", thread, true).get(row.id)?.text).toBe(row.text);
+    expect(searchMessages("kiln", 40, thread).map(hit => hit.messageId)).toEqual([row.id]);
+  });
+  it("can be updated, and never becomes readable from a notice", () => {
+    const thread = "report-kept", row = report("r-kept"), notice = murageLine({ id: "r-notice", role: "bot", kind: "text", text: "kiln notice", at: 2 }) as Message;
+    appendMessage(thread, row);
+    expect(() => updateMessage(thread, { ...row, text: "One kiln order is late" })).not.toThrow();
+    expect(readMessage(thread, row.id)?.text).toBe("One kiln order is late");
+    appendMessage(thread, notice);
+    expect(() => updateMessage(thread, { ...notice, notTurnInput: true })).toThrow(ClassificationViolation);
+  });
+  it("stays hidden when it is also one of Murage's fixed kinds, or no bot text", () => {
+    const thread = "report-hidden";
+    const rows = [report("h-actor", { actorKind: "murage" }), report("h-offer", { murage: { kind: "status" } } as Partial<Message>), report("h-kind", { kind: "goal.run" }), report("h-role", { role: "user" }),
+      report("h-chip", { kind: "activity", text: undefined, tool: { name: "kiln chip", ok: false } }), murageLine({ id: "h-plain", role: "bot", kind: "text", text: "kiln line", at: 1 }) as Message];
+    for (const row of rows) appendMessage(thread, row);
+    for (const row of rows) expect(isMurageVoice(row), row.id).toBe(true);
+    expect(searchMessages("kiln", 40, thread)).toEqual([]);
+    expect(botWindow(database(), BOT, thread, rows, () => false, 600).window).toEqual([]);
+  });
+});
+
 describe("18c: the door returns nothing or a projection for every classified shape", () => {
   it("a bot viewer never reads a classified row's stored words; the human viewer reads it as stored", () => {
     const thread = "door-classified";

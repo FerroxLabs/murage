@@ -497,22 +497,14 @@ describe("CodexDriver warm app-server (fake app-server)", () => {
     expect(turnStarts()).toBe(1);
     // a refusal inside fencedWrite (the gate refused or the lock was busy): nothing written, the turn settles refused
     let refusedCalls = 0;
-    // refused before the id came back, the harness stops it by id; after, it settles itself as submission_refused
-    const settledOrStopped = async (threadId: string, turnId: string) => {
-      const settled = await Promise.race([recorder.until((e) => e.type === "turn.completed" && e.turnId === turnId).then(() => true), new Promise<boolean>((r) => setTimeout(() => r(false), 1_000))]);
-      if (!settled) await instance.adapter.interruptTurn(threadId);
-      return settled;
-    };
     const refused = await instance.adapter.sendTurn({ cwd: fixtureBotFolder(), threadId: "t-sendlock-2", text: "two", ...base, fencedWrite: () => { refusedCalls++; throw new Error("MEMORY_SEND_FENCED"); } });
-    if (await settledOrStopped("t-sendlock-2", refused.turnId)) expect(recorder.events.find((e) => e.type === "turn.completed" && e.turnId === refused.turnId)).toMatchObject({ ok: false, stopReason: "submission_refused" });
+    expect(await recorder.until(e => e.type === "turn.completed" && e.turnId === refused.turnId)).toMatchObject({ ok: false, stopReason: "submission_refused" });
     expect(refusedCalls).toBe(1);
-    await new Promise((r) => setTimeout(r, 100));
     expect(turnStarts()).toBe(1);
     // a beforeSubmit refusal still stops first: fencedWrite never runs
     let reached = false;
     const stopped = await instance.adapter.sendTurn({ cwd: fixtureBotFolder(), threadId: "t-sendlock-3", text: "three", ...base, beforeSubmit: () => { throw new Error("MEMORY_CONTEXT_REVOKED"); }, fencedWrite: <R>(write: () => R): R => { reached = true; return write(); } });
-    await settledOrStopped("t-sendlock-3", stopped.turnId);
-    await new Promise((r) => setTimeout(r, 100));
+    expect(await recorder.until(e => e.type === "turn.completed" && e.turnId === stopped.turnId)).toMatchObject({ ok: false, stopReason: "submission_refused" });
     expect(reached).toBe(false);
     expect(turnStarts()).toBe(1);
   });

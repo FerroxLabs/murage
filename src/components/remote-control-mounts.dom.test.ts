@@ -24,7 +24,7 @@ vi.mock("./BotRoleControl", () => ({ BotRoleControl: () => null }));
 vi.mock("./BotIntakeCard", () => ({ BotSetupAction: () => null }));
 vi.mock("./LearningOverviewLine", () => ({ LearningOverviewLine: () => null }));
 import { NeedsYouPageBody } from "./needs/NeedsYouPageBody";
-import { OverviewHeadPart } from "./bot-pages/BotOverviewPage";
+import { OverviewRolePart } from "./bot-pages/BotOverviewPage";
 
 let host: HTMLDivElement, root: Root;
 const flush = async () => { for (let i = 0; i < 5; i++) await act(async () => { await Promise.resolve(); }); };
@@ -42,8 +42,8 @@ it("Needs you shows the notice with every bot's DM runs", async () => {
 });
 
 it("a bot's Overview shows the notice with that bot's DM runs", async () => {
-  const ctx = { bot: { id: "chief", name: "Chief", threadId: "t" }, section: "overview", desktop: true, hasTeammates: false };
-  await act(async () => root.render(createElement(OverviewHeadPart, { ctx } as never)));
+  const ctx = { bot: { id: "chief", name: "Chief", threadId: "t" }, section: "overview", desktop: true, hasTeammates: false, state: { bots: [] } };
+  await act(async () => root.render(createElement(OverviewRolePart, { ctx } as never)));
   await flush();
   await showAll();
   expect(host.querySelector('[data-remote-action="run-1"]')?.textContent).toContain("send the invoice");

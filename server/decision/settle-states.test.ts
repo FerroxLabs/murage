@@ -8,8 +8,11 @@ it('R8 R9 M33 X7 two questions retain FIFO; instructions remain a normal send',a
  const f=fixture();for(const id of ['q1','q2']){const ref=card(d.decide(f.open(id,{}, {requestType:'question',choices:['Red','Blue']}),baseCard));await d.presentApproval(ref,{title:'Question',subtitle:'x'});}
  // Owner report 2026-11-21: a No limits question is its interactive card, not numbered text (was 0 cards).
  expect(f.db.prepare("SELECT COUNT(*) n FROM messages WHERE kind='options'").get()!.n).toBe(2);expect(f.db.prepare("SELECT COUNT(*) n FROM messages WHERE kind='text'").get()!.n).toBe(0);expect(d.openApprovals()).toHaveLength(2);
- expect((await d.answerQuestionReply('t','Please do another task')).kind).toBe('send');expect(d.openApprovals()).toHaveLength(2);
- expect((await d.answerQuestionReply('t','2')).kind).toBe('answered');expect(d.openApprovals()).toHaveLength(1);expect(f.respond.mock.calls[0][1]).toMatchObject({behavior:'answer',message:'Blue'});
+ const handles=d.openApprovals().map(a=>(f.store.messageById('t',a.chatMessageId)!.card!.questions?'q.':'p.')+a.chatMessageId);
+ // With two open, words that name neither are not sent (ruling r1792 point 1); a named one is answered.
+ for(const words of ['Please do another task','2'])await expect(d.answerQuestionReply('t',words)).rejects.toMatchObject({noticeCode:'questionsOpen'});expect(d.openApprovals()).toHaveLength(2);
+ const named=(words:string,handle?:string)=>d.answerQuestionReply('t',words,undefined,undefined,undefined,undefined,false,undefined,undefined,handle);
+ expect((await named('2',handles[0])).kind).toBe('answered');expect(d.openApprovals()).toHaveLength(1);expect(f.respond.mock.calls[0][1]).toMatchObject({behavior:'answer',message:'Blue'});
  await d.answerQuestionReply('t','Red');expect(d.openApprovals()).toHaveLength(0);
 });
 it('R19 Ask→No limits answers open owner BASE before returning; webhook stays BASE',async()=>{

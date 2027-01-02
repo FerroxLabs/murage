@@ -1,4 +1,5 @@
 import { pinEngineAccount } from "../engine-account-env.ts";
+import { mergeModelCatalog } from "../model-catalog-refresh.ts";
 import { askExecWipe, deliverWipeGuardTerminal, wipeGuardTurnEnvironment } from './murage-exec-wipe.ts';
 import { notOwnersTurn } from "./outsider-turn.ts";
 import { resolveModelLabel } from "../../shared/model-label.ts";
@@ -470,6 +471,7 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
       linux: "curl -fsSL https://antigravity.google/cli/install.sh | bash",
       win32: "irm https://antigravity.google/cli/install.ps1 | iex",
     },
+    signInCommand: "agy",
     docsUrl: "https://github.com/google-antigravity/antigravity-cli#installation",
   },
   models: STATIC_ANTIGRAVITY_MODELS,
@@ -481,8 +483,7 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
     // The engine as Settings names this instance, for every line the chat shows.
     const ENGINE = input.displayName?.trim() || "Antigravity";
     const { instanceId, config } = input;
-    const env = antigravityEnvironment(input.environment);
-    const catalogEnv: Record<string, string | undefined> = env;
+    const environment = () => antigravityEnvironment(input.environment);
     let models = STATIC_ANTIGRAVITY_MODELS;
     let lastListed: ModelCatalog | undefined;
     let pendingCatalog: Promise<void> | undefined;
@@ -491,15 +492,19 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
         // No local server rows (0.1.52 spec E3): agy takes only `--model <id>`
         // and has no base-URL or key input, so a local pick never reached the
         // local host. Hidden rather than listed and failing later.
-        const resolved = readAntigravityModelCatalog(catalogEnv);
-        // The installed agy's own list wins: ids it no longer accepts must not stay selectable.
+        const env = environment();
+        const resolved = readAntigravityModelCatalog(env);
+        // An incomplete listing must not displace a choice the owner already saw.
         const listed = await new Promise<string>((resolve) => {
           try {
             execCli(config.cli, ["models"], { timeout: 8000, env }, (err, stdout) => resolve(err ? "" : String(stdout)));
           } catch { resolve(""); }
         });
         const live = parseAntigravityModelsOutput(listed);
-        if (live.length) lastListed = catalogFromAgyList(live);
+        if (live.length) {
+          const listed = catalogFromAgyList(live);
+          lastListed = mergeModelCatalog(lastListed ?? { ...resolved, default: listed.default }, listed);
+        }
         if (lastListed) {
           const fromAgy = lastListed;
           const seen = new Set(fromAgy.options.map((option) => option.id));
@@ -525,7 +530,7 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
       antigravityStartupCleanupDone = true;
       try { recoverAllScopedHomes(antigravityScopeRoot()); } catch { /* best effort */ }
     }
-    try { removeAntigravityLegacyMcpEntries(realHomeOf(env)); } catch { /* the file keeps its bytes */ }
+    try { removeAntigravityLegacyMcpEntries(realHomeOf(environment())); } catch { /* the file keeps its bytes */ }
     const listeners = new Set<RuntimeEventListener>();
     // one active turn per thread; a second send while busy is a caller bug
     const answerTransport = new RequestTransport();
@@ -536,22 +541,22 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
     const pending = new Set<string>();
     let disposed = false;
     let verifiedVersion: string | null | undefined;
-    const probeVersion = () =>
+    const probeVersion = (env: NodeJS.ProcessEnv) =>
       new Promise<{ err: Error | null; stdout: string }>((resolve) => {
         execCli(config.cli, ["--version"], { timeout: 8000, env }, (err, stdout) => resolve({ err, stdout }));
       });
-    const readVersion = async () => {
-      const { err, stdout } = await probeVersion();
+    const readVersion = async (env: NodeJS.ProcessEnv) => {
+      const { err, stdout } = await probeVersion(env);
       return err ? null : stdout.trim();
     };
     // Upstream #3433: a slow probe keeps the last version; only a real miss reads as not installed.
     const snapshotVersionOf = cliVersionReader(config.cli);
     // The CLI file the version came from: replaced by `agy update`, it is re-probed; otherwise never.
     let verifiedCliSig = "";
-    const versionForTurn = async () => {
+    const versionForTurn = async (env: NodeJS.ProcessEnv) => {
       if (verifiedVersion && cliSig(config.cli, env) !== verifiedCliSig) verifiedVersion = undefined;
-      if (verifiedVersion === undefined) {
-        verifiedVersion = await readVersion();
+      if (!verifiedVersion) {
+        verifiedVersion = await readVersion(env);
         if (verifiedVersion) verifiedCliSig = cliSig(config.cli, env);
       }
       return verifiedVersion;
@@ -668,7 +673,8 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
 
       // r4 item 6 (D4 M8f): the value is acquired here and the gate is read by the step: a Stop, Stop All or dispose that landed while the
       // version was read ends the turn before any version verdict. The verdict below is an ending like any other: entry.finish reads the gate at emission.
-      const version = await gate.step(entry, versionForTurn());
+      const env = environment();
+      const version = await gate.step(entry, versionForTurn(env));
       if (!supportsAntigravityStreamInput(version)) {
         pending.delete(threadId);
         const reason = version
@@ -1483,7 +1489,8 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
     };
 
     const snapshot = async (): Promise<ProviderSnapshot> => {
-      const probed = await probeVersion();
+      const env = environment();
+      const probed = await probeVersion(env);
       const answered = probed.err ? null : probed.stdout.trim() || null;
       const probe = snapshotVersionOf(probed.err, probed.stdout);
       // Only a fresh answer re-verifies the CLI file; a held version (slow
@@ -1509,7 +1516,7 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
       // On a Cloud home the launcher DOES know (the bot's root-only store holds the token, which this server cannot
       // read): a sign-in anywhere on the home is "they already pay for this". Otherwise still undefined.
       if ((await cloudEngineSignedInSomewhere(DRIVER_KIND)) === true) return { state: "available", version, authenticated: true, setUpOnHome: true };
-      return { state: "available", version };
+      return { state: "available", version, authUnverified: true };
     };
 
     // A background run of the engine: a conversation deletion pauses these, and one it stopped starts again afterwards (engine-one-shots.ts).
@@ -1519,7 +1526,8 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
     };
     const generateTextNow = async (prompt: string, signal: AbortSignal, botId?: string, folder?: string): Promise<string> => {
       const cwd = botFolderOrThrow({ cwd: folder });
-      const version = await versionForTurn();
+      const env = environment();
+      const version = await versionForTurn(env);
       if (!supportsAntigravityStreamInput(version)) {
         throw new Error(
           version

@@ -72,6 +72,11 @@ function content(state: LocalLoginState, label: string, actions: Actions, plan: 
     title: t("signInWindow.timeout"), body: t("signInWindow.limit"), status: t("signInWindow.stopped"),
     main: t("signInWindow.restart"), press: retry,
   };
+  if (result === "signed-in" && state.waiting) return {
+    title: line("signInWindow.success"), body: state.resumed ? line("signInWindow.sending") : undefined,
+    status: state.waiting === 1 ? t("signInWindow.waitingOne") : t("signInWindow.waitingMany", { count: state.waiting }),
+    main: t("signInWindow.done"), press: actions.close, single: true,
+  };
   if (result === "signed-in") return {
     title: line("signInWindow.success"), body: t("signInWindow.closing"), status: line(state.resumed ? "signInWindow.sending" : "signInWindow.ready"),
     main: t("signInWindow.done"), press: actions.close, single: true,
@@ -88,6 +93,7 @@ export function signInName(driverKind: string | undefined, name: string) {
 
 export function EngineSignInBody({ state, name, command, actions, notice, plan = false }: { plan?: boolean; state: LocalLoginState; name: string; command?: string; actions: Actions; notice?: string }) {
   const label = signInName(state.driverKind, state.label || name);
+  command = state.accountCommand ?? command;
   if (state.result === "stopped") return null;
   if (state.phase === "loading" || state.terminal === "opening") return <>
     <p role="status">{t("engineSignIn.gettingReady", { label })}</p>
@@ -96,7 +102,7 @@ export function EngineSignInBody({ state, name, command, actions, notice, plan =
   const view = content(state, label, actions, plan);
   const success = state.result === "signed-in";
   const [before, after] = t("signInWindow.folder").split("{folder}");
-  const status = view.status && <div role="status" className={`mt-4 flex items-start gap-2 font-medium ${success ? "text-sm leading-[21px]" : "text-[13.5px] leading-5 text-ink-secondary"}`}>
+  const status = view.status && <div role="status" className={`mt-4 flex items-start gap-2 font-medium ${success ? "text-sm leading-[21px] min-[521px]:pr-5" : "text-[13.5px] leading-5 text-ink-secondary"}`}>
     {success ? <CheckCircle2 aria-hidden size={16} className="mt-0.5 shrink-0 text-success" />
       : state.result === "timeout" ? <Clock aria-hidden size={16} className="mt-0.5 shrink-0" />
       : <Loader2 aria-hidden size={16} className="mt-0.5 shrink-0 motion-safe:animate-spin" />}
@@ -147,7 +153,18 @@ export function EngineSignInDialog({ layerLifecycle, bridge, instanceId, name, c
   const dialog = useRef<HTMLDialogElement>(null);
   const native = useNativeDialogLayer(dialog, { name: "engine-sign-in", returnFocusTo: layerLifecycle?.opener, lease: layerLifecycle?.lease });
   const session = useRef<LocalLoginSession | null>(null);
-  const close = () => { session.current?.stop(); native.dismiss(requestedClose); };
+  const closing = useRef(false);
+  const close = async () => {
+    if (closing.current) return;
+    closing.current = true;
+    if (await session.current?.stop() === false) {
+      closing.current = false;
+      setState(previous => ({ ...previous, phase: "closed", terminal: "idle", message: t("signInWindow.negative", { label: signInName(previous.driverKind, previous.label || name) }) }));
+      return;
+    }
+    native.dismiss(requestedClose);
+    if (state.waiting) void refresh?.().catch(() => {});
+  };
   const store = useStoreIfAny();
   const refresh = store?.refreshInstances;
   const snapshot = store?.state.instances.find(row => row.instanceId === instanceId)?.snapshot;
@@ -155,7 +172,7 @@ export function EngineSignInDialog({ layerLifecycle, bridge, instanceId, name, c
   const [notice, setNotice] = useState("");
   const [state, setState] = useState<LocalLoginState>(LOCAL_LOGIN_START);
   const [attempt, setAttempt] = useState(0);
-  useEffect(() => { native.show(); }, []);
+  useLayoutEffect(() => { native.show(); }, []);
   useLayoutEffect(() => {
     const current = openLocalLogin({ bridge, instanceId, autoStart, scoped: !!onSignedIn, onState: async (next, signal) => {
       if (next.result === "stopped") { close(); return; }
@@ -167,7 +184,8 @@ export function EngineSignInDialog({ layerLifecycle, bridge, instanceId, name, c
           setNotice(receipt?.notice ?? "");
           next = { ...next, resumed: receipt?.resumed === true };
         }
-        void refresh?.().catch(() => {});
+        // A fresh list can take away the row this window was opened from. What still waits is read first.
+        if (!next.waiting) void refresh?.().catch(() => {});
       }
       setState(next);
     } });
@@ -176,7 +194,8 @@ export function EngineSignInDialog({ layerLifecycle, bridge, instanceId, name, c
   }, [bridge, instanceId, autoStart, attempt]);
   useEffect(() => {
     dialog.current?.querySelector("button")?.focus();
-    if (state.result !== "signed-in") return;
+    // What still waits for the owner stays until it is read.
+    if (state.result !== "signed-in" || state.waiting) return;
     const timer = setTimeout(close, 3000);
     return () => clearTimeout(timer);
   }, [state]);
@@ -188,7 +207,7 @@ export function EngineSignInDialog({ layerLifecycle, bridge, instanceId, name, c
     close,
   };
   return <dialog ref={dialog} aria-label={t("engineSignIn.title", { label: state.label || name })} data-engine-signin-dialog
-    onCancel={close} onClose={() => { if (!dialog.current?.open) close(); }}
+    onCancel={event => { event.preventDefault(); void close(); }} onClose={() => { if (!dialog.current?.open) close(); }}
     className={`${BOX_DIALOG} m-auto w-[min(480px,calc(100vw-24px))] max-w-none rounded-[18px] border border-hairline/50 bg-card p-7 pb-[22px] text-left text-ink shadow-(--pop-shadow) [overflow-wrap:anywhere] backdrop:bg-black/50 [[data-skin=light]_&]:backdrop:bg-black/20 max-[520px]:p-5 max-[520px]:pb-3.5`}>
     <EngineSignInBody plan={plan} state={state} name={name} command={command} actions={actions} notice={notice} />
   </dialog>;

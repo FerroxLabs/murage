@@ -10,9 +10,9 @@
     },
     "server": {
       "config": "tsconfig.server.json",
-      "shards": 4,
+      "shards": 5,
       "capMiB": 8192,
-      "recordedPeakMiB": 4966
+      "recordedPeakMiB": 5133
     },
     "conformance": {
       "config": "tools/flux-stream-conformance/tsconfig.json",

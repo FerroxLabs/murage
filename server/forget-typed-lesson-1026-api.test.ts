@@ -93,7 +93,18 @@ const placesWith = (word: string) => {
   return found;
 };
 /** This Forget's durable work has finished (a sentinel, not a window). */
-const forgetFinished = async () => (await expect.poll(async () => { const forgetting = (await api("GET", "/api/memory/status")).body.forget; return forgetting?.running === false && forgetting.pending.length === 0; }, { timeout: 60_000 }).toBe(true));
+const expectForgetPending = async (pending: string[]) => {
+  await expect.poll(async () => {
+    const forgetting = (await api("GET", "/api/memory/status")).body.forget;
+    return { running: forgetting?.running, pending: forgetting?.pending.toSorted() };
+  }, { timeout: 60_000 }).toEqual({ running: false, pending: pending.toSorted() });
+};
+const retryForget = async (left = ["legacy-copy"]) => {
+  await expectForgetPending(["engine-sessions", "messages", "legacy-copy"]);
+  const retried = await api("POST", "/api/memory/action", { action: "forget-retry" });
+  expect(retried.status).toBe(200);
+  expect(retried.body.forget).toMatchObject({ running: false, pending: left });
+};
 const newBot = async (name: string) => {
   const created = await api("POST", "/api/bots", { name, modelSelection: { instanceId: "steers", model: "ask-1" } });
   expect(created.status).toBe(201);
@@ -185,7 +196,7 @@ posixOnly("MAIN-RULING 23:36:01Z on :36719: a lesson holding the word with nothi
     const turns = systemsOf(bot.threadId).length, reached = systemsOf(bot.threadId).some(system => system.includes(word));
     const shown = (await messages(bot.threadId)).length, view = await ownerView(bot.threadId, shown);
     const forgot = await forget(word);
-    await forgetFinished();
+    await retryForget();
     await turn(bot, "Write the usual letter again.", "typed-lesson-ask-2");
     const after = { places: placesWith(word), versions: versions().map(row => ({ version: row.version, state: row.state, holds: row.text.includes(word) })),
       listed: (((await lessons()).lessons as any[]) ?? []).filter(lesson => JSON.stringify(lesson).includes(word)).length,
@@ -211,6 +222,9 @@ posixOnly("MAIN-RULING 23:36:01Z on :36719: a lesson holding the word with nothi
       "the edited copy keeps its active version and share after only its older version is forgotten").toEqual([
       [1, "", "stale", null], [2, "Write to the main office.", "active", null],
     ]);
+    await fixture.restart();
+    await signIn();
+    await expectForgetPending([]);
   }, 180_000);
   // r36 (r35 NEXT 2, the ruling's "keep a real reopen/rollback proof and the on-disk assertion"): the lesson loses the word in the Forget's own
   // messages.db transaction, so a server killed (SIGKILL) the moment the Forget answers reopens with the lesson already without it
@@ -248,7 +262,7 @@ posixOnly("MAIN-RULING 23:36:01Z on :36719: a lesson holding the word with nothi
     const atKill = { places: placesWith(word), versions: versions().map(row => ({ version: row.version, state: row.state, holds: row.text.includes(word) })) };
     await fixture.restart();
     await signIn();
-    await forgetFinished();
+    await expectForgetPending([]);
     await turn(bot, "Post the parcel again.", "typed-lesson-kill-ask-2");
     const after = { places: placesWith(word), listed: (((await lessons()).lessons as any[]) ?? []).filter(lesson => JSON.stringify(lesson).includes(word)).length,
       engine: systemsOf(bot.threadId).slice(-1).some(system => system.includes(word)) };
@@ -264,6 +278,7 @@ posixOnly("MAIN-RULING 23:36:01Z on :36719: a lesson holding the word with nothi
   // blanked, not the chat line it recorded; the same request sent again once the write can be made takes the word from both
   it("a Forget whose lesson write fails half way: its answer is not stored and messages.db keeps none of its writes; sent again it takes the word", async () => {
     const word = "Ashwellthorpe";
+    const otherWord = "Tarnborough";
     const core = join(fixture.info.dataDir, "memcore.db");
     const move = (from: string, to: string) => { for (const end of ["", "-wal", "-shm"]) if (existsSync(from + end)) renameSync(from + end, to + end); };
     // as row 2: the purge an earlier row left owed runs now, then the lessons are typed with the core off
@@ -277,13 +292,15 @@ posixOnly("MAIN-RULING 23:36:01Z on :36719: a lesson holding the word with nothi
     const lessons = async () => (await api("GET", `/api/bots/${bot.id}/lessons`)).body;
     const typed = async (text: string) => (await api("POST", `/api/bots/${bot.id}/lessons`, { expectedRevision: Number((await lessons()).revision ?? 0), text, idempotencyKey: key() }));
     const made = [await typed(`Always ship crates from ${word}.`), await typed(`Bill the ${word} depot monthly.`)];
+    const otherLessons = [await typed(`Label cases for ${otherWord}.`), await typed(`Count the ${otherWord} cases.`)];
+    expect(otherLessons.map(lesson => lesson.status)).toEqual([201, 201]);
     await fixture.stop();
     move(`${core}.fault-row`, core);
     await switchCoreOn();
     await turn(bot, `The crates leave ${word} tomorrow.`, "typed-lesson-fault-ask-1");
     const read = <T,>(run: (handle: DatabaseSync) => T) => { const handle = new DatabaseSync(join(fixture.info.dataDir, "messages.db")); try { handle.exec("PRAGMA busy_timeout=10000"); return run(handle); } finally { handle.close(); } };
     const state = () => read(handle => ({
-      versions: (handle.prepare("SELECT id,version,state,text FROM memory_lessons WHERE bot_id=? ORDER BY id,version").all(bot.id) as Array<{ id: string; version: number; state: string; text: string }>).map(row => ({ id: row.id, version: row.version, state: row.state, holds: row.text.includes(word) })),
+      versions: (handle.prepare("SELECT id,version,state,text FROM memory_lessons WHERE bot_id=? AND id IN (SELECT value FROM json_each(?)) ORDER BY id,version").all(bot.id, JSON.stringify(made.map(one => one.body.lesson?.id))) as Array<{ id: string; version: number; state: string; text: string }>).map(row => ({ id: row.id, version: row.version, state: row.state, holds: row.text.includes(word) })),
       refs: (handle.prepare("SELECT count(*) AS n FROM transcript_index_state WHERE substr(name,1,?)=?").get(`forget_ref:${bot.threadId}\u0001`.length, `forget_ref:${bot.threadId}\u0001`) as { n: number }).n,
       writes: handle.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='fixture_fault'").get() ? (handle.prepare("SELECT n FROM fixture_fault").get() as { n: number }).n : null }));
     // the fault: a lesson write is let through once (and counted) and the next one refused, inside whatever transaction makes it
@@ -295,9 +312,18 @@ posixOnly("MAIN-RULING 23:36:01Z on :36719: a lesson holding the word with nothi
     const asked = { action: "notes-forget", phrase: word, idempotencyKey: key() };
     const failed = await api("POST", "/api/memory/action", asked);
     const atFault = state();
+    const otherRequest = { action: "notes-forget", phrase: otherWord, idempotencyKey: key() };
+    const otherFailed = await api("POST", "/api/memory/action", otherRequest);
+    expect(otherFailed).toMatchObject({ status: 200, body: { stored: false, pending: expect.arrayContaining(["messages"]) } });
     read(handle => handle.exec("DROP TRIGGER fixture_fault_lessons; DROP TABLE fixture_fault;"));
     const again = await api("POST", "/api/memory/action", asked);
-    await forgetFinished();
+    expect(again).toMatchObject({ status: 200, body: { messages: 1 } });
+    await retryForget(["messages", "legacy-copy"]);
+    expect(placesWith(otherWord)).toContain("memory_lessons");
+    const otherAgain = await api("POST", "/api/memory/action", otherRequest);
+    expect(otherAgain).toMatchObject({ status: 200, body: { messages: 0 } });
+    await retryForget();
+    expect(placesWith(otherWord), "the second phrase is gone from disk too once its Forget has finished").toEqual([]);
     await turn(bot, "Ship the crates.", "typed-lesson-fault-ask-2");
     const after = { places: placesWith(word), versions: state().versions.map(row => ({ state: row.state, holds: row.holds })), refs: state().refs > 0,
       listed: (((await lessons()).lessons as any[]) ?? []).filter(lesson => JSON.stringify(lesson).includes(word)).length,
@@ -311,6 +337,9 @@ posixOnly("MAIN-RULING 23:36:01Z on :36719: a lesson holding the word with nothi
     expect(atFault, "messages.db keeps none of the failed Forget's writes: the first lesson it blanked, the chat line it recorded and the fault counter are all as before").toEqual(before);
     expect({ again: again.status, ...after }, "the same request sent again takes the word from both lessons, the list and the next turn, and records the chat line")
       .toEqual({ again: 200, places: [], versions: [{ state: "unsupported", holds: false }, { state: "unsupported", holds: false }], refs: true, listed: 0, engine: false });
+    await fixture.restart();
+    await signIn();
+    await expectForgetPending([]);
   }, 240_000);
   // the start's purge of the old memory copy (memcore/door.ts purgeIfOwed) beside another reader of messages.db: it is done at this start, so the
   // forgotten words are off the disk now and not at some later start, and the next Forget does not say the old copy could not be emptied
@@ -321,11 +350,12 @@ posixOnly("MAIN-RULING 23:36:01Z on :36719: a lesson holding the word with nothi
     };
     await switchCoreOn();
     const first = await forget("Hallingbury");
-    await forgetFinished();
+    await retryForget();
     await fixture.stop();
     const before = owed(), beside = join(fixture.info.dataDir, "purge-beside");
     writeFileSync(beside, "");
     await switchCoreOn();
+    await expectForgetPending([]);
     const start = owed(), met = readFileSync(beside, "utf8"), next = await forget("Tolleshunt");
     rmSync(beside, { force: true });
     expect({ first: first.status, before, met }, "setup: the Forget owes the purge to the next start").toEqual({ first: 200, before: { owed: 1, done: 0 }, met: "read" });

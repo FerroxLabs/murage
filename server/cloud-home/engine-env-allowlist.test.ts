@@ -187,6 +187,13 @@ it.each([
   expect(run(request("fuigoAgent", env, extra)).env.FUIGO_MAX_MCP_OUTPUT_BYTES).toBe(expected);
 });
 
+it.each([{}, { scratch: ["native/provider-turns/fuigoAgent-0123456789ab"] }])("Cloud and desktop keep one round of Fuigo attempts with %j", extra => {
+  const env = { FUIGO_TURN_TRANSIENT_RETRY: "true" };
+  const cloud = run(request("fuigoAgent", env, extra)).env;
+  fuigoTransformEnv(env);
+  expect([cloud.FUIGO_TURN_TRANSIENT_RETRY, env.FUIGO_TURN_TRANSIENT_RETRY]).toEqual(["false", "false"]);
+});
+
 // H96 ADDITION: the launcher rebuilds the engine's environment and drops FUIGO_ names off its allowlist, so the desktop
 // default alone never reaches a Cloud engine. The pin goes in after the scrub: a request's own value never wins.
 it.each([["absent", {}], ["the driver's 0", { FUIGO_TURN_SUMMARY: "0" }], ["a request 1", { FUIGO_TURN_SUMMARY: "1" }], ["a request empty", { FUIGO_TURN_SUMMARY: "" }]])(

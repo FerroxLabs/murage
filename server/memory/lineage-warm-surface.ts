@@ -169,13 +169,19 @@ function reset(): void {
 
 // ---- rows ----
 const memKey = (thread: string, id: string) => `${thread}\u0000${id}`;
-function message(thread: string, id: string, role = "bot", text = `line ${id}`, json: Record<string, unknown> = {}): void {
+function messageRows(thread: string, ids: readonly string[], role = "bot", text?: string, json: Record<string, unknown> = {}): void {
   const db = database();
-  if (role === "bot") {
-    const scope = ensureScope("conversation", thread);
-    db.prepare("INSERT INTO memory_sources VALUES(?,?,?,?,NULL,1,'hash','text','bot:bot','settled',NULL,'active')").run(`message:${thread}:${id}`, scope, thread, id);
+  const scope = role === "bot" ? ensureScope("conversation", thread) : null;
+  const source = scope === null ? null : db.prepare("INSERT INTO memory_sources VALUES(?,?,?,?,NULL,1,'hash','text','bot:bot','settled',NULL,'active')");
+  const row = db.prepare("INSERT INTO messages(thread_id,id,at,role,kind,text,json) VALUES(?,?,?,?,?,?,?)");
+  const fields = JSON.stringify(json);
+  for (const id of ids) {
+    source?.run(`message:${thread}:${id}`, scope, thread, id);
+    row.run(thread, id, env.now, role, "text", text ?? `line ${id}`, fields);
   }
-  db.prepare("INSERT INTO messages(thread_id,id,at,role,kind,text,json) VALUES(?,?,?,?,?,?,?)").run(thread, id, env.now, role, "text", text, JSON.stringify(json));
+}
+function message(thread: string, id: string, role?: string, text?: string, json?: Record<string, unknown>): void {
+  messageRows(thread, [id], role, text, json);
 }
 /** Replies p0..p{n-1}, the newest pointing at a chain of sets (one root per reply, plus `foreign` keys on the newest). */
 function chain(thread: string, prefix: string, n: number, foreign: string[] = []): void {
@@ -500,7 +506,7 @@ function fixture(kind: string, options: Record<string, number> = {}, fresh: bool
       const t = newThread(), lines = 24;
       const roots = Array.from({ length: LARGE_ROOT_SET + 1 }, (_, index) => `${t}b${index}`);
       tx(() => {
-        for (const id of roots) message(t, id);
+        messageRows(t, roots);
         chain(t, `${t}r`, lines, roots.map(id => memKey(t, id)));
         const session = `S-${t}`;
         sessionOf(t, session, [`${t}r${lines - 1}`]);

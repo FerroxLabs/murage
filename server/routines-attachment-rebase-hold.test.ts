@@ -73,9 +73,9 @@ it("W3 a legacy file (no runsCommit) held at the shape check keeps the old-root 
   const f = movedFixture(1, doc => { delete doc.runsCommit; delete doc.stateGeneration; doc.routines.push(null); });
   const opened = attempt(f.open);
   expect(opened.caught, "a null routine entry holds the start").toBeInstanceOf(PersistedStateRecoveryError);
-  const text = readFileSync(f.file, "utf8");
-  expect(text.includes(newPath(leafOf(0))), "the moved path must not be stored by a held start").toBe(false);
-  expect(text.includes(oldPath(leafOf(0))), "the stored path stays what the person had").toBe(true);
+  const stored = JSON.parse(readFileSync(f.file, "utf8"));
+  const routine = stored.routines.find((row: { id: string } | null) => row?.id === f.ids[0]);
+  expect(routine?.attachments[0].path, "the stored path stays what the person had").toBe(oldPath(leafOf(0)));
 });
 
 it("W5 after the W1 fault is removed, one normal start shows and stores the new path; prompt and unknown fields untouched", () => {

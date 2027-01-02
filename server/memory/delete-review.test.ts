@@ -76,7 +76,7 @@ it("a synchronous access pass checks a thread once and observes deletion within 
     inMemoryAccessPass(()=>{
       for(let i=0;i<100;i++)assertMemoryAccess(f.deletedAccess);
       // 249523340e combines the thread seek and deleted-reader bot seek in one statement.
-      const checks=spy.mock.calls.filter(([sql])=>sql.startsWith("SELECT 1 FROM memory_deny WHERE kind='thread' AND id=?"));
+      const checks=spy.mock.calls.filter(([sql])=>sql.includes("SELECT 1 FROM memory_deny WHERE kind='thread' AND id=?"));
       expect(checks).toHaveLength(1);
       expect(checks[0]![0]).toContain("UNION ALL SELECT 1 FROM memory_scopes s JOIN memory_deny d");
       deleteA();

@@ -1,6 +1,7 @@
 import { waitingCount } from "../../shared/inbox";
 import { useEffect, useState } from "react";
 import { api } from "@/state/store";
+import { grokMoveOwed } from "../../shared/setup";
 import { signedOutEngineIds, signedOutEngineRows } from "@/lib/signed-out-engines";
 import { engineNeed } from "@/lib/engine-need";
 import { firstRunOwnsMainView } from "@/lib/first-run";
@@ -64,7 +65,8 @@ export function usePendingApprovals(enabled: boolean, connected: boolean) {
   const { view } = useSetupView();
   const signedOutRows = signedOutEngineRows(view);
   const reading = useEngineReading();
-  const owed = signedOutRows.length + (engineNeed({ engine: reading.health, flux: reading.flux }, signedOutEngineIds(view), Boolean(view && firstRunOwnsMainView(view))) ? 1 : 0);
+  const owed = signedOutRows.length + (engineNeed({ engine: reading.health, flux: reading.flux }, signedOutEngineIds(view), Boolean(view && firstRunOwnsMainView(view))) ? 1 : 0)
+    + Number(Boolean(view && !firstRunOwnsMainView(view)) && grokMoveOwed(view?.grokMove));
   return {
     count,
     decisions: decisions === undefined ? decisions : decisions + owed,

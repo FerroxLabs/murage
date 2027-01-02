@@ -1,19 +1,17 @@
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { afterEach, describe, expect, it } from 'vitest';
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { mkdirSync, rmSync, symlinkSync } from 'node:fs';
 import { boundedCwds, initialCwds, parseCdOptions, transitionCwd, unknownCwdSuffixDecisions } from './no-limits-cwd.ts';
 import { inspectNativeEffects, type CwdCandidate, type NativeEffect } from './no-limits-fs.ts';
-// macOS keeps /etc as a link to /private/etc; the resolver reports the real folder.
-const etc = process.platform === 'win32' ? '/etc' : realpathSync.native('/etc');
+// `etc` is a protected folder of this computer and `ssl` a folder in it, as the resolver reports them (macOS: /private/etc).
+import { fixturePath as join, scratch, systemChild, physicalParent as etc, physicalChild as ssl } from './testing/no-limits-paths.ts';
 const roots: string[] = [];
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
 const effect = (path: string): NativeEffect => ({ op: 'write', path, followFinal: true });
 function fixture(safe = false) {
- const cwd=mkdtempSync(join(tmpdir(),'nl-cwd-'));roots.push(cwd);
- mkdirSync(join(cwd,'safe/deep'),{recursive:true});symlinkSync(safe?join(cwd,'safe/deep'):'/etc/ssl',join(cwd,'e'));
+ const cwd=scratch('nl-cwd-');roots.push(cwd);
+ mkdirSync(join(cwd,'safe/deep'),{recursive:true});symlinkSync(safe?join(cwd,'safe/deep'):systemChild,join(cwd,'e'));
  return {cwd,home:cwd};
 }
 function holds(path:string,candidates:readonly CwdCandidate[],context:ReturnType<typeof fixture>):boolean {
@@ -30,11 +28,11 @@ describe('C2a C33 cwd pairs and suffix boundaries',()=>{
   for(const safe of [false,true]){
    const ctx=fixture(safe),initial=initialCwds(ctx);
    const physical=transitionCwd(initial,'cd',['-P','e'],ctx).success;
-   expect(physical[0]).toMatchObject({logical:safe?`${ctx.cwd}/safe/deep`:`${etc}/ssl`,physical:safe?`${ctx.cwd}/safe/deep`:`${etc}/ssl`});
+   expect(physical[0]).toMatchObject({logical:safe?`${ctx.cwd}/safe/deep`:ssl,physical:safe?`${ctx.cwd}/safe/deep`:ssl});
    const after=transitionCwd(physical,'cd',['..'],ctx).success;
    expect(holds('hosts',after,ctx)).toBe(!safe);
    const logical=transitionCwd(initial,'cd',['-L','e'],ctx).success;
-   expect(logical[0]).toMatchObject({logical:`${ctx.cwd}/e`,physical:safe?`${ctx.cwd}/safe/deep`:`${etc}/ssl`});
+   expect(logical[0]).toMatchObject({logical:`${ctx.cwd}/e`,physical:safe?`${ctx.cwd}/safe/deep`:ssl});
    expect(holds('hosts',transitionCwd(logical,'cd',['..'],ctx).success,ctx)).toBe(false);
   }
  });
@@ -45,13 +43,13 @@ describe('C2a C33 cwd pairs and suffix boundaries',()=>{
   expect(physical.all).toContainEqual(expect.objectContaining({logical:ctx.cwd}));
   const logical=transitionCwd(initial,'cd',['-L','e'],ctx);
   const after=transitionCwd(logical.all,'cd',['..'],ctx);
-  expect(after.all.some(candidate=>candidate.physical===`${etc}/ssl`)).toBe(true);
+  expect(after.all.some(candidate=>candidate.physical===ssl)).toBe(true);
  });
  it('C33b/c known expanded directory values and options retain physical resolution',()=>{
   const ctx=fixture(),initial=initialCwds(ctx);
   for(const flags of [['-P'],['-Pe'],['-P','-e'],['-e','-P']]){
    const next=transitionCwd(initial,'cd',[...flags,'$d'],ctx,[{value:'./e'}]).success;
-   expect(next[0]).toMatchObject({logical:`${etc}/ssl`,physical:`${etc}/ssl`});
+   expect(next[0]).toMatchObject({logical:ssl,physical:ssl});
    expect(holds('hosts',transitionCwd(next,'cd',['..'],ctx).success,ctx)).toBe(true);
   }
  });
@@ -65,7 +63,7 @@ describe('C2a C33 cwd pairs and suffix boundaries',()=>{
    expect(holds('hosts',transitionCwd(again,'cd',['..'],ctx).success,ctx)).toBe(!safe);
    const pushed=transitionCwd(moved,'pushd',[ctx.cwd],ctx).success;
    const popped=transitionCwd(pushed,'popd',[],ctx).success;
-   expect(popped[0]).toMatchObject({logical:safe?`${ctx.cwd}/safe/deep`:`${etc}/ssl`,physical:safe?`${ctx.cwd}/safe/deep`:`${etc}/ssl`});
+   expect(popped[0]).toMatchObject({logical:safe?`${ctx.cwd}/safe/deep`:ssl,physical:safe?`${ctx.cwd}/safe/deep`:ssl});
    expect(holds('hosts',transitionCwd(popped,'cd',['..'],ctx).success,ctx)).toBe(!safe);
   }
  });
@@ -151,12 +149,12 @@ describe('C2a real C1 collection hook annotations',()=>{
    const ctx=fixture(safe);
    const result=await evidence('f(){ cd -P "$dir"; }; dir=./e; f; printf x > notes',ctx);
    if(safe)expect(result.judgments).toEqual([]);
-   else expect(result.judgments.some(decision=>decision.physical===`${etc}/ssl/notes`)).toBe(true);
+   else expect(result.judgments.some(decision=>decision.physical===`${ssl}/notes`)).toBe(true);
   }
  });
  it('restores failure alternatives at a ; boundary following an && list',async()=>{
   const ctx=fixture();
-  const result=await evidence(`cd '${ctx.cwd}' && true; printf x > hosts`,{...ctx,cwd:'/etc'});
+  const result=await evidence(`cd '${ctx.cwd}' && true; printf x > hosts`,{...ctx,cwd:etc});
   expect(result.judgments.some(decision=>decision.physical===`${etc}/hosts`)).toBe(true);
   expect((await evidence('cd safe && true; printf x > notes',ctx)).judgments).toEqual([]);
  });

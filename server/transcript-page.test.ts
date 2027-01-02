@@ -56,6 +56,14 @@ describe("the page each client is sent", () => {
     expect(takesCardsBeside({}, new URLSearchParams("cards=beside"))).toBe(true);
     expect(takesCardsBeside({ "x-murage-cards": "nope" }, new URLSearchParams("cards=nope"))).toBe(false);
   });
+
+  it("only sends the Files batch destination from a Murage row with a bot id", () => {
+    const store = new Store(selection), bot = store.createBot();
+    const batch = { role: "bot", kind: "text", text: "Saved 20 files", murageLine: true, artifactWorkspaceBatch: bot.id } as const;
+    const messages = [batch, { ...batch, murageLine: undefined }, { ...batch, artifactWorkspaceBatch: "other text" }];
+    const wire = wireThread(store, bot.threadId, { messages });
+    expect(wire.messages.map(row => row.artifactWorkspaceBatch)).toEqual([bot.id, undefined, undefined]);
+  });
 });
 
 describe("a page frame kept in the cards-beside shape only", () => {
@@ -338,7 +346,38 @@ it("only the owner's settled question exposes picked handles, never answer text 
   const show = (value: object, ownerOnly = true) => (sanitizeBotDisplayMessage(
     { id: "row", role: "bot", kind: "options", card: value }, { authorship: "bot", ownerOnly }).card as any).answers;
   expect(show(card)).toEqual([{ questionHandle: "q.0", optionHandles: ["o.0.0"] }]);
+  const quick = { ...card, answerAsSend: false };
+  expect(show(quick)).toEqual([{ questionHandle: "q.0", optionHandles: ["o.0.0"] }]);
+  expect(show(quick, false)).toBeUndefined();
+  expect(show({ ...quick, questions: [{ ...quick.questions[0], secret: true }] })).toBeUndefined();
   expect(show(card, false)).toBeUndefined();
   expect(show({ ...card, answered: "" })).toBeUndefined();
   expect(show({ ...card, questions: [{ ...card.questions[0], secret: true }] })).toBeUndefined();
+});
+
+it("only the owner's view of a size card links the combined queue", () => {
+  const tool = { stepTooLarge: true, sourceMessageIds: ["opening", "appendix"] };
+  const display = (ownerOnly: boolean) => sanitizeBotDisplayMessage({
+    role: "bot", kind: "activity", tool,
+  }, { authorship: "bot", ownerOnly }).tool;
+  expect(display(true)).toEqual(tool);
+  expect(display(false)).toEqual({ stepTooLarge: true });
+});
+
+it("gives the owner useful saved helper names and leaves the shared row private", () => {
+  const turnHelpers = [
+    { label: "«redacted»", status: "done", durationMs: 120, toolCount: 1 },
+    { label: "«redacted»", status: "failed", durationMs: 180, toolCount: 0 },
+  ];
+  const row = { role: "bot", kind: "text", text: "Finished the search.", turnHelpers };
+  const display = (message: typeof row, ownerOnly: boolean) =>
+    sanitizeBotDisplayMessage(message, { authorship: "bot", ownerOnly, ownerHelpers: ownerOnly });
+  expect(display(row, true).turnHelpers).toEqual([
+    { ...turnHelpers[0], label: "Helper 1" },
+    { ...turnHelpers[1], label: "Helper 2" },
+  ]);
+  const privateRow = { ...row, ownerTurnHelpers: [{ ...turnHelpers[0], label: "Read the invoices", result: "Found a duplicate" }] };
+  expect(display(privateRow, true).turnHelpers).toEqual(privateRow.ownerTurnHelpers);
+  expect(display(privateRow, false)).not.toHaveProperty("turnHelpers");
+  expect(display(privateRow, false)).not.toHaveProperty("ownerTurnHelpers");
 });

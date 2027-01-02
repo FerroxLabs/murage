@@ -156,8 +156,8 @@ function BrowserApprovalBody({ message, data, onAnswer }: { message: Message; da
   const spec = KIND_SPEC[data.kind];
   const { bot, site } = data;
   const details = data.details ?? {};
-  const settled = card.answered;
-  const expired = data.state === "expired" || settled === "unavailable";
+  const settled = approvalOutcome(card);
+  const expired = data.state === "expired" || settled === "expired" || settled === "unavailable";
   const params = { bot, site, recipients: details.recipients ?? "", form: details.form ?? "", thing: details.thing ?? "",
     file: details.file ?? "", action: details.action ?? "" };
   const title = t(spec.title, params);
@@ -274,6 +274,16 @@ function AutomationUndo({ message }: { message: Message }) {
   );
 }
 
+function approvalOutcome(card: NonNullable<Message["card"]>) {
+  switch (card.settledOutcome) {
+    case "allowed": return "allow";
+    case "denied": return "deny";
+    case "closed": return "unavailable";
+    case "restarted": return "Allowed, not run (restart)";
+    default: return card.settledOutcome ?? card.answered;
+  }
+}
+
 // Private until S1-CA3 supplies the shared predicate.
 function isAllowedAnswer(answered: unknown): boolean {
   return answered === "Allowed" || answered === "allow";
@@ -344,7 +354,10 @@ export function ApprovalCard({
       <p role="status" className="mt-3 text-[13px] text-ink">{card.held ?? "Your answer has not been confirmed yet."}</p>
     </div>
   );
-  const settled = card.answered;
+  const settled = approvalOutcome(card);
+  const grantLine = grantAdded && card.requestId
+    ? <GrantAddedLine requestId={card.requestId} bot={bot?.name ?? t("ux.l1.outcome.botFallback")} />
+    : null;
   const isRoutineRequest = Boolean(card.routineRequest);
   const routineFailed = isRoutineRequest && Boolean(card.held && settled);
   const isSkillRequest = Boolean(card.skillRequest);
@@ -433,7 +446,12 @@ export function ApprovalCard({
       {/* The decision lives in the composer (one place to answer, and it
           can't be scrolled past); here we only record what happened. */}
       <div className="mt-3 flex flex-wrap items-center gap-1.5 text-[13px] text-ink-secondary" data-card-outcome={routineFailed ? "failed" : settled ?? "waiting"}>
-        {routineFailed ? null : isRoutineRequest && (settled === "undone" || (isAllowedAnswer(settled) && card.undone)) ? (
+        {card.startFailed ? (
+          <>
+            <span role="status">{t("approveAll.review.result.rejected")}</span>
+            {grantAdded?.keys.length ? grantLine : null}
+          </>
+        ) : routineFailed ? null : isRoutineRequest && (settled === "undone" || (isAllowedAnswer(settled) && card.undone)) ? (
           <>
             <Undo2 size={14} /> {t("automations.undone")}
           </>
@@ -450,9 +468,10 @@ export function ApprovalCard({
           // After a fold row, the line names what was added, with Undo (1.3).
           <>
             <Check size={14} className="text-success" />
-            {grantAdded && card.requestId ? <GrantAddedLine requestId={card.requestId} bot={bot?.name ?? t("ux.l1.outcome.botFallback")} /> : t("ux.l1.outcome.approved")}
+            {grantLine ?? t("ux.l1.outcome.approved")}
           </>
-        ) : settled === PHONE_COPY.waiting ? settled
+        ) : settled === "«redacted»" && card.subtitle !== "«redacted»" ? t("approval.answerHidden")
+        : settled === PHONE_COPY.waiting ? settled
         : settled === "unavailable" || (card.dismissed === true && settled?.startsWith("Cancelled") === true) ? (
           // closed by nobody: the turn stopped, the request was revoked, or
           // the wait ran out — never the owner's own decision (H08). A Stop closes it as "Cancelled": the same words,
@@ -463,11 +482,13 @@ export function ApprovalCard({
         ) : settled === "Allowed, not run (restart)" ? (
           // recover() in server/decision/implementation.ts: the owner allowed it, and a restart cut its confirmation
           t("ux.l1.outcome.unconfirmed")
-        ) : settled ? (
+        ) : settled === "expired" || settled === "Expired" ? t("questions.expired")
+        : settled === "unconfirmed" ? "Your answer has not been confirmed yet."
+        : settled === "deny" || settled === "Denied" ? (
           <>
             <X size={14} /> {switching ? t("approval.skillNotChanged") : isRoutineRequest || isSkillRequest ? "Cancelled" : isHostConsent ? "Not allowed" : t("ux.l1.outcome.denied")}
           </>
-        ) : card.dismissed ? (
+        ) : settled ? t("questions.answered") : card.dismissed ? (
           // closed without an answer: the same words as a stopped wait
           <>
             <X size={14} /> {isRoutineRequest || isSkillRequest ? "Not answered" : t("ux.l1.outcome.stopped", { bot: bot?.name ?? t("ux.l1.outcome.botFallback") })}

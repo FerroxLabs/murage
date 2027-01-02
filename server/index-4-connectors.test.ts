@@ -59,7 +59,7 @@ describe("internal capability authority", () => {
       expect(Object.keys(answer.tool_schemas)).toEqual(["GOOGLECALENDAR_CREATE_EVENT"]);
       expect(answer.toolkit_connection_statuses).toEqual([{ toolkit: "google_calendar", has_active_connection: true }]);
     } finally {
-      await api("POST", `/api/bots/${bot.id}/interrupt`);
+      await desktopApi("POST", `/api/bots/${bot.id}/interrupt`);
       await desktopApi("DELETE", `/api/bots/${bot.id}`);
       setConnectorAliasFixture(undefined);
     }
@@ -92,7 +92,7 @@ describe("internal capability authority", () => {
       connectorAliasFixture!.accounts.push({ id: "ca_calendar", alias: "Calendar", status: "ACTIVE", toolkit: { slug: "google_calendar" } });
       expect(await tools()).toEqual(["GOOGLECALENDAR_CREATE_EVENT"]);
     } finally {
-      await api("POST", `/api/bots/${bot.id}/interrupt`);
+      await desktopApi("POST", `/api/bots/${bot.id}/interrupt`);
       await desktopApi("DELETE", `/api/bots/${bot.id}`);
       setConnectorAliasFixture(undefined);
     }
@@ -121,7 +121,7 @@ describe("internal capability authority", () => {
       const raw = await found.text();
       return JSON.parse(raw.startsWith("{") ? raw : raw.split("\n").find(line => line.startsWith("data:"))!.slice(5)).result;
     } finally {
-      await api("POST", `/api/bots/${bot.id}/interrupt`);
+      await desktopApi("POST", `/api/bots/${bot.id}/interrupt`);
       await desktopApi("DELETE", `/api/bots/${bot.id}`);
       setConnectorAliasFixture(undefined);
     }
@@ -166,7 +166,7 @@ describe("internal capability authority", () => {
       const kept = await relay({ name: "COMPOSIO_MANAGE_CONNECTIONS", arguments: { toolkits: [{ name: "google_calendar", action: "reconnect" }] } });
       const batch = await relay({ name: "COMPOSIO_MULTI_EXECUTE_TOOL", arguments: { tools: [{ tool_slug: "GOOGLECALENDAR_FIND_EVENT", arguments: {} }] } }); expect({ status: kept.status, batch: batch.status, upstream }).toEqual({ status: 200, batch: 200, upstream: 2 });
     } finally {
-      await api("POST", `/api/bots/${bot.id}/interrupt`);
+      await desktopApi("POST", `/api/bots/${bot.id}/interrupt`);
       await desktopApi("DELETE", `/api/bots/${bot.id}`);
       setConnectorAliasFixture(undefined);
     }
@@ -205,7 +205,7 @@ describe("internal capability authority", () => {
       expect(await tools()).toEqual(["GOOGLECALENDAR_CREATE_EVENT"]);
     } finally {
       if (connectorAliasFixture) connectorAliasFixture.connectedAfterMs = 0;
-      await api("POST", `/api/bots/${bot.id}/interrupt`);
+      await desktopApi("POST", `/api/bots/${bot.id}/interrupt`);
       await desktopApi("DELETE", `/api/bots/${bot.id}`);
       setConnectorAliasFixture(undefined);
     }
@@ -255,9 +255,51 @@ describe("internal capability authority", () => {
       expect((await request([{ slug: "gmail", alias: 5 }])).status).toBe(400);
       expect((await request(items, turn.env.MURAGE_COMMS_TOKEN)).status).toBe(403);
       expect(connectorAliasFixture!.calls).toBe(calls);
-      await api("POST", `/api/bots/${bot.id}/interrupt`);
+      expect(await api("POST", `/api/bots/${bot.id}/interrupt`)).toMatchObject({ status: 200, body: { unconfirmed: true } });
+      const stopped = await desktopApi("POST", `/api/bots/${bot.id}/interrupt`);
+      expect(stopped.status).toBe(200);
+      expect(stopped.body.unconfirmed).not.toBe(true);
       expect((await request(items)).status).toBe(401);
       expect(connectorAliasFixture!.calls).toBe(calls);
+    } finally {
+      setConnectorAliasFixture(undefined);
+      await desktopApi("POST", `/api/bots/${bot.id}/interrupt`);
+      await desktopApi("DELETE", `/api/bots/${bot.id}`);
+    }
+  });
+
+  it("reports explicit Outlook approval for both sign-in routes and the confirmed account only", async () => {
+    const bot = (await desktopApi("POST", "/api/bots")).body.bot;
+    const reason = "Admin consent required";
+    const sentence = "Your work account needs administrator approval to connect Outlook.";
+    setConnectorAliasFixture({ accounts: [{ ...HELD_GMAIL, toolkit: { slug: "outlook" } }], links: [], calls: 0, authorizeError: reason });
+    try {
+      expect((await desktopApi("PATCH", `/api/bots/${bot.id}`, { composio: true })).status).toBe(200);
+      const turn = await startInternalFixtureTurn(bot.id);
+      const token = turn.dump.mcpConfig.mcpServers.murage_connectors?.env.MURAGE_CONNECTORS_TOKEN;
+      const threadId = turn.env.MURAGE_THREAD_ID;
+      const asked = await fetch(`${BASE}/api/internal/connectors/request`, {
+        method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+        body: JSON.stringify({ botId: bot.id, threadId, resumeKey: "approval", items: [{ slug: "outlook", alias: "Work" }] }),
+      });
+      const id = z.object({ messageIds: z.array(z.string()).length(1) }).parse(await asked.json()).messageIds[0];
+      const route = `/api/bots/${bot.id}/connector-cards/${id}`;
+      for (const path of ["/api/connectors/outlook/authorize", `${route}/authorize`]) {
+        const failure = await desktopApi("POST", path, { threadId, alias: "Work" });
+        expect(failure.status).toBe(403);
+        expect.soft(failure.body.error).toBe(sentence);
+      }
+      connectorAliasFixture!.authorizeError = "Need admin approval";
+      connectorAliasFixture!.authorizeStatus = 400;
+      expect((await desktopApi("POST", "/api/connectors/outlook/authorize", { alias: "Work" })).body.error).toBe(sentence);
+      delete connectorAliasFixture!.authorizeError;
+      expect((await desktopApi("POST", `${route}/authorize`, { threadId, alias: "Work" })).status).toBe(200);
+      const work = { id: "one", alias: "Work", status: "FAILED", statusReason: "access_denied", toolkit: { slug: "outlook" } };
+      connectorAliasFixture!.accounts = [work, { ...work, id: "two", alias: "Other", statusReason: reason }];
+      const poll = async () => (await desktopApi("GET", `${route}/status?threadId=${threadId}`)).body;
+      expect(await poll()).toMatchObject({ failed: true, failure: "denied" });
+      work.statusReason = "AADSTS90094: Admin approval required for this app";
+      expect(await poll()).toMatchObject({ failed: true, error: sentence });
     } finally {
       setConnectorAliasFixture(undefined);
       await api("POST", `/api/bots/${bot.id}/interrupt`);
@@ -332,7 +374,7 @@ describe("internal capability authority", () => {
       expect(status.body.connected).toBe(true);
     } finally {
       setConnectorAliasFixture(undefined);
-      await api("POST", `/api/bots/${bot.id}/interrupt`);
+      await desktopApi("POST", `/api/bots/${bot.id}/interrupt`);
       await desktopApi("DELETE", `/api/bots/${bot.id}`);
     }
   }, 90_000);
@@ -382,7 +424,7 @@ describe("internal capability authority", () => {
       expect(await card()).toMatchObject({ alias: "Home", status: "connected" });
     } finally {
       setConnectorAliasFixture(undefined);
-      await api("POST", `/api/bots/${bot.id}/interrupt`);
+      await desktopApi("POST", `/api/bots/${bot.id}/interrupt`);
       await desktopApi("DELETE", `/api/bots/${bot.id}`);
     }
   }, 90_000);
@@ -453,7 +495,7 @@ describe("internal capability authority", () => {
       expect(await card(finished)).toMatchObject({ status: "connected" });
     } finally {
       setConnectorAliasFixture(undefined);
-      await api("POST", `/api/bots/${bot.id}/interrupt`);
+      await desktopApi("POST", `/api/bots/${bot.id}/interrupt`);
       await desktopApi("DELETE", `/api/bots/${bot.id}`);
     }
   }, 90_000);
@@ -483,12 +525,13 @@ describe("internal capability authority", () => {
       });
       expect(connected.status).toBe(200);
       const body = z.object({ messageIds: z.array(z.string()).length(1) }).parse(await connected.json());
-      const current = (await api("GET", "/api/bots?messages=100")).body.bots.find((item: { id: string }) => item.id === bot.id);
-      expect(current.messages.find((message: { id: string }) => message.id === body.messageIds[0])).toMatchObject({
+      const current = await desktopApi("GET", `/api/threads/${turn.env.MURAGE_THREAD_ID}/messages?limit=100`);
+      expect(current.status).toBe(200);
+      expect(current.body.messages.find((message: { id: string }) => message.id === body.messageIds[0])).toMatchObject({
         kind: "connector", connector: { slug: "gmail", resumeKey: "positive-fixture-connector", status: "required" },
       });
     } finally {
-      await api("POST", `/api/bots/${bot.id}/interrupt`);
+      await desktopApi("POST", `/api/bots/${bot.id}/interrupt`);
       await expect.poll(async () => (await api("GET", "/api/bots?messages=0")).body.bots
         .find((item: { id: string }) => item.id === bot.id)?.busy, { timeout: 5_000 }).toBe(false);
       await desktopApi("DELETE", `/api/bots/${bot.id}`);

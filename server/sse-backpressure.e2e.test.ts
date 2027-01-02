@@ -88,8 +88,10 @@ describe.skipIf(process.platform === "win32")("bounded SSE at the actual TCP bou
     const largeCli = join(dataDir, "large-reply.mjs");
     const fake = join(root, "server/testing/fake-claude-cli.ts");
     // Reuse the actual fixture CLI; construct the large response inside its
-    // process so no operating-system argv/environment size limit is involved.
-    writeFileSync(largeCli, `#!${process.execPath}\nprocess.env.FAKE_CLAUDE_REPLIES = JSON.stringify(['large-terminal:' + 'x'.repeat(2500000)]);\nawait import(${JSON.stringify(pathToFileURL(fake).href)});\n`, { mode: 0o755 });
+    // process, and drop it from the environment once the fixture has read it:
+    // the CLI starts its MCP servers with that environment, and the operating
+    // system refuses to start a process with a variable this large.
+    writeFileSync(largeCli, `#!${process.execPath}\nprocess.env.FAKE_CLAUDE_REPLIES = JSON.stringify(['large-terminal:' + 'x'.repeat(2500000)]);\nawait import(${JSON.stringify(pathToFileURL(fake).href)});\ndelete process.env.FAKE_CLAUDE_REPLIES;\n`, { mode: 0o755 });
     writeFileSync(join(dataDir, ".murage/config.json"), JSON.stringify({ instances: {
       pressureFixture: { driver: "claudeAgent", config: { cli: fake } },
       largeFixture: { driver: "claudeAgent", config: { cli: largeCli } },

@@ -150,12 +150,17 @@ describe.skipIf(!staged)("staged WhatsApp runtime (needs pnpm build:server)", ()
     expect(createHash("sha256").update(bytes).digest("hex")).toBe(record!.sha256);
   });
 
-  it("the bridge bundle imports only baileys, jimp and Node built-ins, and does not inline Baileys", () => {
+  it("the bridge bundle imports only the Windows launcher, baileys, jimp and Node built-ins, and does not inline Baileys", () => {
     const text = readFileSync(join(root, "dist-server", pin.bridge.output), "utf8");
     expect(Buffer.byteLength(text)).toBeLessThan(pin.bridge.maxBytes);
+    const launcher = "../../shared/win-hide-child-process.mjs";
+    expect(text.startsWith(`import "${launcher}";`)).toBe(true);
+    for (const file of ["win-hide-child-process.mjs", "win-hide-child-process.cjs"]) {
+      expect(readFileSync(join(root, "dist-server", "shared", file))).toEqual(readFileSync(join(root, "shared", file)));
+    }
     const specifiers = new Set<string>();
-    for (const match of text.matchAll(/\bfrom\s*["']([^"']+)["']|\bimport\(\s*["']([^"']+)["']\s*\)|\brequire\(\s*["']([^"']+)["']\s*\)/g)) specifiers.add(match[1] ?? match[2] ?? match[3]);
-    const allowed = new Set(pin.bridge.external);
+    for (const match of text.matchAll(/\b(?:from|import)\s*["']([^"']+)["']|\bimport\(\s*["']([^"']+)["']\s*\)|\brequire\(\s*["']([^"']+)["']\s*\)/g)) specifiers.add(match[1] ?? match[2] ?? match[3]);
+    const allowed = new Set([...pin.bridge.external, launcher]);
     const stray = [...specifiers].filter((name) => !name.startsWith("node:") && !allowed.has(name));
     expect(stray).toEqual([]);
     expect(specifiers.has("baileys")).toBe(true);

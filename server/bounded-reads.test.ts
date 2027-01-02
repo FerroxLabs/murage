@@ -167,21 +167,24 @@ const step = (name: string, run: () => Promise<void>) => { steps.push([name, run
 
   step("reads the whole branch for an export in short slices, the same rows in the same order", async () => {
     const slices = (threadId: string) => {
-      const reader = store.branchReader(threadId), got: string[] = [];
-      let longest = 0;
-      for (;;) { const at = performance.now(); const slice = reader.next(); longest = Math.max(longest, performance.now() - at); got.push(...slice.messages.map((message) => message.id)); if (slice.done) break; }
-      return { got, longest };
+      const reader = store.branchExportReader(threadId), got: string[] = [];
+      let yielded = false;
+      for (;;) {
+        const slice = reader.next(0);
+        expect(slice.messages.length).toBeLessThanOrEqual(200);
+        got.push(...slice.messages.map((message) => message.id));
+        if (slice.done) return { got, yielded };
+        if (!slice.messages.length) yielded = true;
+      }
     };
     const read = slices(few);
     expect(loaded(few)).toBe(false);
-    expect(read.got).toEqual(store.activePath(few).reverse().map((message) => message.id));
+    expect(read.got).toEqual(store.activePath(few).map((message) => message.id));
     expect(read.got).toHaveLength(3_000);
-    // the big one, a slice at a time, none of them long, and never loaded
+    // The expired budget makes the large read yield; it still exports every row in order.
     const all = slices(big);
-    expect(all.got).toHaveLength(200_000);
-    expect(all.got[0]).toBe("c-200000");
-    expect(all.got.at(-1)).toBe("c-1");
-    expect(all.longest).toBeLessThan(100);
+    expect(all.got).toEqual(Array.from({ length: 200_000 }, (_, i) => `c-${i + 1}`));
+    expect(all.yielded).toBe(true);
     expect(loaded(big)).toBe(false);
   });
 

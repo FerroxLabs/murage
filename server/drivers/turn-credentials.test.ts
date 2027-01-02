@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { turnSecret, turnSecretWired } from "../turn-credential.ts";
-import { bindCredentialPath, createTurnCredentialStore, splitTurnSecrets } from "./turn-credentials.ts";
+import { bindCredentialPath, connectorMountRefsOf, createTurnCredentialStore, splitTurnSecrets } from "./turn-credentials.ts";
 
 describe("turn credential reader", () => {
   it("reads the named server's section per call and never falls back to env once a file is wired", () => {
@@ -127,4 +127,21 @@ describe("memory proxy reads its token from the credential file on every call", 
     expect(auths).toEqual(["Bearer turn-1", "Bearer turn-2", "Bearer turn-3"]);
     writeFileSync(store.path, "{}");
   });
+});
+
+it("a missing constructor section never supplies a turn value", () => {
+  const store = createTurnCredentialStore();
+  try {
+    const env = { MURAGE_CRED_FILE: store.path, MURAGE_CRED_SERVER: "constructor" };
+    store.write({ constructor: { name: "fixture" } });
+    expect(turnSecret("name", env)).toBe("fixture");
+    store.clear();
+    expect(turnSecret("name", env)).toBe("");
+  } finally { store.dispose(); }
+});
+
+it("a connector cache directory cannot come from an inherited mount", () => {
+  const inherited = Object.create({ notes: { env: { MURAGE_CONNECTOR_TOOLS_CACHE_DIR: "other" } } });
+  const refs = connectorMountRefsOf(inherited, { notes: { MURAGE_CONNECTOR_IDENTITY: "fixture", MURAGE_CONNECTOR_REVISION: "1" } }, "thread");
+  expect(refs[0]!.cache.dir).toBeUndefined();
 });

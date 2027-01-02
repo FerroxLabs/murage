@@ -1,0 +1,465 @@
+{
+  "version": 1,
+  "reviewer": {
+    "kind": "agent",
+    "name": "MAIN",
+    "account": "MurageMain"
+  },
+  "author": "cl-1029-train",
+  "date": "2026-12-31",
+  "base": "ab818ccbd67e2ae597a0674bdea7fbecb46f3be2",
+  "scope": "Settings device pages, r1944 ruling on 60178",
+  "strings": {
+    "en:settings.r5.note.companion": {
+      "text": "Write and talk to your bots from your phone.",
+      "en": "Write and talk to your bots from your phone.",
+      "verdict": "pass",
+      "note": "MAIN ruling 2026-12-31T13:02:44Z on 60178"
+    },
+    "en:settings.devices.tile.stays.title": {
+      "text": "This computer",
+      "en": "This computer",
+      "verdict": "pass",
+      "note": "MAIN ruling 2026-12-31T13:02:44Z on 60178"
+    },
+    "en:settings.devices.tile.stays.body": {
+      "text": "Keep Murage running here to use it on your phone.",
+      "en": "Keep Murage running here to use it on your phone.",
+      "verdict": "pass",
+      "note": "MAIN ruling 2026-12-31T13:02:44Z on 60178"
+    },
+    "de:settings.r5.note.companion": {
+      "text": "Schreibe und sprich mit deinen Bots auf dem Handy.",
+      "en": "Write and talk to your bots from your phone.",
+      "verdict": "pass",
+      "note": "MAIN ruling 2026-12-31T13:02:44Z on 60178"
+    },
+    "de:settings.devices.tile.stays.title": {
+      "text": "Dieser Computer",
+      "en": "This computer",
+      "verdict": "pass",
+      "note": "MAIN ruling 2026-12-31T13:02:44Z on 60178"
+    },
+    "de:settings.devices.tile.stays.body": {
+      "text": "Lass Murage hier laufen, um es auf deinem Handy zu nutzen.",
+      "en": "Keep Murage running here to use it on your phone.",
+      "verdict": "pass",
+      "note": "MAIN ruling 2026-12-31T13:02:44Z on 60178"
+    },
+    "es:settings.r5.note.companion": {
+      "text": "Escribe y habla con tus bots desde el teléfono.",
+      "en": "Write and talk to your bots from your phone.",
+      "verdict": "pass",
+      "note": "MAIN ruling 2026-12-31T13:02:44Z on 60178"
+    },
+    "es:settings.devices.tile.stays.title": {
+      "text": "Este ordenador",
+      "en": "This computer",
+      "verdict": "pass",
+      "note": "MAIN ruling 2026-12-31T13:02:44Z on 60178"
+    },
+    "es:settings.devices.tile.stays.body": {
+      "text": "Deja Murage abierto aquí para usarlo en el teléfono.",
+      "en": "Keep Murage running here to use it on your phone.",
+      "verdict": "pass",
+      "note": "MAIN ruling 2026-12-31T13:02:44Z on 60178"
+    },
+    "fr:settings.r5.group.reach": {
+      "text": "Accéder à tes bots",
+      "en": "Reach your bots",
+      "verdict": "pass",
+      "note": "MAIN ruling 2026-12-31T13:02:44Z on 60178"
+    },
+    "fr:settings.r5.bots": {
+      "text": "Tes bots",
+      "en": "Your bots",
+      "verdict": "pass",
+      "note": "MAIN ruling 2026-12-31T13:02:44Z on 60178"
+    },
+    "fr:settings.r5.companion": {
+      "text": "Ton téléphone",
+      "en": "Your phone",
+      "verdict": "pass",
+      "note": "MAIN ruling 2026-12-31T13:02:44Z on 60178"
+    },
+    "fr:settings.r5.remote": {
+      "text": "Tes autres ordinateurs",
+      "en": "Your other computers",
+      "verdict": "pass",
+      "note": "MAIN ruling 2026-12-31T13:02:44Z on 60178"
+    },
+    "fr:settings.r5.note.browser": {
+      "text": "Tes bots naviguent dans leur propre navigateur ou dans ton Chrome.",
+      "en": "How your bots browse: a browser of their own, or your Chrome.",
+      "verdict": "pass",
+      "note": "MAIN ruling 2026-12-31T13:02:44Z on 60178"
+    },
+    "fr:settings.r5.note.computer": {
+      "text": "Tes bots travaillent sur cet ordinateur, sur un bureau séparé ou sur ton propre serveur.",
+      "en": "Where your bots work: this computer, a separate desktop, or a server of your own.",
+      "verdict": "pass",
+      "note": "MAIN ruling 2026-12-31T13:02:44Z on 60178"
+    },
+    "fr:settings.r5.note.companion": {
+      "text": "Écris et parle à tes bots sur ton téléphone.",
+      "en": "Write and talk to your bots from your phone.",
+      "verdict": "pass",
+      "note": "MAIN ruling 2026-12-31T13:02:44Z on 60178"
+    },
+    "fr:settings.r5.note.remote": {
+      "text": "Ouvre ce Murage depuis un autre ordinateur. Tes bots continuent à travailler ici, sur ton ordinateur principal.",
+      "en": "Open this Murage from another computer. Your bots keep working here, on your main computer.",
+      "verdict": "pass",
+      "note": "MAIN ruling 2026-12-31T13:02:44Z on 60178"
+    },
+    "fr:settings.r5.note.mcp": {
+      "text": "Gère les serveurs MCP que tes bots peuvent utiliser.",
+      "en": "Manage the MCP servers your bots can use.",
+      "verdict": "pass",
+      "note": "MAIN ruling 2026-12-31T13:02:44Z on 60178"
+    },
+    "fr:settings.r5.note.repair": {
+      "text": "Vérifie ce qui demande ton attention et vois quoi faire ensuite.",
+      "en": "Check what needs attention and find the next step.",
+      "verdict": "pass",
+      "note": "MAIN ruling 2026-12-31T13:02:44Z on 60178"
+    },
+    "fr:settings.chrome.title": {
+      "text": "Laisse un bot travailler là où tu es connecté",
+      "en": "Let a bot work where you are signed in",
+      "verdict": "pass",
+      "note": "MAIN ruling 2026-12-31T13:02:44Z on 60178"
+    },
+    "fr:settings.chrome.body": {
+      "text": "Ajoute Murage pour Chrome et partage un onglet. Le bot utilise tes sessions ouvertes pour travailler sur les sites qui en ont besoin.",
+      "en": "Add Murage for Chrome and share a tab. The bot uses your logins there, so it can do the job on sites that need them.",
+      "verdict": "pass",
+      "note": "MAIN ruling 2026-12-31T13:02:44Z on 60178"
+    },
+    "fr:settings.chrome.sites": {
+      "text": "Tu décides quels sites un bot peut ouvrir, sauf si tu choisis « Sans limites »",
+      "en": "You pick the sites a bot can open, unless you choose No limits",
+      "verdict": "pass",
+      "note": "MAIN ruling 2026-12-31T13:02:44Z on 60178"
+    },
+    "fr:settings.chrome.asks": {
+      "text": "Tu décides à quelle fréquence le bot te demande confirmation",
+      "en": "You decide how often the bot asks",
+      "verdict": "pass",
+      "note": "MAIN ruling 2026-12-31T13:02:44Z on 60178"
+    },
+    "fr:settings.chrome.payments": {
+      "text": "Mots de passe et paiements restent entre tes mains, sauf si tu choisis « Sans limites »",
+      "en": "Passwords and payments stay with you, unless you choose No limits",
+      "verdict": "pass",
+      "note": "MAIN ruling 2026-12-31T13:02:44Z on 60178"
+    },
+    "fr:settings.chrome.openExtension": {
+      "text": "Ouvre Murage pour Chrome depuis la barre d’outils de ton navigateur.",
+      "en": "Open Murage for Chrome from your browser’s toolbar.",
+      "verdict": "pass",
+      "note": "MAIN ruling 2026-12-31T13:02:44Z on 60178"
+    },
+    "fr:settings.chrome.storeOpened": {
+      "text": "Ajoute l’extension dans Chrome, puis reviens ici.",
+      "en": "Add it in Chrome, then return here.",
+      "verdict": "pass",
+      "note": "MAIN ruling 2026-12-31T13:02:44Z on 60178"
+    },
+    "fr:settings.chrome.failed": {
+      "text": "La configuration de Chrome n’a pas abouti. Réessaie.",
+      "en": "Could not finish Chrome setup. Try again.",
+      "verdict": "pass",
+      "note": "MAIN ruling 2026-12-31T13:02:44Z on 60178"
+    },
+    "fr:settings.chrome.botTitle": {
+      "text": "Comment tes bots naviguent",
+      "en": "How your bots browse",
+      "verdict": "pass",
+      "note": "MAIN ruling 2026-12-31T13:02:44Z on 60178"
+    },
+    "fr:settings.chrome.noBots": {
+      "text": "Tes bots apparaîtront ici.",
+      "en": "Your bots will appear here.",
+      "verdict": "pass",
+      "note": "MAIN ruling 2026-12-31T13:02:44Z on 60178"
+    },
+    "fr:settings.chrome.bot": {
+      "text": "Choisis un bot",
+      "en": "Choose a bot",
+      "verdict": "pass",
+      "note": "MAIN ruling 2026-12-31T13:02:44Z on 60178"
+    },
+    "fr:settings.devices.tile.same.title": {
+      "text": "Ton Murage sur le portable",
+      "en": "Your Murage on the laptop",
+      "verdict": "pass",
+      "note": "MAIN ruling 2026-12-31T13:02:44Z on 60178"
+    },
+    "fr:settings.devices.tile.work.body": {
+      "text": "Les bots travaillent sur cet ordinateur. Tu les suis et les diriges depuis le portable.",
+      "en": "Bots run on this computer. The laptop shows them and lets you steer.",
+      "verdict": "pass",
+      "note": "MAIN ruling 2026-12-31T13:02:44Z on 60178"
+    },
+    "fr:settings.devices.tile.away.title": {
+      "text": "Chez toi ou ailleurs",
+      "en": "At home or away",
+      "verdict": "pass",
+      "note": "MAIN ruling 2026-12-31T13:02:44Z on 60178"
+    },
+    "fr:settings.devices.tile.away.body": {
+      "text": "Pour y accéder à distance, connecte-toi au même compte Tailscale sur les deux appareils.",
+      "en": "For access away from home, sign in to Tailscale on both devices with the same account.",
+      "verdict": "pass",
+      "note": "MAIN ruling 2026-12-31T13:02:44Z on 60178"
+    },
+    "fr:settings.devices.tile.pocket.title": {
+      "text": "Tes bots dans ta poche",
+      "en": "Your bots in your pocket",
+      "verdict": "pass",
+      "note": "MAIN ruling 2026-12-31T13:02:44Z on 60178"
+    },
+    "fr:settings.devices.tile.answer.title": {
+      "text": "Réponds quand un bot te sollicite",
+      "en": "Answer when a bot asks",
+      "verdict": "pass",
+      "note": "MAIN ruling 2026-12-31T13:02:44Z on 60178"
+    },
+    "fr:settings.devices.tile.answer.body": {
+      "text": "Donne ton accord sans retourner à ton bureau.",
+      "en": "Give your OK without coming back to your desk.",
+      "verdict": "pass",
+      "note": "MAIN ruling 2026-12-31T13:02:44Z on 60178"
+    },
+    "fr:settings.devices.tile.stays.title": {
+      "text": "Cet ordinateur",
+      "en": "This computer",
+      "verdict": "pass",
+      "note": "MAIN ruling 2026-12-31T13:02:44Z on 60178"
+    },
+    "fr:settings.devices.tile.stays.body": {
+      "text": "Laisse Murage ouvert ici pour l’utiliser sur ton téléphone.",
+      "en": "Keep Murage running here to use it on your phone.",
+      "verdict": "pass",
+      "note": "MAIN ruling 2026-12-31T13:02:44Z on 60178"
+    },
+    "fr:settings.devices.install.title": {
+      "text": "Installe Murage sur ton téléphone",
+      "en": "Get Murage on your phone",
+      "verdict": "pass",
+      "note": "MAIN ruling 2026-12-31T13:02:44Z on 60178"
+    },
+    "fr:settings.devices.install.step": {
+      "text": "Installe l’app Murage sur ton téléphone",
+      "en": "Install Murage on your phone",
+      "verdict": "pass",
+      "note": "MAIN ruling 2026-12-31T13:02:44Z on 60178"
+    },
+    "fr:settings.devices.install.body": {
+      "text": "Sur ton téléphone, ouvre le lien de la boutique ou scanne son code avec l’appareil photo.",
+      "en": "Tap a store link on your phone, or scan its code with your phone’s camera.",
+      "verdict": "pass",
+      "note": "MAIN ruling 2026-12-31T13:02:44Z on 60178"
+    },
+    "fr:settings.devices.laptop.open": {
+      "text": "Ouvre cette adresse dans le navigateur du portable",
+      "en": "On the laptop, open that address in a browser",
+      "verdict": "pass",
+      "note": "MAIN ruling 2026-12-31T13:02:44Z on 60178"
+    },
+    "fr:settings.devices.laptop.type": {
+      "text": "Saisis les six chiffres",
+      "en": "Type the six numbers",
+      "verdict": "pass",
+      "note": "MAIN ruling 2026-12-31T13:02:44Z on 60178"
+    },
+    "fr:settings.devices.laptop.typeBody": {
+      "text": "Ce Murage s’ouvre sur le portable et tu es déjà connecté.",
+      "en": "This Murage opens on the laptop, signed in.",
+      "verdict": "pass",
+      "note": "MAIN ruling 2026-12-31T13:02:44Z on 60178"
+    },
+    "fr:settings.devices.laptop.address": {
+      "text": "Ouvre cette adresse sur le portable :",
+      "en": "Open this address on the laptop:",
+      "verdict": "pass",
+      "note": "MAIN ruling 2026-12-31T13:02:44Z on 60178"
+    },
+    "fr:settings.devices.phone.title": {
+      "text": "Associer ton téléphone",
+      "en": "Pair your phone",
+      "verdict": "pass",
+      "note": "MAIN ruling 2026-12-31T13:02:44Z on 60178"
+    },
+    "fr:settings.devices.phone.reach": {
+      "text": "Laisse ton téléphone accéder à cet ordinateur",
+      "en": "Let your phone reach this computer",
+      "verdict": "pass",
+      "note": "MAIN ruling 2026-12-31T13:02:44Z on 60178"
+    },
+    "fr:settings.devices.phone.reachBody": {
+      "text": "Pour y accéder à distance, connecte-toi au même compte Tailscale sur les deux appareils.",
+      "en": "For access away from home, sign in to Tailscale on both devices with the same account.",
+      "verdict": "pass",
+      "note": "MAIN ruling 2026-12-31T13:02:44Z on 60178"
+    },
+    "fr:settings.devices.phone.scan": {
+      "text": "Scanne le code",
+      "en": "Scan the code",
+      "verdict": "pass",
+      "note": "MAIN ruling 2026-12-31T13:02:44Z on 60178"
+    },
+    "fr:settings.devices.phone.scanBody": {
+      "text": "Scanne le code avec l’application ou l’appareil photo du téléphone, comme indiqué à côté.",
+      "en": "Scan the code with the app or your phone’s camera, as shown beside it.",
+      "verdict": "pass",
+      "note": "MAIN ruling 2026-12-31T13:02:44Z on 60178"
+    },
+    "fr:settings.devices.phone.write": {
+      "text": "Écris à tes bots",
+      "en": "Write to your bots",
+      "verdict": "pass",
+      "note": "MAIN ruling 2026-12-31T13:02:44Z on 60178"
+    },
+    "fr:settings.devices.tailscale": {
+      "text": "Ton téléphone et tes autres ordinateurs accèdent à cet ordinateur via Tailscale.",
+      "en": "Your phone and other computers reach this computer through Tailscale.",
+      "verdict": "pass",
+      "note": "MAIN ruling 2026-12-31T13:02:44Z on 60178"
+    },
+    "fr:ux.helpers.ph-get-app.title": {
+      "text": "Installe Murage sur ton téléphone",
+      "en": "Get Murage on your phone",
+      "verdict": "pass",
+      "note": "MAIN ruling 2026-12-31T13:02:44Z on 60178"
+    },
+    "fr:ux.helpers.ph-get-app.line": {
+      "text": "Installe l’application et scanne le code pour répondre à tes bots depuis ton téléphone.",
+      "en": "Install the app and scan the code to answer your bots from your phone.",
+      "verdict": "pass",
+      "note": "MAIN ruling 2026-12-31T13:02:44Z on 60178"
+    },
+    "fr:ux.helpers.ph-get-app.button": {
+      "text": "Ouvrir « Ton téléphone »",
+      "en": "Open Your phone",
+      "verdict": "pass",
+      "note": "MAIN ruling 2026-12-31T13:02:44Z on 60178"
+    },
+    "fr:ux.helpers.br-add-chrome.title": {
+      "text": "Laisse les bots utiliser tes sessions ouvertes",
+      "en": "Let bots use your logins",
+      "verdict": "pass",
+      "note": "MAIN ruling 2026-12-31T13:02:44Z on 60178"
+    },
+    "fr:ux.helpers.br-add-chrome.line": {
+      "text": "Ajoute Murage pour Chrome pour qu’un bot puisse travailler dans un onglet que tu partages.",
+      "en": "Add Murage for Chrome and a bot works in a tab you share.",
+      "verdict": "pass",
+      "note": "MAIN ruling 2026-12-31T13:02:44Z on 60178"
+    },
+    "fr:settings.chrome.mode.direct": {
+      "text": "Ton Chrome, dans ses propres onglets",
+      "en": "Your Chrome, in tabs of its own",
+      "verdict": "pass",
+      "note": "MAIN ruling 2026-12-31T13:02:44Z on 60178"
+    },
+    "fr:settings.chrome.mode.extension": {
+      "text": "Ton Chrome, dans les onglets que tu partages",
+      "en": "Your Chrome, in tabs you share",
+      "verdict": "pass",
+      "note": "MAIN ruling 2026-12-31T13:02:44Z on 60178"
+    },
+    "fr:settings.computer.ready": {
+      "text": "Cet ordinateur est prêt pour les bots que tu autorises.",
+      "en": "This computer is ready for the bots you allow.",
+      "verdict": "pass",
+      "note": "MAIN ruling 2026-12-31T13:02:44Z on 60178"
+    },
+    "fr:settings.computer.openBot": {
+      "text": "Choisis où travaille {name}",
+      "en": "Choose where {name} works",
+      "verdict": "pass",
+      "note": "MAIN ruling 2026-12-31T13:02:44Z on 60178"
+    },
+    "fr:settings.computer.stopUnconfirmed": {
+      "text": "Murage n’a pas pu confirmer l’arrêt de toutes les tâches. Redémarre Murage si un bot utilise encore cet ordinateur.",
+      "en": "Murage couldn’t confirm that every task stopped. Restart Murage if a bot is still using this computer.",
+      "verdict": "pass",
+      "note": "MAIN ruling 2026-12-31T13:02:44Z on 60178"
+    },
+    "hi:settings.r5.note.companion": {
+      "text": "अपने फ़ोन से बॉट को लिखें और उनसे बात करें।",
+      "en": "Write and talk to your bots from your phone.",
+      "verdict": "pass",
+      "note": "MAIN ruling 2026-12-31T13:02:44Z on 60178"
+    },
+    "hi:settings.devices.tile.stays.title": {
+      "text": "यह कंप्यूटर",
+      "en": "This computer",
+      "verdict": "pass",
+      "note": "MAIN ruling 2026-12-31T13:02:44Z on 60178"
+    },
+    "hi:settings.devices.tile.stays.body": {
+      "text": "फ़ोन पर Murage इस्तेमाल करने के लिए इसे यहाँ खुला रखें।",
+      "en": "Keep Murage running here to use it on your phone.",
+      "verdict": "pass",
+      "note": "MAIN ruling 2026-12-31T13:02:44Z on 60178"
+    },
+    "ja:settings.r5.note.companion": {
+      "text": "スマートフォンからボットにメッセージを送ったり、話しかけたりできます。",
+      "en": "Write and talk to your bots from your phone.",
+      "verdict": "pass",
+      "note": "MAIN ruling 2026-12-31T13:02:44Z on 60178"
+    },
+    "ja:settings.devices.tile.stays.title": {
+      "text": "このコンピューター",
+      "en": "This computer",
+      "verdict": "pass",
+      "note": "MAIN ruling 2026-12-31T13:02:44Z on 60178"
+    },
+    "ja:settings.devices.tile.stays.body": {
+      "text": "スマートフォンで使うには、ここでMurageを起動したままにしてください。",
+      "en": "Keep Murage running here to use it on your phone.",
+      "verdict": "pass",
+      "note": "MAIN ruling 2026-12-31T13:02:44Z on 60178"
+    },
+    "pt-br:settings.r5.note.companion": {
+      "text": "Escreva e fale com seus bots pelo celular.",
+      "en": "Write and talk to your bots from your phone.",
+      "verdict": "pass",
+      "note": "MAIN ruling 2026-12-31T13:02:44Z on 60178"
+    },
+    "pt-br:settings.devices.tile.stays.title": {
+      "text": "Este computador",
+      "en": "This computer",
+      "verdict": "pass",
+      "note": "MAIN ruling 2026-12-31T13:02:44Z on 60178"
+    },
+    "pt-br:settings.devices.tile.stays.body": {
+      "text": "Mantenha o Murage aberto aqui para usá-lo no celular.",
+      "en": "Keep Murage running here to use it on your phone.",
+      "verdict": "pass",
+      "note": "MAIN ruling 2026-12-31T13:02:44Z on 60178"
+    },
+    "zh:settings.r5.note.companion": {
+      "text": "用手机给机器人发消息或和它们说话。",
+      "en": "Write and talk to your bots from your phone.",
+      "verdict": "pass",
+      "note": "MAIN ruling 2026-12-31T13:02:44Z on 60178"
+    },
+    "zh:settings.devices.tile.stays.title": {
+      "text": "这台电脑",
+      "en": "This computer",
+      "verdict": "pass",
+      "note": "MAIN ruling 2026-12-31T13:02:44Z on 60178"
+    },
+    "zh:settings.devices.tile.stays.body": {
+      "text": "要在手机上使用 Murage，请让它在这台电脑上保持运行。",
+      "en": "Keep Murage running here to use it on your phone.",
+      "verdict": "pass",
+      "note": "MAIN ruling 2026-12-31T13:02:44Z on 60178"
+    }
+  },
+  "files": {}
+}

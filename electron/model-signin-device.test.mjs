@@ -8,15 +8,16 @@
 import { describe, expect, it } from "vitest";
 import { createSecureCredentialState } from "./secure-credential-state.mjs";
 import { trackedCredentialUpdate } from "./secure-credentials.mjs";
-import { createModelSignIn, readSignInRecords } from "./model-signin.mjs";
+import { MODEL_SIGNIN_DOCUMENT_KEY, createModelSignIn, readSignInRecords } from "./model-signin.mjs";
+import { DESKTOP_NEW_SIGNINS } from "./model-signin-presets.mjs";
 
 const b64 = value => Buffer.from(JSON.stringify(value)).toString("base64url");
 const ID_TOKEN = `${b64({ alg: "none" })}.${b64({ exp: 2_000_000_000, email: "owner@example.com", "https://api.openai.com/auth": { chatgpt_account_id: "acct-1", chatgpt_plan_type: "plus" } })}.sig`;
 const CODEX_UA = "codex_cli_rs/0.0.0 (Murage)";
 
 /** routes: url substring -> array of replies (consumed in order; the last one repeats). */
-function harness({ routes = {}, failSaves = false, onFetch, beforePersist, duringPersist, fire = ms => ms < 30_000 } = {}) {
-  let document = {};
+function harness({ routes = {}, failSaves = false, onFetch, beforePersist, duringPersist, fire = ms => ms < 30_000, newSignIns, saved = {} } = {}) {
+  let document = saved;
   let saveFails = failSaves;
   const state = createSecureCredentialState(document, async next => { if (saveFails) throw new Error("keychain busy"); await duringPersist?.(next); document = structuredClone(next); });
   const calls = [], published = [], delays = [], events = [], timerFns = [];
@@ -35,6 +36,7 @@ function harness({ routes = {}, failSaves = false, onFetch, beforePersist, durin
     return Response.json(reply.body ?? reply, { status: reply.status ?? 200, headers: reply.headers ?? {} });
   };
   const signIn = createModelSignIn({
+    ...(newSignIns ? { newSignIns } : {}),
     readDocument: () => state.read(),
     updateDocument: (derive, afterPersist) => state.update(async current => { await beforePersist?.(); const next = await derive(current); events.push("persist"); return next; }, afterPersist),
     publish: entries => { events.push("publish"); published.push(structuredClone(entries)); },
@@ -117,6 +119,15 @@ describe("sign in with a code: ChatGPT", () => {
     expect(await offline.signIn.startDevice("chatgpt")).toEqual({ ok: false, error: "offline" });
   });
 
+  it("renews an expired device code automatically and accepts only the new one", async () => {
+    const h = harness({ routes: chatgptRoutes({
+      "deviceauth/usercode": [{ device_auth_id: "first", user_code: "FIRST", interval: 5 }, { device_auth_id: "next", user_code: "NEXT", interval: 5 }],
+      "deviceauth/token": [...Array(179).fill({ status: 403, body: {} }), { authorization_code: "approved", code_verifier: "verifier" }],
+    }) });
+    expect(await h.signIn.startDevice("chatgpt")).toMatchObject({ ok: true });
+    expect(JSON.parse(h.calls.filter(call => call.url.includes("deviceauth/token")).at(-1).body).user_code).toBe("NEXT");
+  });
+
   it("gives up after the code's fifteen minutes", async () => {
     const h = harness({ routes: chatgptRoutes({ "deviceauth/token": [{ status: 403, body: {} }] }) });
     expect(await h.signIn.startDevice("chatgpt")).toEqual({ ok: false, error: "timeout" });
@@ -135,6 +146,21 @@ describe("sign in with a code: Grok", () => {
     "oauth2/device/code": [{ device_code: "dc-1", user_code: "WXYZ-9999", verification_uri: "https://accounts.x.ai/device", verification_uri_complete: "https://accounts.x.ai/device?user_code=WXYZ-9999", expires_in: 600, interval: 5 }],
     "oauth2/token": [{ status: 400, body: { error: "authorization_pending" } }, { status: 400, body: { error: "slow_down" } }, { access_token: "xat-1", refresh_token: "xrt-1", expires_in: 21600 }],
     ...extra,
+  });
+
+  it("renews Grok's short code, shows the replacement and respects cancellation", async () => {
+    const routes = xaiRoutes();
+    const first = routes["oauth2/device/code"][0];
+    routes["oauth2/device/code"] = [{ ...first, expires_in: 4 }, { ...first, user_code: "NEXT", device_code: "next", verification_uri_complete: undefined }];
+    let shown;
+    const h = harness({ routes, onFetch: url => {
+      if (!url.endsWith("oauth2/token")) return;
+      shown = h.signIn.status().find(row => row.provider === "supergrok")?.device;
+      h.signIn.cancel("supergrok");
+    } });
+    expect(await h.signIn.startDevice("supergrok")).toEqual({ ok: false, error: "cancelled" });
+    expect(shown).toMatchObject({ userCode: "NEXT", renewed: true });
+    expect(h.published).toEqual([]);
   });
 
   it("follows RFC 8628: pending, slow down, then tokens", async () => {
@@ -516,5 +542,21 @@ describe("recheck 4: persistence serialization and timer chunks", () => {
       expect(h.calls).toHaveLength(calls + 1);
       expect(readSignInRecords(h.document()).chatgpt.refreshToken).toBe("rt-2");
     } finally { h.signIn.dispose(); }
+  });
+});
+
+describe("1.0.29: the desktop starts no Grok plan sign-in of its own", () => {
+  it("refuses both ways to start, sends nothing, and keeps an earlier sign-in fresh until it is removed", async () => {
+    const first = harness({ routes: { "oauth2/device/code": [{ body: {} }] }, newSignIns: DESKTOP_NEW_SIGNINS });
+    expect(await first.signIn.start("supergrok")).toEqual({ ok: false, error: "disabled" });
+    expect(await first.signIn.startDevice("supergrok")).toEqual({ ok: false, error: "disabled" });
+    expect(first.calls).toEqual([]);
+    const h = harness({ newSignIns: DESKTOP_NEW_SIGNINS, routes: { "oauth2/token": [{ body: { access_token: "gat-2", refresh_token: "grt-2", expires_in: 3600 } }] },
+      saved: { [MODEL_SIGNIN_DOCUMENT_KEY]: JSON.stringify({ supergrok: { state: "connected", revision: "r1", clientId: "c", tokenUrl: "https://auth.x.ai/oauth2/token", accessToken: "gat-1", refreshToken: "grt-1", savedAt: 1 } }) } });
+    expect(await h.signIn.refresh("supergrok")).toBe(true);
+    expect(readSignInRecords(h.document()).supergrok).toMatchObject({ accessToken: "gat-2", revision: "r1" });
+    expect(await h.signIn.signOut("supergrok")).toBe(true);
+    expect(readSignInRecords(h.document()).supergrok).toBeUndefined();
+    expect(h.published.at(-1)).toEqual([]);
   });
 });

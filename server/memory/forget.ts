@@ -3,10 +3,11 @@ import { checkpointFamily } from './checkpoints.ts';
 import { randomUUID } from "node:crypto";
 import { holdForgottenSources } from "../turn-source-holds.ts";
 import { database, transaction } from "../database.ts";
+import { cancelForgottenLearning } from "./learning-pause.ts";
 import { afterCommit } from "../tx-scope.ts";
 import { redactForgottenSourceInOwnerTurn } from "./lineage-write.ts";
 import { requireMemoryOwner } from "./authority.ts";
-import { applyForgetTombstones, forgetNotebookLines, forgetRepetitions, storedLineKeys } from "./restore.ts";
+import { applyForgetTombstones, forgetNotebookLines, forgetRepetitions, onlyHeldLines, storedLineKeys } from "./restore.ts";
 import { indexCleanupOwed } from "./index-reader.ts";
 import { addTarget, forgetRecordKeys, forgetSourceKeys, forgottenMessages, forgetLineRecords, forgetClosure, siblingKeptSources, keptSpanPairs, scrubForgottenSpans, setForgottenMessagesHook, supportingTombstones, wakeMemoryRevocation, type ForgottenMessagesHook, type RevocationJob } from "./memory-revocation.ts";
 import { notifyMemoryWork } from "./jobs.ts";
@@ -17,7 +18,7 @@ import { holdRevoke } from "./revoke-marker.ts";
 import { checkUpgradeCopies } from "./upgrade-copies.ts";
 import { DATA_DIR } from "../config.ts";
 import { recordQuoteKeys } from "./word-sequence.ts";
-import { forgottenLineKeys } from "./line-keys.ts";
+import { forgottenLineKeys, phraseLineKey } from "./line-keys.ts";
 import { cleanSetAside, dropSetAsideFamilyMembers, linkedVersion, setAsideFamilyMembers, setAsideRecordExists, withDerivedIn, type Span } from "./set-aside.ts";
 import { EDIT_CHAIN_SQL, FORGET_CLOSURE_SQL } from "./memory-revocation.ts";
 
@@ -33,10 +34,12 @@ export const FORGET_INLINE_ROWS = 64;
 
 type ForgetTarget={kind:"source"|"record";id:string;revision?:number;expectedHead?:ExpectedHead};
 /** `inCommit` writes in the Forget's own transaction: durable with it, gone when it rolls back. */
-export function forgetMemory(ticket: object, target: ForgetTarget, notebookFiles = false, inCommit?: (db: DatabaseSync) => void) {
+type NotebookCommit = boolean | "selected" | ((db: DatabaseSync, keys: string[], epoch: number) => void);
+export function forgetMemory(ticket: object, target: ForgetTarget, notebookFiles: NotebookCommit = false, inCommit?: (db: DatabaseSync) => void) {
   requireMemoryOwner(ticket);
   checkUpgradeCopies(DATA_DIR);
   const {result,pending,family}=forgetInTransaction(ticket,target,false,true,notebookFiles,inCommit);
+  afterCommit(cancelForgottenLearning);
   // the family's wordless membership leaves the place only now that its tombstones are durable: a crash before this leaves it for the retry (set-aside.ts)
   if(family)try{dropSetAsideFamilyMembers(family);}catch{/* ids only, no words: the next family Forget or restore of this place takes them */}
   // What the forget left to do is a durable job committed with it (memory-revocation.ts): the runner takes it from here, in short
@@ -91,7 +94,12 @@ function chunkLines(db: DatabaseSync, id: string, rev: number | null): string {
   }
   return lines.join("\n");
 }
-function forgetInTransaction(ticket: object, target: ForgetTarget, familyMember: string|false, notebook: boolean, notebookFiles: boolean, inCommit?: (db: DatabaseSync) => void):{result:ForgetResult;pending:boolean;family?:string} {
+export function markNotebookLines(db: DatabaseSync, scope: string, lineKeys: string[], epoch: number, notebookFiles: boolean) {
+  const have=db.prepare("SELECT 1 FROM memory_tombstones WHERE target_type='import' AND target_id=? AND content_hash=? LIMIT 1"),put=db.prepare("INSERT INTO memory_tombstones VALUES(?,'import',?,NULL,?,?,?,?)");
+  // The file pass needs this deletion's epoch even when an earlier Forget used the same digest.
+  for(const key of lineKeys)if(notebookFiles||!have.get(scope,key))put.run(randomUUID(),scope,key,epoch,notebookFiles?"notebook-pending":"owner-forget",Date.now());
+}
+function forgetInTransaction(ticket: object, target: ForgetTarget, familyMember: string|false, notebook: boolean, notebookFiles: NotebookCommit, inCommit?: (db: DatabaseSync) => void):{result:ForgetResult;pending:boolean;family?:string} {
   requireMemoryOwner(ticket);
   if(!target.id || target.revision!==undefined && (!Number.isSafeInteger(target.revision)||target.revision<0))throw new Error("INVALID_MEMORY_TARGET");
   let pending=false, familyId:string|undefined;
@@ -181,7 +189,23 @@ function forgetInTransaction(ticket: object, target: ForgetTarget, familyMember:
     // SR07 H2 + H2b: the place first (after the checks, before the first write): the id named; for a source also its message id and the records its
     // evidence names (set-aside.ts cleanSetAside follows set-aside evidence and derivation rows on from there)
     // a record: also the closure's members (FORGET_CLOSURE_SQL: duplicates on the same bytes, derivation children) and, in the place, evidence on its bytes
-    const rev0=target.revision??null;
+    const rev=target.revision??null;
+    // Follow edits of this version only. The same id can also have independent versions.
+    const chain=target.kind==="record"&&rev!==null?db.prepare(EDIT_CHAIN_SQL).all(target.id,rev).map(row=>Number(row.v)):[];
+    // A room's notes (its checkpoint) quote room messages every member still
+    // reads. Forgetting the notes forgets the notes: a reply made with them is
+    // withheld for using them, but the messages they quoted are not forgotten
+    // with them (0.1.61 final check 2, N2: every earlier reply read "you chose
+    // to forget it" and the bots lost the room's history).
+    const notes=target.kind==="record"&&Boolean(db.prepare("SELECT 1 FROM memory_records WHERE id=? AND kind='checkpoint' AND (? IS NULL OR version=?) LIMIT 1").get(target.id,rev,rev));
+    const text=target.kind!=="record"||notes?"":target.id.startsWith("legacy:")?chunkLines(db,target.id,rev):String(db.prepare("SELECT group_concat(text,char(10)) AS t FROM memory_records WHERE id=? AND (? IS NULL OR version=? OR version IN (SELECT value FROM json_each(?)))").get(target.id,rev,rev,JSON.stringify(chain))?.t??"");
+    const textKeys=forgottenLineKeys(text);
+    if(notebookFiles && notebookFiles!=="selected" && textKeys.length) {
+      const lines=[...new Set(text.split("\n").map(line=>line.trim()).filter(line=>forgottenLineKeys(line).length))];
+      textKeys.push(...lines.flatMap(recordQuoteKeys));
+    }
+    // A copy of the same words saved under another id has no link to follow. The owner's own press reaches it by its text, as it reaches the live ones.
+    const byText=notebookFiles&&notebookFiles!=="selected"&&textKeys.length?{words:()=>true,inReach:onlyHeldLines(new Set(textKeys))}:{};
     const uncited:string[]=[];
     cleanSetAside(()=>target.kind==="source"
       // Walk only the copies that cite this revision. Walking the source itself would follow every origin edge.
@@ -201,23 +225,20 @@ function forgetInTransaction(ticket: object, target: ForgetTarget, familyMember:
         UNION SELECT record_id,0 FROM memory_evidence WHERE source_id=$source AND ($rev IS NULL OR source_revision=$rev)
         UNION SELECT id,hit IS NULL FROM copies WHERE hit IS NOT 0
         UNION SELECT record_id,0 FROM memory_evidence WHERE source_id IN (SELECT id FROM copies WHERE hit IS NOT 0)`)
-        .all({$source:target.id,$rev:rev0}).map(row=>{
+        .all({$source:target.id,$rev:rev}).map(row=>{
           // A damaged or set-aside citation cannot distinguish this revision from one the owner wants to keep.
           if(row.ambiguous){
-            if(rev0!==null)throw Object.assign(new Error("MEMORY_CHANGED"),{status:409});
+            if(rev!==null)throw Object.assign(new Error("MEMORY_CHANGED"),{status:409});
             uncited.push(String(row.k));
           }
           return row.k as string | null;
         }))]
-      :[target.id,...db.prepare(FORGET_CLOSURE_SQL).all(target.id,rev0).map(row=>String(row.id))],
-      {committed:removeCopyForForget,...target.kind==="record"?{keep:familyMember?(tbl:string,row:Record<string,unknown>)=>keep(tbl,row)||tbl==='memory_checkpoint_members'&&row.family_id===familyMember:keep,
+      :[target.id,...db.prepare(FORGET_CLOSURE_SQL).all(target.id,rev).map(row=>String(row.id))],
+      {committed:removeCopyForForget,...target.kind==="record"?{...byText,keep:familyMember?(tbl:string,row:Record<string,unknown>)=>keep(tbl,row)||tbl==='memory_checkpoint_members'&&row.family_id===familyMember:keep,
         // a member of a family Forget keeps the family's membership too (the family arm above)
-        spans:db.prepare("SELECT source_id,source_revision,start_byte,end_byte FROM memory_evidence WHERE record_id=? AND (? IS NULL OR record_version=?)").all(target.id,rev0,rev0) as unknown as Span[]}:{keep,...rev0===null?{}:{at:{source:target.id,revision:rev0}}}});
+        spans:db.prepare("SELECT source_id,source_revision,start_byte,end_byte FROM memory_evidence WHERE record_id=? AND (? IS NULL OR record_version=?)").all(target.id,rev,rev) as unknown as Span[]}:{keep,...rev===null?{}:{at:{source:target.id,revision:rev}}}});
     db.exec("UPDATE memory_meta SET deletion_epoch=deletion_epoch+1,policy_revision=policy_revision+1 WHERE id=1");
     const epoch=Number(db.prepare("SELECT deletion_epoch FROM memory_meta WHERE id=1").get()!.deletion_epoch);
-    const rev=target.revision??null;
-    // Follow edits of this version only. The same id can also have independent versions.
-    const chain=target.kind==="record"&&rev!==null?db.prepare(EDIT_CHAIN_SQL).all(target.id,rev).map(row=>Number(row.v)):[];
     db.prepare("INSERT INTO memory_tombstones VALUES(?,?,?,?,NULL,?,'owner-forget',?)").run(randomUUID(),target.kind,target.id,rev,epoch,Date.now());
     for(const version of chain)db.prepare("INSERT OR IGNORE INTO memory_tombstones VALUES(?,'record',?,?,NULL,?,'owner-forget',?)").run(randomUUID(),target.id,version,epoch,Date.now());
     // ...and, in this same commit, one record tombstone per record version the kept links name (never deleted; the removal step removes those notes)
@@ -226,12 +247,6 @@ function forgetInTransaction(ticket: object, target: ForgetTarget, familyMember:
     // record leaves to the runner; the next turn then never selects a pin it may not read. A primary-key range over this record's
     // versions; authority_pins_u moves the pin stamp, so the bundle's pin cache is not reused.
     if(target.kind==="record")db.prepare("UPDATE memory_records SET owner_pinned=0 WHERE id=? AND (? IS NULL OR version=?) AND owner_pinned=1").run(target.id,rev,rev);
-    // A room's notes (its checkpoint) quote room messages every member still
-    // reads. Forgetting the notes forgets the notes: a reply made with them is
-    // withheld for using them, but the messages they quoted are not forgotten
-    // with them (0.1.61 final check 2, N2: every earlier reply read "you chose
-    // to forget it" and the bots lost the room's history).
-    const notes=target.kind==="record"&&Boolean(db.prepare("SELECT 1 FROM memory_records WHERE id=? AND kind='checkpoint' AND (? IS NULL OR version=?) LIMIT 1").get(target.id,rev,rev));
     // Write-time privacy (DESIGN-WRITETIME 3): the revoke's marks for what is named, its pending window over everything that can rest on
     // it, and its marker job, in this commit (O(1)); the marker walks the rest in the background (revoke-marker.ts).
     const revokeId=commitRevoke(db,{kind:"memory",ref:{kind:target.kind,id:target.id,...(rev!==null&&rev>0?{version:rev}:{})},cause:"forget"});
@@ -268,13 +283,8 @@ function forgetInTransaction(ticket: object, target: ForgetTarget, familyMember:
       // the notes forgets the notes, never the lines they quote)
       // a notebook chunk forgotten itself (D7): the WHOLE lines of each revision it cites that overlap its bytes (a line cut by the chunk edge
       // is keyed whole), read from the stored revision, never its record text; they leave every other notebook copy
-      const text=notes?"":target.id.startsWith("legacy:")?chunkLines(db,target.id,rev):String(db.prepare("SELECT group_concat(text,char(10)) AS t FROM memory_records WHERE id=? AND (? IS NULL OR version=? OR version IN (SELECT value FROM json_each(?)))").get(target.id,rev,rev,JSON.stringify(chain))?.t??"");
-      lineKeys=forgottenLineKeys(text);
-      if(notebookFiles && lineKeys.length) {
-        const lines=[...new Set(text.split("\n").map(line=>line.trim()).filter(line=>forgottenLineKeys(line).length))];
-        lineKeys.push(...lines.flatMap(recordQuoteKeys));
-        forgetRepetitions(db,new Set(lineKeys),epoch,target.id);
-      }
+      lineKeys=notebookFiles==="selected"?[phraseLineKey(text)]:textKeys;
+      if(notebookFiles && notebookFiles!=="selected" && lineKeys.length)forgetRepetitions(db,new Set(lineKeys),epoch,target.id);
       db.prepare("UPDATE memory_records SET state='deleted',owner_pinned=0,text='' WHERE id=? AND version IN (SELECT value FROM json_each(?)) AND (state!='deleted' OR owner_pinned!=0 OR text!='')").run(target.id,JSON.stringify(chain));
       // Forget means the words are gone from this commit on (Learn about me R5 C1): the record's newest versions lose their text here,
       // the rest in the expand phase; the state stays for that phase's affect, which reads it to queue what was derived from the record
@@ -333,10 +343,9 @@ function forgetInTransaction(ticket: object, target: ForgetTarget, familyMember:
     // before this Forget that holds one is forgotten with it (the notebook file itself is kept, MAIN :17234)
     if(lineKeys.length){
       const scope=String(db.prepare(target.kind==="source"?"SELECT scope_id FROM memory_sources WHERE id=?":"SELECT scope_id FROM memory_records WHERE id=? LIMIT 1").get(target.id)!.scope_id);
-      const have=db.prepare("SELECT 1 FROM memory_tombstones WHERE target_type='import' AND target_id=? AND content_hash=? LIMIT 1"),put=db.prepare("INSERT INTO memory_tombstones VALUES(?,'import',?,NULL,?,?,?,?)");
-      // The file pass needs this deletion's epoch even when an earlier Forget used the same digest.
-      for(const key of lineKeys)if(notebookFiles||!have.get(scope,key))put.run(randomUUID(),scope,key,epoch,notebookFiles?"notebook-pending":"owner-forget",Date.now());
+      markNotebookLines(db,scope,lineKeys,epoch,!!notebookFiles);
     }
+    if(typeof notebookFiles==="function")notebookFiles(db,lineKeys,epoch);
     // the notebook copy (DESIGN-FORGETHEADINGS-1026 D2-D6): each legacy-import source whose stored text (any revision) holds a keyed line
     // loses that line in every revision, and each chunk version whose bytes overlap one (split across chunks or not) is ended as this
     // Forget's copy (owner work: a tombstone per version, words gone, state deleted, its index receipts delete-pending in this commit) and

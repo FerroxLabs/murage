@@ -12,9 +12,8 @@
 // Every reader entry point is fed ~5k generated strings (cmd, PowerShell,
 // POSIX, backslashes, rd, nested quotes, long inputs) plus the asked-before
 // corpus, in a worker the test can stop: a call that does not come back
-// within the watchdog fails the test with its input, and no call may take
-// longer than 50 ms (the best of three tries, so a busy runner's pause is
-// not counted against the reader). One documented exception: the PowerShell
+// within the watchdog fails the test with its input. The quiet-host gate
+// checks 50 ms per call (best of three). One documented exception: the PowerShell
 // always-ask entry is bound at 100 ms in 1.0.26 (MAIN-RULING 2026-12-18
 // 04:42Z M310 BOUND: its answers stay exact; measured worst 81 ms, 1.0.25
 // took 167-173 ms on the same lines). Every other entry keeps 50 ms.
@@ -95,7 +94,7 @@ async function beforeRetry() {
   }
 }
 // Finish the corpus before sampling the outliers again so the first burst of contention only takes one sample.
-for (let retry = 0; retry < 2 && slow.length; retry++) {
+for (let retry = 0; workerData.timed && retry < 2 && slow.length; retry++) {
   const remaining = [];
   for (const { i, c, ms } of slow) {
     await beforeRetry();
@@ -111,13 +110,13 @@ parentPort.postMessage({ type: "done", slow: slow.map(({ i, c, ms }) => ({
 
 interface Outcome { hung?: { entry: number; text: string }; slow: Array<{ entry: string; ms: number; text: string }>; threw: unknown[]; entries: string[] }
 
-function runReaders(inputs: string[]): Promise<Outcome> {
+function runReaders(inputs: string[], timed = true): Promise<Outcome> {
   const url = (path: string) => new URL(path, import.meta.url).href;
   const source = WORKER({ stopLine: url("./stop-line.ts"), alwaysAsk: url("./always-ask.ts"), autoApprove: url("./auto-approve.ts") });
   const progress = new SharedArrayBuffer(12);
   const view = new Int32Array(progress);
   const worker = new Worker(new URL(`data:text/javascript,${encodeURIComponent(source)}`), {
-    workerData: { inputs, progress, callMs: CALL_MS, entryCallMs: ENTRY_CALL_MS },
+    workerData: { inputs, progress, timed, callMs: CALL_MS, entryCallMs: ENTRY_CALL_MS },
     execArgv: ["--experimental-strip-types"],
     env: { PATH: process.env.PATH ?? "", HOME: home, USERPROFILE: home, MURAGE_DATA_DIR: join(home, "data") },
   });
@@ -178,8 +177,8 @@ describe("no command text holds a reader", () => {
     expect(corpus.length).toBeGreaterThan(7_000);
     expect(corpus.some((text) => text.length > 20_000)).toBe(true);
   });
-  it(`every entry point returns within ${CALL_MS} ms on every string (PowerShell always-ask: 100 ms)`, async () => {
-    const outcome = await runReaders(corpus);
+  async function checkCorpus(timed: boolean) {
+    const outcome = await runReaders(corpus, timed);
     expect(outcome.hung, JSON.stringify(outcome.hung)).toBeUndefined();
     expect(outcome.entries.length).toBe(9);
     // the exception names exactly the PowerShell always-ask entry, so it cannot widen to another one
@@ -189,6 +188,9 @@ describe("no command text holds a reader", () => {
     expect(ENTRY_CALL_MS["always ask, PowerShell"]).toBe(100);
     // a reader may throw only for text it rejects outright; none should
     expect(outcome.threw).toEqual([]);
-    expect(outcome.slow).toEqual([]);
-  }, 600_000);
+    if (timed) expect(outcome.slow).toEqual([]);
+  }
+  it("every entry point returns without throwing on the full corpus", () => checkCorpus(false), 600_000);
+  it(`every entry point returns within ${CALL_MS} ms on every string (PowerShell always-ask: 100 ms)`,
+    { timeout: 600_000, tags: ["perf-budget"] }, () => checkCorpus(true));
 });

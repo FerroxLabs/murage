@@ -85,7 +85,7 @@ it('W16(a) SETTINGS SOURCE, PIN IN OTHER WORDS: the Settings Forget of source S 
 // W16(b) (Astra 602079d1b2 High, migrated pins survive Forget): the server is killed right after the legacy Forget of S commits (fixture
 // only: a kill line after settings.ts's forgetMemory call while the data folder holds w16-kill). That commit blanks the evidence naming S's
 // records, and the restart's purge empties the 1.0.24 copy, so no later press can find R's pins: they must already be gone.
-const KILL_AT = 'const forgotten=forgetMemory(ticket,input,input.kind==="record");\n';
+const AFTER_LEGACY_COMMIT = '    if(input.kind==="record")await forgetInNotebooks(db,roster,press,true);';
 it('W16(b) SETTINGS SOURCE, KILLED AFTER THE LEGACY COMMIT: no core note rests on legacy:R:* after the restart; the pins on other sources stay', async () => {
   await fixture?.close(); fixture = undefined;
   fixture = await launchVerificationServer(process.env, undefined, { instrumentationSource: `
@@ -94,9 +94,9 @@ it('W16(b) SETTINGS SOURCE, KILLED AFTER THE LEGACY COMMIT: no core note rests o
     const {registerHooks} = await import('node:module');
     registerHooks({load(url, context, next) {
       if (!url.endsWith('/memory/settings.ts')) return next(url, context);
-      const source = fs.readFileSync(new URL(url), 'utf8'), at = ${JSON.stringify(KILL_AT)};
+      const source = fs.readFileSync(new URL(url), 'utf8'), at = ${JSON.stringify(AFTER_LEGACY_COMMIT)};
       if (source.split(at).length !== 2) throw Error('w16 fixture anchor changed');
-      return {format:'module-typescript',shortCircuit:true,source:source.replace(at, at + "    if (globalThis.__w16Kill()) process.kill(process.pid,'SIGKILL');\\n")};
+      return {format:'module-typescript',shortCircuit:true,source:source.replace(at, "    if (globalThis.__w16Kill()) process.kill(process.pid,'SIGKILL');\\n" + at)};
     }});
     globalThis.__w16Kill = () => fs.existsSync(path.join(process.env.MURAGE_DATA_DIR,'w16-kill'));` });
   await proveOwner();

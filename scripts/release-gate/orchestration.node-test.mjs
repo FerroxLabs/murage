@@ -23,7 +23,7 @@ function fixture({ holdFull = false, webCode = 1, browserBroken = false } = {}) 
   const put = (path, body, mode) => { mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, body, { mode }); };
   mkdirSync(join(repo, 'scripts/release-gate'), { recursive: true }); mkdirSync(bin);
   for (const file of readdirSync(here).filter(f => f.endsWith('.mjs'))) copyFileSync(join(here, file), join(repo, 'scripts/release-gate', file));
-  for (const file of ['server/testing/safe-wipe.mjs', 'electron/data-dir-lease.mjs', 'electron/windows-native.mjs']) {
+  for (const file of ['server/testing/safe-wipe.mjs', 'server/safe-wipe.mjs', 'electron/data-dir-lease.mjs', 'electron/windows-native.mjs']) {
     const target = join(repo, file); mkdirSync(dirname(target), { recursive: true });
     copyFileSync(new URL('../../' + file, import.meta.url), target);
   }

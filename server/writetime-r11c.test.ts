@@ -133,7 +133,7 @@ describe("evhand r11c: a short secret copied into a note is withheld with what t
     fakeLineage.deny("desk-rev", "m-rev-early");
     const prompt = wake(review);
     expect(prompt).not.toContain("CODE 5678");
-    expect(prompt).toContain('action "send_back"');                     // the verdict still tells the lead what to do
+    expect(prompt).toMatch(/needs changes\. Use .*delegate_bot.* and say what to change\./);                     // the verdict still tells the lead what to do
   });
 
   it("U02: a note held back after a forget is said in the redo, so the member asks for it instead of working as if none was written", () => {
@@ -161,7 +161,7 @@ describe("evhand r11c: a short secret copied into a note is withheld with what t
     expect(prompt).not.toContain("CODE 5678");
     expect(prompt).toContain("The reviewer's notes on Card 1");
     expect(prompt).toContain("are not available to you now. Ask the reviewer to say again what to change");
-    expect(prompt).toContain('action "send_back"');
+    expect(prompt).toMatch(/needs changes\. Use .*delegate_bot.* and say what to change\./);
   });
 
   it("a copy from another thread the lead's turn was shown is withheld too (the turn's parents carry onto the note)", () => {

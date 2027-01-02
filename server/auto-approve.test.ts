@@ -959,3 +959,14 @@ describe("X3 B persistent shell", () => {
     expect(judge("cat README*")).toEqual(before);
   });
 });
+
+describe("the desk's own commands in a routine's Bash", () => {
+  it.each(["~/RebelTradingDesk/python/python.exe", "~/RebelTradingDesk/python/bin/python3", "python3", "py -3"])("%s never runs as an ordinary program", runner => {
+    const desk = runner + ' "$HOME/RebelTradingDesk/go.py" check';
+    for (const command of [desk, "HOME=/other " + desk, "HOME=/other  " + desk]) {
+      expect(autoVerdict({ autoApprove: true }, "Bash", command, {
+        fullAccessOrigin: "routine", commandText: command, commandCwd: "/home/tester/dev", automated: true, routineLevel: true, routineCarveOut: true,
+      }), command).toMatchObject({ approve: null, source: "always-ask", rule: "unreadable" });
+    }
+  });
+});

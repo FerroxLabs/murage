@@ -1,13 +1,14 @@
+import { isFluxCheckReason } from "../../shared/flux-refusal";
+import { fluxCheckLine } from "../../shared/flux-refusal-copy";
 import { Loader2, Square, Volume2 } from "lucide-react";
 
 import { speaker } from "@/lib/tts";
 import { useReadAloudSpeech, useReplySpeech } from "@/lib/tts/reply-speech";
 import { t } from "@/lib/i18n";
 import { useStore } from "@/state/store";
-import { cn } from "@/lib/cn";
-import { isReading, readAloudLabel, toggleReadAloud } from "@/lib/read-aloud";
+import { isReading, toggleReadAloud } from "@/lib/read-aloud";
 
-/** Read one reply aloud. Hover-revealed beside the copy control, and it
+/** Read one reply aloud. Beside the copy control, and it
  * becomes Stop while this message is the one being read: "read" and "stop"
  * are the same intent twice.
  *
@@ -22,14 +23,12 @@ export function SpeakButton({
   botId,
   messageId,
   voiceId,
-  className,
 }: {
   text: string;
   threadId: string;
   botId?: string;
   messageId: string;
   voiceId?: string;
-  className?: string;
 }) {
   const { state } = useStore();
   const speech = useReadAloudSpeech();
@@ -41,25 +40,20 @@ export function SpeakButton({
   const mine = isReading(speech, messageId, threadId);
   const preparing = mine && speech.status === "preparing";
 
-  const label = readAloudLabel({ playing: mine, ready });
   return (
     <>
     <button
       onClick={() => toggleReadAloud(speaker, { text, threadId, botId, messageId, voiceId })}
       disabled={!ready && !mine}
-      aria-label={label}
-      title={label}
-      className={cn(
-        "rounded-md p-1.5 text-ink-secondary transition-opacity hover:bg-raised hover:text-ink focus-visible:opacity-100 group-focus-within:opacity-100 disabled:cursor-not-allowed disabled:hover:bg-transparent disabled:hover:text-ink-secondary",
-        // stays visible while speaking: a stop button you have to hunt for
-        // is not a stop button
-        mine ? "text-accent opacity-100" : "opacity-0 group-hover:opacity-100",
-        className,
-      )}
+      tabIndex={-1}
+      aria-label={mine ? t("chatHeader.stopShort") : t("reply.read")}
+      title={!mine && !ready ? t("reply.pickVoice") : undefined}
+      aria-description={!mine && !ready ? t("reply.pickVoice") : undefined}
+      data-speaking={mine || undefined}
     >
       {preparing ? <Loader2 size={14} className="animate-spin" /> : mine ? <Square size={14} className="fill-current" /> : <Volume2 size={14} />}
     </button>
-    {reply.notice && reply.noticeThreadId === threadId && reply.noticeMessageId === messageId && <span role="status" className="text-xs text-ink-secondary">{t(`ux.d24.${reply.notice}`)}</span>}
+    {reply.notice && reply.noticeThreadId === threadId && reply.noticeMessageId === messageId && <span role="status" className="text-xs text-ink-secondary">{isFluxCheckReason(reply.notice) ? fluxCheckLine(reply.notice) : t(`ux.d24.${reply.notice}`)}</span>}
     </>
   );
 }

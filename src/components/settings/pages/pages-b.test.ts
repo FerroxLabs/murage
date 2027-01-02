@@ -17,8 +17,11 @@ import { ChannelsPageBody, channelsCards } from "./ChannelsPage";
 import { SECTION_ALIASES } from "@/lib/settings-pages";
 import { SETTINGS_V10_PAGE_LOADERS } from "../page-registry";
 import { companionCards } from "./CompanionPage";
+import McpPage from "./McpPage";
+import { resolveSettingsCard } from "@/lib/settings-card-registry";
 import { computerCards } from "./ComputerPage";
 import ConnectionsPage, { ConnectedAppsCard, connectionsCards } from "./ConnectionsPage";
+import { skillsCards } from "./SkillsPage";
 import { BotEmailReadoutView } from "./BotEmailReadout";
 import { PluginsPanel } from "../../PluginsPanel";
 import type { EmailStatusState } from "@/lib/bot-email";
@@ -37,14 +40,15 @@ describe("About and help (page 13)", () => {
   it("lists every registered card once with the registry's anchor", () => {
     expect(pageCardProblems("about", desktop, SETTINGS_CARDS)).toEqual([]);
   });
-  it("puts Version and updates and What's new in Simple, and the rest behind Set in Advanced", () => {
+  it("keeps news and updates available in Simple", () => {
     const simple = visibleCards(desktop, "simple");
-    expect(ids(simple.shown)).toEqual(["about.version", "about.whats-new"]);
-    expect(simple.hidden).toBe(5);
+    expect(ids(simple.shown)).toEqual(["about.version", "about.whats-new", "about.news"]);
+    expect(simple.hidden).toBe(3);
     expect(visibleCards(desktop, "advanced").hidden).toBe(0);
   });
-  it("keeps the locked seven cards in the locked order, Updates and Previous version inside Version and Announcements inside News", () => {
-    expect(ids(desktop)).toEqual(["about.version", "about.whats-new", "about.news", "about.health", "about.diagnostics", "about.setup", "about.shortcuts"]);
+  it("keeps the About cards in order, Updates and Previous version inside Version and Announcements inside News", () => {
+    expect(ids(desktop)).toEqual(["about.version", "about.whats-new", "about.news", "about.diagnostics", "about.setup", "about.shortcuts"]);
+    expect(resolveSettingsCard("about.health")).toMatchObject({ section: "repair", anchor: "health-heading" });
   });
   it("on a phone stubs the cards that need the computer instead of dropping them", () => {
     const phone = aboutCards({ desktop: false, cloud: false });
@@ -58,20 +62,25 @@ describe("About and help (page 13)", () => {
 
 describe("Connected apps (page 8)", () => {
   const cards = connectionsCards({ desktop: true, cloud: false });
-  it("lists every registered card once; Simple has the apps and tools cards, Advanced adds bot email and Claude Code import", () => {
+  it("lists apps and email in both modes after tools and Claude Code import move", () => {
     expect(pageCardProblems("connections", cards, SETTINGS_CARDS)).toEqual([]);
-    expect(ids(visibleCards(cards, "simple").shown)).toEqual(["connections.apps", "connections.mcp"]);
-    expect(visibleCards(cards, "simple").hidden).toBe(2);
-    expect(ids(visibleCards(cards, "advanced").shown)).toEqual(["connections.apps", "connections.bot-email", "connections.mcp", "connections.claude-code"]);
+    expect(ids(visibleCards(cards, "simple").shown)).toEqual(["connections.apps", "connections.bot-email"]);
+    expect(visibleCards(cards, "simple").hidden).toBe(0);
+    expect(ids(visibleCards(cards, "advanced").shown)).toEqual(["connections.apps", "connections.bot-email"]);
   });
-  it("on a phone keeps every card and its computer-action stub, including app and email readouts", () => {
-    for (const card of connectionsCards({ desktop: false, cloud: false })) expect(html(card.render() as never), card.id).toContain("data-settings-stub");
+  it("on a phone keeps the app and email readout stubs and the Claude Code import stub in Skills", () => {
+    const phone = { desktop: false, cloud: false };
+    const importCard = skillsCards(phone).find((card) => card.id === "connections.claude-code")!;
+    for (const card of [...connectionsCards(phone), importCard]) expect(html(card.render() as never), card.id).toContain("data-settings-stub");
   });
-  it("embeds the catalog and tools without a second modal or close button, with real anchor controls", () => {
+  it("embeds the catalog and standalone MCP tools without a second modal or close button, with real anchor controls", () => {
     const apps = html(cards.find((card) => card.id === "connections.apps")!.render() as never);
-    const tools = html(cards.find((card) => card.id === "connections.mcp")!.render() as never);
+    const tools = html(createElement(McpPage, { page: "mcp", mode: "simple", desktop: true, cloud: false, anchor: null }));
+    expect(apps).not.toContain("data-mcp-embedded");
     expect(apps).toContain('data-plugins-embedded="true"');
-    expect(apps).toContain("Marketplace");
+    expect(apps).toContain(">All</button>");
+    expect(apps).toContain("Needs you");
+    expect(apps).toContain("Not connected");
     expect(apps).toContain("Connected");
     expect(apps).toContain('data-setting-control="connections-heading"');
     expect(apps).toContain('aria-controls=');
@@ -116,7 +125,9 @@ describe("Connected apps (page 8)", () => {
     const remote = connectionsCards(surface);
     expect(html(remote.find((card) => card.id === "connections.apps")!.render() as never)).toContain('data-plugins-embedded="true"');
     expect(html(remote.find((card) => card.id === "connections.bot-email")!.render() as never)).toContain('data-testid="bot-email-readout"');
-    expect(html(remote.find((card) => card.id === "connections.mcp")!.render() as never)).toContain('data-settings-stub="other-surface"');
+    const mcp = html(createElement(McpPage, { ...surface, page: "mcp", mode: "simple", anchor: null }));
+    expect(mcp).toContain('data-settings-stub="other-surface"');
+    expect(mcp).not.toContain("data-mcp-embedded");
   });
   it("shows email state, usage, addresses and stale information without account mutation controls or prices", () => {
     const status: EmailStatusState = { kind: "on", view: {
@@ -142,11 +153,11 @@ describe("Connected apps (page 8)", () => {
 
 describe("Messaging apps (Apps tab)", () => {
   const cards = channelsCards({ desktop: true, cloud: false });
-  it("lists the eight registered cards once in app order; Simple has the four apps, Advanced adds the four parts", () => {
+  it("lists the eight registered cards once in app order; keeps WhatsApp access visible, with two private setups folded", () => {
     expect(pageCardProblems("messaging", cards, SETTINGS_CARDS)).toEqual([]);
     expect(ids(cards)).toEqual(["channels.telegram", "channels.slack", "channels.slack-setup", "channels.discord", "channels.discord-setup", "channels.whatsapp", "channels.allow-lists", "channels.whatsapp-groups"]);
-    expect(ids(visibleCards(cards, "simple").shown)).toEqual(["channels.telegram", "channels.slack", "channels.discord", "channels.whatsapp"]);
-    expect(visibleCards(cards, "simple").hidden).toBe(4);
+    expect(ids(visibleCards(cards, "simple").shown)).toEqual(["channels.telegram", "channels.slack", "channels.discord", "channels.whatsapp", "channels.allow-lists", "channels.whatsapp-groups"]);
+    expect(visibleCards(cards, "simple").hidden).toBe(2);
   });
   it("on a phone stubs every card instead of dropping it", () => {
     for (const card of channelsCards({ desktop: false, cloud: false })) expect(html(card.render() as never), card.id).toContain("data-settings-stub");
@@ -154,24 +165,24 @@ describe("Messaging apps (Apps tab)", () => {
 });
 
 describe("Backups (page 11)", () => {
-  it("lists both registered cards once; Simple has the backup card only, Advanced adds Storage", () => {
+  it("lists both registered cards once; Simple keeps both backups and storage cleanup", () => {
     const cards = backupsCards("simple");
     expect(pageCardProblems("backups", cards, SETTINGS_CARDS)).toEqual([]);
-    expect(ids(visibleCards(cards, "simple").shown)).toEqual(["backups.backups"]);
+    expect(ids(visibleCards(cards, "simple").shown)).toEqual(["backups.backups", "backups.storage"]);
     expect(ids(visibleCards(cards, "advanced").shown)).toEqual(["backups.backups", "backups.storage"]);
   });
 });
 
 describe("Usage (page 12)", () => {
-  it("lists the six registered cards once; Simple has by bot, the spend notice, by routine and account usage, Advanced adds the learning meters and the monthly limit", () => {
+  it("lists the six registered cards once; Simple opens with account usage, followed by bot, routine and Flux limit, Advanced adds the learning meters and the monthly limit", () => {
     const cards = usageCards();
     expect(pageCardProblems("usage", cards, SETTINGS_CARDS)).toEqual([]);
-    expect(ids(visibleCards(cards, "simple").shown)).toEqual(["usage.by-bot", "usage.spend-limit", "usage.by-routine", "usage.account"]);
-    expect(ids(visibleCards(cards, "advanced").shown)).toEqual(["usage.by-bot", "usage.learning", "memory.limit", "usage.spend-limit", "usage.by-routine", "usage.account"]);
+    expect(ids(visibleCards(cards, "simple").shown)).toEqual(["usage.account", "usage.by-bot", "usage.by-routine", "usage.spend-limit"]);
+    expect(ids(visibleCards(cards, "advanced").shown)).toEqual(["usage.account", "usage.by-bot", "usage.by-routine", "usage.spend-limit", "usage.learning", "memory.limit"]);
   });
   it("filters Simple from the shared order without changing cards or anchors", () => {
     const cards = usageCards();
-    expect(cards.map(({ anchor }) => anchor)).toEqual(["usage-heading", "usage-learning-heading", "memory-limit-heading", "spend-limit-heading", "usage-by-routine-heading", "plan-usage-heading"]);
+    expect(cards.map(({ anchor }) => anchor)).toEqual(["plan-usage-heading", "usage-heading", "usage-by-routine-heading", "spend-limit-heading", "usage-learning-heading", "memory-limit-heading"]);
     const simple = visibleCards(cards, "simple");
     expect(simple.shown).toEqual(cards.filter((card) => card.simple));
     for (const card of simple.shown) expect(cards).toContain(card);
@@ -185,21 +196,20 @@ describe("Usage (page 12)", () => {
   });
 });
 
-describe("Computer and browser (page 9)", () => {
+describe("Computer and Browser", () => {
   const cards = computerCards([]);
-  it("lists every registered card once, in the locked order, with Browser access in Simple", () => {
+  it("lists every registered Computer card once and keeps its everyday controls in Simple", () => {
     expect(pageCardProblems("computer", cards, SETTINGS_CARDS)).toEqual([]);
-    expect(ids(cards)).toEqual(["companion.computer", "companion.browser", "companion.vps", "companion.script-access"]);
-    expect(ids(visibleCards(cards, "simple").shown)).toEqual(["companion.browser"]);
-    expect(visibleCards(cards, "simple").hidden).toBe(3);
+    expect(ids(cards)).toEqual(["computer.permissions", "computer.default", "computer.stop", "companion.computer", "computer.folders", "companion.vps", "companion.script-access"]);
+    expect(ids(visibleCards(cards, "simple").shown)).toEqual(["computer.permissions", "computer.default", "computer.stop"]);
+    expect(visibleCards(cards, "simple").hidden).toBe(4);
     expect(ids(visibleCards(cards, "advanced").shown)).toEqual(ids(cards));
     expect(visibleCards(cards, "advanced").hidden).toBe(0);
   });
-  it("keeps the same Browser access card and anchor in both modes", () => {
-    const simple = visibleCards(cards, "simple").shown[0]!;
-    expect(simple).toBe(visibleCards(cards, "advanced").shown.find((card) => card.id === "companion.browser"));
-    expect(simple.anchor).toBe("browser-settings-heading");
-    expect(isAdvancedOnlyCard("computer", simple.id)).toBe(false);
+  it("opens the Browser switch at its old anchor and leaves the separate desktop on Computer", () => {
+    expect(resolveSettingsCard("companion.browser")).toMatchObject({ section: "browser", anchor: "browser-settings-heading" });
+    expect(isAdvancedOnlyCard("browser", "companion.browser")).toBe(false);
+    expect(resolveSettingsCard("companion.computer")).toMatchObject({ section: "computer", anchor: "computer-settings-heading" });
     expect(isAdvancedOnlyCard("computer", "companion.computer")).toBe(true);
   });
 });
@@ -224,11 +234,11 @@ describe("Phone and other devices (page 10)", () => {
 
 describe("the Simple card list (settings-simple-cards.ts) says what the page files say", () => {
   const pages = {
-    connections: [...connectionsCards({ desktop: true, cloud: false }), ...channelsCards({ desktop: true, cloud: false })], backups: backupsCards("simple"),
+    connections: connectionsCards({ desktop: true, cloud: false }), messaging: channelsCards({ desktop: true, cloud: false }), backups: backupsCards("simple"),
     usage: usageCards(), about: aboutCards({ desktop: true, cloud: false }), computer: computerCards([]), companion: companionCards(undefined),
   } as const;
   for (const [page, cards] of Object.entries(pages)) {
-    it(`${page}: every card's simple flag matches the list, so a link to an Advanced-only card turns Advanced on`, () => {
+    it(`${page}: every card's simple flag matches the list, so the disclosure and search agree about Advanced`, () => {
       for (const card of cards) {
         expect(isSimpleCard(card.id), card.id).toBe(card.simple);
         expect(isAdvancedOnlyCard(page as never, card.id), card.id).toBe(!card.simple);

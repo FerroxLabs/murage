@@ -198,7 +198,7 @@ for (const [name, lines, per] of [["N=10",10,1],["N=1000",1000,1],["dense 10 x 1
   restart(); await drain();
   expect(marks()).toEqual(settled);
   // re-upgrade (as after a rollback to 1.0.25 that wrote nothing): every chat read again, and every mark is where it was. The step back wrote the
-  // moved marks under its own revoke (deleted-chat-reply.ts fullMarksForStepBack), so moving them back leaves one more pin, on sources pinned already
+  // moved marks under its own revoke (deleted-chat-reply.ts fullMarksForStepBack), so moving these back, marks an older build made, leaves one more pin, on sources pinned already
   downgradeMemorySchema(db(),15); restart(); await drain();
   expect(cursor()).toBeUndefined();
   const own=Number(row("SELECT revoke_id AS r FROM memory_revoke_jobs WHERE json_extract(root,'$.cause')='deleted-chat-step-back'")!.r), after=marks();

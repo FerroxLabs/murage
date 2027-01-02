@@ -570,6 +570,8 @@ export class EmailRuntime {
 
   /** The mount (3.1, 3.2): the verdict, and on a mount the generation-bound record. Off: { mounted: false, line: null } with nothing read. */
   mount(generation: string, input: Omit<EmailMountInput, "enabled" | "binding">): EmailMountVerdict {
+    // the server takes messages before the start step that runs start(): such a turn reads the saved answer too, so email that is on is not told as off
+    if (!this.started) { try { this.probe.hydrate(); } catch { /* no cache: off until start() reads it */ } }
     const noLimits = readTurnPolicy({ threadId: input.threadId, generation })?.permission.noLimits === true;
     const sender = this.mailboxes.sender(input.bot.id);
     const mailboxId = sender?.inboxId ?? this.mailboxes.readable(input.bot.id)?.inbox_id;

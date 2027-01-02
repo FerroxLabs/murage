@@ -271,9 +271,9 @@ describe("an abandoned Claude Code lock is replaced only while Claude is seen cl
 
 describe("the owner is told what is open, by its own name", () => {
   it("the Claude app open: '<Engine> or the Claude app is open. Close them ...' (DESIGN-r20 section 7); the engine itself: its own name", () => {
-    expect(ownerNoticeText("Claude Code", "engine-open", "Claude")).toBe("Claude Code or the Claude app is open, so Murage could not finish removing this conversation yet. A folder in use is cleared at the next start, or press Try again now once it is closed.");
-    expect(ownerNoticeText("Cursor Agent", "engine-open", "Cursor")).toBe("Cursor Agent or the Cursor app is open, so Murage could not finish removing this conversation yet. A folder in use is cleared at the next start, or press Try again now once it is closed.");
-    expect(ownerNoticeText("Claude Code", "engine-open")).toBe("Claude Code is open, so Murage could not finish removing this conversation yet. A folder in use is cleared at the next start, or press Try again now once it is closed.");
+    expect(ownerNoticeText("Claude Code", "engine-open", "Claude")).toBe("Claude is still open. Close it and press Finish now, or Murage will try again at the next start.");
+    expect(ownerNoticeText("Cursor Agent", "engine-open", "Cursor")).toBe("Cursor is still open. Close it and press Finish now, or Murage will try again at the next start.");
+    expect(ownerNoticeText("Claude Code", "engine-open")).toBe("Claude Code is still open. Close it and press Finish now, or Murage will try again at the next start.");
     for (const app of ["Claude", undefined]) expect(ownerNoticeText("Claude Code", "engine-open", app)).not.toMatch(/—|–|\bsafe\b|\bunsafe\b/);
   });
 });

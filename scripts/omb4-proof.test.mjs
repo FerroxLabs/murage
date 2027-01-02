@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { createHash } from 'node:crypto';
-import { mkdtempSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { spawnSync } from 'node:child_process';
+import { cpSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -12,6 +12,30 @@ const source = read('.github/workflows/omb4-proof.yml');
 const workflow = parse(source);
 const prepare = workflow.jobs.proof.steps.find(step => step.name?.startsWith('Prepare exact candidate')).run;
 describe('native OMB4 ownership proof workflow', () => {
+  it('prepares the checked-in browser tree and refuses a changed tree', () => {
+    const cwd = mkdtempSync(join(tmpdir(), 'omb4-tree-'));
+    try {
+      const git = (...args) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+      git('init', '--quiet');
+      for (const path of ['third_party/browser', 'server/browser-engine-release.ts']) {
+        cpSync(new URL(`../${path}`, import.meta.url), join(cwd, path), { recursive: true });
+      }
+      writeFileSync(join(cwd, 'prepare.sh'), prepare);
+      const run = () => {
+        git('add', '-f', 'third_party/browser', 'server/browser-engine-release.ts');
+        git('-c', 'user.name=ci', '-c', 'user.email=ci@ferroxlabs.invalid', 'commit', '-qm', 'Fixture');
+        return spawnSync('bash', ['--noprofile', '--norc', 'prepare.sh'], { cwd, encoding: 'utf8' });
+      };
+      const result = run();
+      expect(result.error).toBeUndefined();
+      expect(result.status, result.stderr).toBe(0);
+      expect(readFileSync(join(cwd, 'proof/logs/candidate-tree.txt'), 'utf8').trim()).toBe(git('rev-parse', 'HEAD:third_party/browser'));
+      writeFileSync(join(cwd, 'third_party/browser/README.md'), 'changed');
+      expect(run().status).toBe(1);
+    } finally {
+      removeTempDirSync(cwd);
+    }
+  });
   it('carries the selected fusepy interpreter through a sudo environment reset', () => {
     const root = mkdtempSync(join(tmpdir(), 'omb4-sudo-env-'));
     try {
@@ -20,7 +44,7 @@ describe('native OMB4 ownership proof workflow', () => {
       const python = join(root, 'proof', 'pinned-python');
       // Stand in only for privilege elevation and the FUSE server. Execute the
       // exact workflow command with sudo's normal clean environment boundary.
-      writeFileSync(join(root, 'bin', 'sudo'), '#!/bin/sh\nexec /usr/bin/env -i "$@"\n', { mode: 0o755 });
+      writeFileSync(join(root, 'bin', 'sudo'), '#!/bin/sh\n[ "$1" = env ] || exit 1\nshift\nexec /usr/bin/env -i "$@"\n', { mode: 0o755 });
       writeFileSync(python, '#!/bin/sh\nprintf "selected-fusepy-interpreter\\n"\n', { mode: 0o755 });
       writeFileSync(join(root, 'proof', 'stress.sh'), '#!/bin/bash\nset -euo pipefail\n"${OMB4_FUSE_PYTHON:?missing selected fusepy interpreter}"\n');
       const step = workflow.jobs.proof.steps.find(row => row.name === 'Actual PID allocator wrap, stale nominee refusal, and FUSE D-state');
@@ -33,6 +57,29 @@ describe('native OMB4 ownership proof workflow', () => {
       expect(result.error).toBeUndefined();
       expect(result.status, result.stderr).toBe(0);
       expect(result.stdout.trim()).toBe('selected-fusepy-interpreter');
+    } finally {
+      removeTempDirSync(root);
+    }
+  });
+  // Another cargo profile makes the root step rebuild the engine instead of running the binary that was just proved.
+  it('gives the root step the same cargo settings as the build it reuses', () => {
+    const root = mkdtempSync(join(tmpdir(), 'omb4-sudo-cargo-'));
+    try {
+      mkdirSync(join(root, 'bin'));
+      mkdirSync(join(root, 'proof'));
+      const settings = Object.entries(workflow.jobs.proof.env).filter(([name]) => name.startsWith('CARGO_'));
+      expect(settings.length).toBeGreaterThan(0);
+      writeFileSync(join(root, 'bin', 'sudo'), '#!/bin/sh\n[ "$1" = env ] || exit 1\nshift\nexec /usr/bin/env -i "$@"\n', { mode: 0o755 });
+      writeFileSync(join(root, 'proof', 'stress.sh'), settings.map(([name]) => `echo "${name}=\${${name}:-unset}"`).join('\n') + '\n');
+      const step = workflow.jobs.proof.steps.find(row => row.name === 'Actual PID allocator wrap, stale nominee refusal, and FUSE D-state');
+      const result = spawnSync('bash', ['-c', 'export PATH="$PWD/bin:$PATH"\n' + step.run], {
+        cwd: root,
+        env: { ...process.env, ...Object.fromEntries(settings), HOME: root, OMB4_FUSE_PYTHON: 'python3' },
+        encoding: 'utf8',
+        timeout: 10_000,
+      });
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.stdout.trim().split('\n')).toEqual(settings.map(([name, value]) => `${name}=${value}`));
     } finally {
       removeTempDirSync(root);
     }

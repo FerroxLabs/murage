@@ -39,26 +39,30 @@ for(const skin of ['light','dark']) test(`computer destination grid is equal and
   await page.setViewportSize({width:390,height:844});
   await page.goto(`${origin}/__destination`);
   await page.evaluate(skin=>document.documentElement.setAttribute('data-skin',skin),skin);
-  const grid=page.getByRole('group',{name:'Computer destination'});
-  const choices=grid.getByRole('button');
+  const grid=page.getByRole('radiogroup',{name:'Computer destination'});
+  const choices=grid.getByRole('radio');
   // B11d (board :25682, UI-W11) keeps interactive Browser in its own tab.
   await expect(choices).toHaveCount(5);
   await expect(grid.getByRole('button',{name:'Browser',exact:true})).toHaveCount(0);
-  await expect(page.getByRole('button',{name:'Auto',exact:true})).toHaveAttribute('aria-pressed','true');
-  await page.getByRole('button',{name:'Cloud',exact:true}).focus();
-  await page.keyboard.press('Enter');
-  await expect(page.getByRole('button',{name:'Cloud',exact:true})).toHaveAttribute('aria-pressed','true');
-  for(const name of ['Local VM','This computer','Off','Auto']){
-    await page.getByRole('button',{name,exact:true}).click();
-    await expect(page.getByRole('button',{name,exact:true})).toHaveAttribute('aria-pressed','true');
+  await expect(grid.getByRole('radio',{name:'Browser',exact:true})).toHaveCount(0);
+  await expect(page.getByRole('radio',{name:'Auto',exact:true})).toBeChecked();
+  await page.getByRole('radio',{name:'Auto',exact:true}).focus();
+  await page.keyboard.press('ArrowDown');
+  await expect(page.getByRole('radio',{name:'Cloud',exact:true})).toBeChecked();
+  for(const name of ['Separate desktop on this computer','This computer','Off','Auto']){
+    await page.getByRole('radio',{name,exact:true}).click();
+    await expect(page.getByRole('radio',{name,exact:true})).toBeChecked();
   }
-  const sizes=await choices.evaluateAll(buttons=>buttons.map(button=>({width:button.getBoundingClientRect().width,height:button.getBoundingClientRect().height})));
+  const sizes=await choices.evaluateAll(inputs=>inputs.map(input=>{
+    const {width,height}=input.closest('label')!.getBoundingClientRect();
+    return {width,height};
+  }));
   expect(new Set(sizes.map(size=>size.width)).size).toBe(1);
   expect(new Set(sizes.map(size=>size.height)).size).toBe(1);
   expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
   await page.screenshot({path:testInfo.outputPath(`computer-destination-${skin}.png`)});
   await page.goto(`${origin}/__destination?vm=unavailable`);
-  await expect(grid.getByRole('button',{name:'Local VM',exact:true})).toBeDisabled();
+  await expect(grid.getByRole('radio',{name:'Separate desktop on this computer',exact:true})).toBeDisabled();
   await expect(grid.getByText('Local VM is unavailable here')).toBeVisible();
-  await expect(grid.getByRole('button',{name:'Auto',exact:true})).toHaveAttribute('aria-pressed','true');
+  await expect(grid.getByRole('radio',{name:'Auto',exact:true})).toBeChecked();
 });

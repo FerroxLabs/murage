@@ -77,6 +77,8 @@ export class ChatReasoningDetails {
 
 /** One accumulator per completion: indexes identify deltas; IDs correlate results. */
 export class ChatToolCalls {
+  // An omitted argument and an explicitly empty one both accumulate to "".
+  static readonly explicitEmpty = new WeakSet<ChatToolCall>();
   private calls = new Map<number, ChatToolCall>();
   /** each call's slot by its id, and the highest slot: an id-only reply of any length is placed in one step per call */
   private slots = new Map<string, number>();
@@ -113,6 +115,7 @@ export class ChatToolCalls {
         for (const field of ["name", "arguments"] as const) {
           if (omitted(fn[field])) continue;
           if (typeof fn[field] !== "string") throw new ChatProtocolError("provider returned invalid tool-call arguments or name");
+          if (field === "arguments" && fn[field] === "") ChatToolCalls.explicitEmpty.add(call);
           call.function[field] += fn[field];
         }
       }

@@ -222,6 +222,7 @@ describe("readPinned is bounded by PINNED_SCAN_MAX, not by how many notes exist"
     for(let n=0;n<10;n++)saveNote(db,{bot:"b2",place:"direct:b2",text:`s${n}`,at:1_000_000+n});
     const stepped:number[]=[];
     const big=readPinned(db,"b1",["direct:b1"],10_000_000),small=readPinned(db,"b2",["direct:b2"],10_000_000);
+    index.close();
     stepped.push(big.loaded.length,small.loaded.length);
     expect({stepped,newest:big.loaded[0]?.text,oldest:big.loaded.at(-1)?.text,last:big.lines.at(-1),older:big.older===true,smallLast:small.lines.at(-1)?.includes("s0"),smallOlder:small.older===true,failed:[big.failed===true,small.failed===true]})
       .toEqual({stepped:[PINNED_SCAN_MAX,10],newest:`k${PINNED_SCAN_MAX+extra-1}`,oldest:`k${extra}`,last:"(older saved notes not loaded here; search memory to read them)",older:true,smallLast:true,smallOlder:false,failed:[false,false]});

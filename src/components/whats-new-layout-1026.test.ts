@@ -36,7 +36,7 @@ describe("q1026-wnlayout: 1.0.26's What's new in the house layout", () => {
     expect(tiles.match(/data-whats-new-tile=/g)?.length).toBe(6);
   });
 
-  it.each(["1.0.26", "1.0.27", "1.0.28"])("sends every %s tile and the hero button somewhere in the app", (version) => {
+  it.each(["1.0.26", "1.0.27", "1.0.28", "1.0.29"])("sends every %s tile and the hero button somewhere in the app", (version) => {
     const page = whatsNewContent(version)!;
     for (const action of [page.hero.action, ...page.tiles.map((tile) => tile.action)]) {
       const dispatch = vi.fn();

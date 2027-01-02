@@ -3,10 +3,10 @@
 import { createHash } from "node:crypto";
 import { digestSpans, phraseDigest } from "./forgotten-phrases.ts";
 import { lineKeyed } from "./line-keys.ts";
-import { foldWords, matchesInsideLine, maskSpans, NO_SPACE } from "./forget-match.ts";
+import { foldWords, matchesInsideLine, maskSpans, messageSpans, NO_SPACE } from "./forget-match.ts";
 
 type Word = { value: string; line: number; start: number; end: number; entry: number };
-const list = /^\s*(?:[-*+]|\d+[.)])\s+/;
+const list = /^\s*(?:[-*+]|\d{1,3}[.)])\s+/;
 const heading = /^\s*(?:#{1,6}(?:\s|$)|```|~~~)/;
 function words(lines: string[]): Word[] {
   const result: Word[] = [];
@@ -61,10 +61,10 @@ export function recordLines(keys: ReadonlySet<string>) {
     return m ? [{ units: Number(m[1]), digest: m[2]! }] : [];
   });
   const sequences = sequenceMatches(keys);
-  const seen = new Map<string, Range[]>();
+  const seen = new Map<string, (readonly [number, number])[]>();
   let previous: string[] | undefined;
   const formatted = new Map<number, Range[]>();
-  function ranges(line: string, i: number, lines: string[]): Range[] {
+  function ranges(line: string, i: number, lines: string[]): (readonly [number, number])[] {
     if (previous !== lines) {
       previous = lines;
       formatted.clear();
@@ -77,7 +77,7 @@ export function recordLines(keys: ReadonlySet<string>) {
     }
     let hits = seen.get(line);
     if (!hits) {
-      hits = lineKeyed(line,keys) ? [[0,Buffer.byteLength(line)]] : digestSpans(quotes,line,"record");
+      hits = lineKeyed(line,keys) ? [[0,Buffer.byteLength(line)]] : messageSpans(line, value => digestSpans(quotes,value,"record"));
       if (line.length <= 256 && seen.size < 4096) seen.set(line,hits);
     }
     const extra = formatted.get(i);

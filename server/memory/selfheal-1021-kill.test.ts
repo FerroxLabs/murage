@@ -77,11 +77,12 @@ const stuckReceipts = () => (database().prepare("SELECT bundle_id FROM memory_di
   + "JOIN memory_records m ON m.id=json_extract(j.value,'$.id') AND m.version=json_extract(j.value,'$.version') WHERE m.state<>'active') ORDER BY bundle_id").all() as Array<{ bundle_id: string }>).map(row => row.bundle_id);
 
 const KILL_PRELOAD = pathToFileURL(join(import.meta.dirname, "..", "testing", "selfheal-kill-point-preload.mjs")).href;
+const IDLE_PRELOAD = new URL("../testing/idle-load-preload.mjs", import.meta.url).href;
 type KillPoint = "before-commit" | "half-written" | "before-rename";
 /** The real server started with one kill point armed, and SIGKILL from here once it reports standing there. Returns what it was writing. */
 async function killServerAt(point: KillPoint, home: string, env: Record<string, string>): Promise<{ file: string; run: Run }> {
   const run = startServer(home, await freePortBlock([0, 1], 19_871, 200), {
-    ...env, NODE_OPTIONS: `--import=${KILL_PRELOAD}`, SELFHEAL_KILL_AT: point, SELFHEAL_KILL_NOTE: repairsFile(), SELFHEAL_KILL_KEY: SELFHEAL_1021,
+    ...env, NODE_OPTIONS: `${env.NODE_OPTIONS} --import=${KILL_PRELOAD}`, SELFHEAL_KILL_AT: point, SELFHEAL_KILL_NOTE: repairsFile(), SELFHEAL_KILL_KEY: SELFHEAL_1021,
     // the self-heal's compare-and-set of one receipt's lists (selfheal-1021.ts healReceiptsSlice)
     SELFHEAL_KILL_WRITE: "UPDATE memory_disclosures SET record_versions=?,source_versions=? WHERE rowid=?",
   });
@@ -125,7 +126,7 @@ it("H4 kill -9 of the real server inside a slice's transaction, then mid-write o
   expect(keptState.receipts).toBeGreaterThan(0);
   expect(keptState.receiptsEnd - keptState.receipts).toBe(names.length - 1);
   closeDatabase();
-  const home = dirname(DATA_DIR), env = { MURAGE_DATA_DIR: DATA_DIR };
+  const home = dirname(DATA_DIR), env = { MURAGE_DATA_DIR: DATA_DIR, NODE_OPTIONS: `--import=${IDLE_PRELOAD}` };
   // the real server's roster is the fixture's (bots a and b on their threads): a start with no bots would end their receipts as removed
   if (!existsSync(join(DATA_DIR, "config.json"))) writeFileSync(join(DATA_DIR, "config.json"), JSON.stringify({ instances: {} }));
   writeFileSync(join(DATA_DIR, "bots.json"), JSON.stringify(roster.bots.map(bot => ({ ...bot, name: `Fixture bot ${bot.id}`, tasks: [] }))));

@@ -16,25 +16,30 @@ export function sourceFiles(dir) {
 export function walk(node, fn) { fn(node); ts.forEachChild(node, child=>walk(child,fn)); }
 export const classifiers = new Set(['fluxResponseDecision','acpRefusal','cliFluxBudget','claudeRefusal','cliRefusal']);
 export function isDecode(n) { return ts.isCallExpression(n) && (n.expression.getText()==='JSON.parse' || ts.isPropertyAccessExpression(n.expression) && n.expression.name.text==='json'); }
-export function fetchAliases(ast) {
+export function fetchAliases(ast, observe) {
  const aliases=new Set(['fetch','fetchImpl','fetcher']);
+ const variables=[];
  walk(ast,n=>{
+  observe?.(n);
   if(ts.isImportDeclaration(n)&&/^(?:node:)?https?$/.test(n.moduleSpecifier.text)) {
    if(n.importClause?.name)aliases.add(n.importClause.name.text+'.request');
    const bindings=n.importClause?.namedBindings;
    if(bindings&&ts.isNamespaceImport(bindings))aliases.add(bindings.name.text+'.request');
    if(bindings&&ts.isNamedImports(bindings))for(const e of bindings.elements)if((e.propertyName??e.name).text==='request')aliases.add(e.name.text);
   }
+  if(ts.isVariableDeclaration(n)&&ts.isIdentifier(n.name)&&n.initializer)variables.push(n);
  });
  // Follow aliases to a fixed point, including injected defaults and properties.
- for(let changed=true;changed;) { changed=false; walk(ast,n=>{
-  if(ts.isVariableDeclaration(n)&&ts.isIdentifier(n.name)&&n.initializer && !aliases.has(n.name.text)) {
+ for(let changed=true;changed;) {
+  changed=false;
+  for(const n of variables) {
+   if(aliases.has(n.name.text))continue;
    const x=n.initializer;
    if(aliases.has(x.getText()) || ts.isPropertyAccessExpression(x)&&/^(fetch|fetchImpl|fetcher)$/.test(x.name.text)
     || ts.isBinaryExpression(x)&&[x.left,x.right].some(v=>aliases.has(v.getText()))
     || ts.isConditionalExpression(x)&&[x.whenTrue,x.whenFalse].some(v=>aliases.has(v.getText()))) {aliases.add(n.name.text);changed=true;}
   }
- }); }
+ }
  return aliases;
 }
 export function isFetch(n, aliases) { return ts.isCallExpression(n) && (aliases.has(n.expression.getText()) || /^(?:http|https|transport)\.request$/.test(n.expression.getText()) || ts.isPropertyAccessExpression(n.expression)&&/^(fetch|fetchImpl|fetcher|#fetch)$/.test(n.expression.name.text)); }
@@ -48,6 +53,17 @@ function nextStatement(n) {
   if(ts.isBlock(current.parent)&&ts.isTryStatement(current.parent.parent)&&current.parent.parent.tryBlock===current.parent){current=current.parent.parent;continue;}
   return undefined;
  }
+}
+function classifiesTextOnlySend(n) {
+ const returned=n.parent, block=returned.parent, callback=block.parent;
+ if(!ts.isReturnStatement(returned)||!ts.isBlock(block)||block.statements.length!==2
+  ||block.statements[0].getText()!=='check?.();'||!ts.isArrowFunction(callback)||!named(callback.parent,'gate.send'))return false;
+ const awaited=callback.parent.parent, assignment=awaited.parent;
+ if(!ts.isAwaitExpression(awaited)||!ts.isBinaryExpression(assignment)||assignment.operatorToken.kind!==ts.SyntaxKind.EqualsToken
+  ||assignment.left.getText()!=='response')return false;
+ const next=nextStatement(assignment);
+ return !!next&&ts.isVariableStatement(next)&&next.declarationList.declarations.length===1
+  &&next.declarationList.declarations[0].initializer?.getText()==='await inspectFluxResponse(response, toFlux, signal, true)';
 }
 function classifiesLearningSend(n) {
  const first=statement(n),block=first.parent,callback=block.parent;
@@ -76,17 +92,17 @@ function scan(file,source) {
  const exempt=exemptions[file];
  const pinned=exempt && createHash('sha256').update(source).digest('hex')===(typeof exempt==='string'?exempt:exempt.sha256);
  if(exempt&&!pinned)errors.push('NON-MODEL DESTINATION NEEDS REVIEW '+file);
- let sharedRouteImport=false;
- walk(ast,n=>{
+ let sharedRouteImport=false, sharedRouteUsed=false;
+ const bindings=new Map();
+ const aliases=fetchAliases(ast,n=>{
   if(ts.isImportDeclaration(n)&&resolve(base,dirname(file),n.moduleSpecifier.text)===join(base,'shared/flux-route.ts')) {
    const entries=n.importClause?.namedBindings;
    if(entries&&ts.isNamedImports(entries))sharedRouteImport ||= entries.elements.some(e=>e.name.text==='fluxRouteFor'&&(e.propertyName??e.name).text==='fluxRouteFor');
   }
+  if(ts.isVariableDeclaration(n)&&n.initializer)bindings.set(n.name.getText(),n.initializer);
+  sharedRouteUsed ||= named(n,'fluxRouteFor');
  });
- if(file!=='shared/flux-route.ts'&&contains(ast,'fluxRouteFor')&&!sharedRouteImport)errors.push('UNROUTED '+file+':not the shared fluxRouteFor');
- const aliases=fetchAliases(ast);
- const bindings=new Map();
- walk(ast,n=>{if(ts.isVariableDeclaration(n)&&n.initializer)bindings.set(n.name.getText(),n.initializer);});
+ if(file!=='shared/flux-route.ts'&&sharedRouteUsed&&!sharedRouteImport)errors.push('UNROUTED '+file+':not the shared fluxRouteFor');
  function routeDecision(n,seen=new Set()) {
   if(!n)return false;
   if(ts.isParenthesizedExpression(n))return routeDecision(n.expression,seen);
@@ -104,7 +120,8 @@ function scan(file,source) {
    if(!route)errors.push('UNROUTED '+key);
    // Conversation HTTP paths classify before any status/recovery branch.
    if(file.startsWith('server/drivers/')||file==='server/memory/extract.ts') {
-    const guarded=file==='server/memory/extract.ts'?classifiesLearningSend(n):contains(nextStatement(n),'inspectFluxResponse');
+    const guarded=file==='server/memory/extract.ts'?classifiesLearningSend(n)
+     :file==='server/drivers/http-text-only.ts'?classifiesTextOnlySend(n):contains(nextStatement(n),'inspectFluxResponse');
     add(n,'Flux-capable HTTP',guarded,n.expression.getText());
     if(!guarded)errors.push('UNCLASSIFIED '+key);
    }

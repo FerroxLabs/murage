@@ -5,7 +5,7 @@ import { isTerminal as isFluxTerminal } from "../../shared/flux-busyloop.ts";
 import { ExtractionReplyError, extractionOutcomes, type ExtractionDeferral, type ExtractionFailureReason } from "./extraction-outcomes.ts";
 import { recordCounter, type ExtractionSettlement } from "../health/counters.ts";
 import { gateCandidates } from "./candidate-gate.ts";
-import { fluxCallHeaders, isFluxUrl } from "../flux-memory-headers.ts";
+import { checkFluxPageReply, fluxCallHeaders, fluxPageFor, isFluxUrl } from "../flux-memory-headers.ts";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, randomUUID } from "node:crypto";
 import { DEFAULT_MEMORY_EVOLUTION_POLICY, readMemoryEvolutionPolicy, type MemoryEvolutionPolicy } from "./evolution-policy.ts";
@@ -18,6 +18,7 @@ import { memoryState } from "./repository.ts";
 import { awaitWriterGate, isDatabaseBusy } from "../db-busy.ts";
 import type { DatabaseSync } from "node:sqlite";
 import { MemorySendFenced, isMemorySendFenced, logFencedDrop } from "./learning-send-fence.ts";
+import { LearningAttempt, learningHttpTimeout, LOCAL_LEARNING_TIMEOUT_MS } from "./learning-pause.ts";
 import { gatePasses, droppedUnsent, type LearningGate } from "./learning-send.ts";
 import { authorizeFluxDispatch } from "../flux-start-gate.ts";
 /** The one gate of a learning call (learning-send.ts); the transport calls `send` at its physical write. */
@@ -36,6 +37,7 @@ export interface MemoryExtractionDispatch { cwd?:string; policyRevision:string; 
   /** Whether this slice was already cut off on `model` at this cap: a refused pin's fallback to it is then not sent (extractor-connections.ts pinnedCall). */
   armMarked?:(model:string)=>boolean }
 export type TextOnlyExtractor=((text:string,maximumOutputTokens:number,signal:AbortSignal,dispatch?:MemoryExtractionDispatch)=>Promise<string>) & {
+  learningPauseConnection?:string; localEngine?:boolean;
   learningConnection?:string; learningModel?:()=>string|undefined; reviewOnly?:boolean;
   /** Told when a reply that arrived could not be used, for a resolver that needs to know which model gave it. */
   pinReplyUnusable?:(error:unknown,signal:AbortSignal)=>void;
@@ -133,22 +135,22 @@ function settleFencedAtNothing(call:()=>Promise<string>,gate?:LearningGate):Prom
 /** The output cap of one learning extraction call (max_tokens). */
 export const EXTRACTION_OUTPUT_CAP=2000;
 export const CONTINUITY_OUTPUT_CAP=3000;
-/** A CLI start-up is slower than an HTTP call: the run bound (270 s) applies, not the 60 s request timeout. */
+/** A CLI start-up is slower than an HTTP call: the run bound (270 s) applies, not the HTTP request timeout. */
 export const CONTINUITY_REQUEST_TIMEOUT_MS=270_000;
 export async function requestMemoryInference(input:Parameters<typeof requestMemoryExtraction>[0],text:string,maximumOutputTokens:number,signal:AbortSignal,dispatch:MemoryExtractionDispatch):Promise<string>{
   return requestMemoryTransport(input,text,maximumOutputTokens,signal,dispatch.messages,dispatch.purpose==="reflection"?8000:dispatch.purpose==="continuity"?CONTINUITY_OUTPUT_CAP:2000,dispatch.fence);
 }
 /** A background call to Flux: capture off, inject off, x-flux-memory-app murage (flux-memory-headers.ts decides). Other endpoints get none. */
-export function extractionFluxHeaders(url: URL): Record<string, string> {
-  return fluxRouteFor(url).routed ? fluxCallHeaders("memory-extraction") : {};
+export function extractionFluxHeaders(url: URL, model?: string): Record<string, string> {
+  return fluxRouteFor(url).routed ? fluxCallHeaders("memory-extraction", {model}) : {};
 }
 async function requestMemoryTransport(input:Parameters<typeof requestMemoryExtraction>[0],text:string,maximumOutputTokens:number,signal:AbortSignal,messages:ReadonlyArray<Readonly<{role:string;content:string}>>|undefined,outputCap:number,gate?:LearningGate):Promise<string>{
   if(!text.trim()||Buffer.byteLength(text)>65536||!Number.isSafeInteger(maximumOutputTokens)||maximumOutputTokens<1||maximumOutputTokens>outputCap)throw new Error("MEMORY_EXTRACTION_LIMIT");
   if(!input.apiKey||!input.model)throw new Error("MEMORY_EXTRACTOR_UNAVAILABLE");
   const url=new URL(`${input.url.replace(/\/+$/,"")}/chat/completions`);
   if(!["http:","https:"].includes(url.protocol)||url.username||url.password)throw new Error("MEMORY_EXTRACTOR_UNAVAILABLE");
-  const init:RequestInit={method:"POST",redirect:"error",signal:AbortSignal.any([signal,AbortSignal.timeout(60000)]),
-    headers:{"content-type":"application/json",authorization:`Bearer ${input.apiKey}`,...extractionFluxHeaders(url)},
+  const init:RequestInit={method:"POST",redirect:"error",signal:AbortSignal.any([signal,AbortSignal.timeout(learningHttpTimeout(url,LOCAL_LEARNING_TIMEOUT_MS))]),
+    headers:{"content-type":"application/json",authorization:`Bearer ${input.apiKey}`,...extractionFluxHeaders(url,input.model)},
     body:JSON.stringify({model:input.model,messages:messages??memoryExtractionMessages(text),max_tokens:maximumOutputTokens,stream:false,...input.provider?{provider:input.provider}:{}})};
   // the one release per physical fetch (r8 §1): checked and released under the write lock, the fetch started before COMMIT, no await between.
   // No gate, no send (r6 §0/§4, no exemption): a call that arrives without its gate is refused here and nothing leaves; it settles unsent.
@@ -157,6 +159,7 @@ async function requestMemoryTransport(input:Parameters<typeof requestMemoryExtra
   let response=await gate.send(()=>{const response=fetch(fluxRouteFor(url).requestUrl,init);if(isFluxUrl(url))notifyLearningFluxSend();return response;});
   const fluxResponse=await inspectFluxResponse(response, fluxRouteFor(url).routed, init.signal ?? undefined, true);
   if(fluxResponse.decision && fluxResponse.decision.action!=="PASS")throw Object.assign(new ExtractionReplyError("MEMORY_EXTRACTION_REQUEST_FAILED",isFluxTerminal(fluxResponse.decision)?"refusal":"transport-error"),{status:response.status,fluxDecision:fluxResponse.decision});
+  if (isFluxUrl(url)) checkFluxPageReply(response, fluxPageFor(input.model));
   if(fluxResponse.rawBody!==undefined&&response.body)response=new Response(fluxResponse.rawBody,{status:response.status,headers:{"content-length":String(fluxResponse.bytes)}});
   if(!response.ok||!response.body){await response.body?.cancel();throw Object.assign(new Error("MEMORY_EXTRACTION_REQUEST_FAILED"),{status:response.status});}
   const declared=Number(response.headers.get("content-length"));
@@ -254,16 +257,20 @@ export async function extractCandidates(text: string, extractor: TextOnlyExtract
   if(marked(arm))return {status:"deferred" as const,reason:"extraction-cut-off",candidates:[],noReply:true as const,cutOff:{arm,limit:EXTRACTION_OUTPUT_CAP}};
   const messages=Object.freeze(memoryExtractionMessages(options.shown??text,policy,options.context).map(message=>Object.freeze(message)));
   const dispatch=Object.freeze({policyRevision:policy.revision,messages,...(options.fence?{fence:options.fence}:{}),...(options.cutOff?.length?{armMarked:(model:string)=>marked(extractionArm(extractor,model))}:{})});
-  const {reserved,output,settle,finish,handle}=reserveExtraction(messages,EXTRACTION_OUTPUT_CAP,record);
-  if(reserved!==true)return defer(reserved);
+  const attempt=new LearningAttempt(extractor.learningPauseConnection??extractor.learningConnection,options.fence);
+  const {reserved,output,settle,finish,handle}=reserveExtraction(messages,EXTRACTION_OUTPUT_CAP,record,"extraction",undefined,attempt);
+  if(reserved!==true)return defer(reserved,attempt.retryAfter);
   learningSlot.inFlight=true;
   extractionOutcomes.admitted(outcomes);
+  const requestSignal=attempt.start(signal,extractor.localEngine?LOCAL_LEARNING_TIMEOUT_MS:undefined);
+  let outcome:LearningOutcome="cancelled";
   try {
-    const raw=await usageObserver.run({settle,handle},()=>settleFencedAtNothing(()=>extractor(options.shown??text,output,AbortSignal.any([signal,AbortSignal.timeout(60000)]),dispatch),options.fence));
+    const raw=await usageObserver.run({settle,handle},()=>settleFencedAtNothing(()=>extractor(options.shown??text,output,requestSignal,dispatch),options.fence));
     // keep-grounded: one unusable candidate costs only itself, never the whole slice (and its three paid attempts)
     // the quality gate: what it drops is never grounded, written or carded, and is counted, not retried
     const {kept:candidates,dropped}=gateCandidates(parseMemoryExtractionCandidates(text,raw,"keep-grounded"));
     extractionOutcomes.gated(outcomes,dropped);
+    outcome="success";
     extractionOutcomes.completed(outcomes);
     return {status:"complete" as const,candidates,evolutionPolicyRevision:policy.revision};
   } catch(error) {
@@ -276,6 +283,8 @@ export async function extractCandidates(text: string, extractor: TextOnlyExtract
     if((error as {fallbackMarked?:unknown}|null)?.fallbackMarked===true){extractionOutcomes.settled(outcomes,"cancelled");return {status:"deferred" as const,reason:"extraction-cut-off",candidates:[],noReply:true as const,cutOff:{arm:called,limit:EXTRACTION_OUTPUT_CAP}};}
     // The reason code only (never the reply or the source): a slice that keeps failing says why in the log.
     const reason=extractionFailureReason(error);
+    const timeout=learningTimeout(error,requestSignal);
+    outcome=learningFailure(error,requestSignal,attempt);
     extractor.pinReplyUnusable?.(error,signal);
     extractionOutcomes.unusable(outcomes,reason);
     // Health counts the same settlement in the transport-independent contract (HTTP and CLI alike): a call the caller
@@ -283,11 +292,14 @@ export async function extractCandidates(text: string, extractor: TextOnlyExtract
     const health=extractionHealthOutcome(error,signal.aborted);
     extractionOutcomes.settled(outcomes,health.outcome,health.code);
     try{console.warn(`[memory] extraction attempt unusable: ${extractionFailureCode(error)} reason=${reason} extractor=${outcomes.extractor} engine=${outcomes.engine} model=${outcomes.model}`);}catch{/* logging is best effort */}
+    if(timeout&&outcome==="failure")return {status:"deferred" as const,reason:"learning-timeout",candidates:[],retryAfter:Date.now()+3_600_000,failure:reason};
     // Nothing reached the provider: the slice did nothing wrong, so the commit gives this attempt back.
     if(reason==="network"&&!signal.aborted)return {status:"deferred" as const,reason:"extractor-unreachable",candidates:[],retryAfter:outcomes.networkRetryAt,noReply:true as const,failure:reason};
-    return {status:"deferred" as const,reason:"extraction-incomplete",candidates:[],retryAfter:outcomes.retryAt>Date.now()?outcomes.retryAt:undefined,failure:reason,...reason==="cut-off"&&!signal.aborted?{cutOff:{arm:called,limit:EXTRACTION_OUTPUT_CAP}}:{}};
+    const interrupted=reason==="transport-error"&&outcome!=="success";
+    return {status:"deferred" as const,reason:"extraction-incomplete",candidates:[],retryAfter:outcomes.retryAt>Date.now()?outcomes.retryAt:undefined,failure:reason,
+      ...interrupted?{interrupted:true}:{},...reason==="cut-off"&&!signal.aborted?{cutOff:{arm:called,limit:EXTRACTION_OUTPUT_CAP}}:{}};
   }
-  finally{try{finish();}finally{releaseInferenceSlot(learningSlot);}}
+  finally{try{finish();attempt.finish(outcome);}finally{releaseInferenceSlot(learningSlot);}}
 }
 
 /** Continuity (PIP) request context: host-owned, never from model output. */
@@ -301,6 +313,15 @@ export interface ReservationHandle{id?:string;ledgerId:string;monthLedgerId:stri
 /** Durable evidence independent of the reflection attempt's lifetime. */
 export interface RetryRecord { boot:string; ledgerId:string; tokens:{input:number;output:number}; usage:{prompt_tokens?:number;completion_tokens?:number};estimated?:true }
 const retryRecordSchema=z.object({boot:z.string().min(1),ledgerId:z.string().min(1),tokens:z.object({input:z.number().finite().nonnegative(),output:z.number().finite().nonnegative()}),usage:z.object({prompt_tokens:z.number().finite().nonnegative().optional(),completion_tokens:z.number().finite().nonnegative().optional()}),estimated:z.literal(true).optional()});
+/** The reservation covers the retry. A concurrent job must also fit the first launch. */
+function withLiveRetries(month:MonthSpendRow){
+  let {input,output}=month;
+  for(const record of Object.values(month.retryRecords??{})){
+    input+=record.usage.prompt_tokens??record.tokens.input;
+    output+=record.usage.completion_tokens??record.tokens.output;
+  }
+  return {input,output};
+}
 export function journalMemoryRetry(usage?:MemoryUsageReport):boolean {
   const handle=usageObserver.getStore()?.handle;
   if(!handle?.id||database().isTransaction)return false;
@@ -310,6 +331,7 @@ export function journalMemoryRetry(usage?:MemoryUsageReport):boolean {
     const month=registerBusyloopPayloadSite("read", JSON.parse(String(row.intent))) as MonthSpendRow;
     if(Object.keys(month.retryRecords??{}).length>=UNSEEN_EXCESS_CALLS)return false;
     (month.retryRecords??={})[handle.id!]={boot:RESERVATION_BOOT,ledgerId:handle.ledgerId,tokens:handle.tokens,usage:{prompt_tokens:usage?.prompt_tokens,completion_tokens:usage?.completion_tokens},...(usage?.estimatedRuns?{estimated:true as const}:{})};
+    if(unseenExcessCalls(month).inFlight>1&&!ceilingAdmits(readMemoryLearning(db).ceiling,withLiveRetries(month),{input:0,output:0}))return false;
     db.prepare("UPDATE memory_scope_bindings SET intent=? WHERE id=?").run(JSON.stringify(month),handle.monthLedgerId);
     return true;
   },{op:"learning-retry-journal"});}catch{return false;}
@@ -375,7 +397,7 @@ const SETTLE_RETRY_MS=[100,250,500,1000,2000,5000,10000,30000];
  * call holds learningSlot, Continuity holds continuitySlot), so the row can pass the ceiling by at most the sum of those two calls'
  * positive excesses (reported minus reserved). Missing reports from interrupted requests keep the full reservation.
  * Malformed replies and retries with unknown excess still consume the extra safety allowance. */
-export function reserveExtraction(messages:ReadonlyArray<Readonly<{role:string;content:string}>>,requestedOutput=2000,record?:ReservationRecord,purpose:"extraction"|"grounding"|"reflection"|"evaluation"|"continuity"="extraction",continuity?:ContinuityContext){
+export function reserveExtraction(messages:ReadonlyArray<Readonly<{role:string;content:string}>>,requestedOutput=2000,record?:ReservationRecord,purpose:"extraction"|"grounding"|"reflection"|"evaluation"|"continuity"="extraction",continuity?:ContinuityContext,attempt?:LearningAttempt){
   const bytes=Buffer.byteLength(JSON.stringify(messages));
   const input=learningInputReserve(messages);
   let output=requestedOutput;
@@ -402,6 +424,7 @@ export function reserveExtraction(messages:ReadonlyArray<Readonly<{role:string;c
     reconcileDeadRetries(db,spend);
     if(monthRow)db.prepare("UPDATE memory_scope_bindings SET intent=? WHERE id=?").run(JSON.stringify(spend),monthLedgerId);
     if(!ceilingAdmits(settings.ceiling,{input:Number(spend.input)||0,output:Number(spend.output)||0},{input,output}))return "spend-ceiling";
+    if(!ceilingAdmits(settings.ceiling,withLiveRetries(spend),{input,output}))return "extractor-busy";
     const unseen=pendingExcess(spend);
     if(unseen.settled>=UNSEEN_EXCESS_CALLS)return isContinuity?"unseen-calls":"spend-ceiling";
     if(unseen.inFlight+unseen.settled>=UNSEEN_EXCESS_CALLS)return "extractor-busy";
@@ -412,6 +435,7 @@ export function reserveExtraction(messages:ReadonlyArray<Readonly<{role:string;c
     if(output<1)return "budget-exhausted";
     if(budget.calls>=settings.callsPerMinute)return isContinuity?"call-pace":"budget-exhausted";
     if(isContinuity&&(budget.bytes??0)+bytes>CONTINUITY_DAILY_INPUT_BYTES)return "daily-bytes";
+    if(attempt&&!attempt.admit(db,scope))return "learning-wait";
     budget.input+=input;budget.output+=output;budget.calls++;
     if(isContinuity)budget.bytes=(budget.bytes??0)+bytes;
     const upsert=db.prepare("INSERT INTO memory_scope_bindings VALUES(?,?,'system',?,0,'granted',?) ON CONFLICT(id) DO UPDATE SET intent=excluded.intent");
@@ -502,12 +526,16 @@ export async function groundMemoryClaim(input:MemoryGroundingInput,extractor:Tex
   if(signal.aborted||learningSlot.inFlight||outcomes.networkRetryAt>Date.now())return {supported:false,reason:"grounding-busy-or-cancelled"};
   if(Buffer.byteLength(JSON.stringify(input))>65536)return {supported:false,reason:"grounding-input-limit"};
   if(!gatePasses(fence)){logFencedDrop("grounding",fence?.cause);return {supported:false,reason:"grounding-fenced"};}
-  const {reserved,output,settle,finish,handle}=reserveExtraction(memoryGroundingMessages(input),64,record,"grounding");
+  const attempt=new LearningAttempt(extractor.learningPauseConnection??extractor.learningConnection,fence);
+  const {reserved,output,settle,finish,handle}=reserveExtraction(memoryGroundingMessages(input),64,record,"grounding",undefined,attempt);
   if(reserved!==true)return {supported:false,reason:reserved};
   learningSlot.inFlight=true;
+  const requestSignal=attempt.start(signal,extractor.localEngine?LOCAL_LEARNING_TIMEOUT_MS:undefined);
+  let outcome:LearningOutcome="cancelled";
   try{
-    const raw=await usageObserver.run({settle,handle},()=>settleFencedAtNothing(()=>extractor.ground!(input,output,AbortSignal.any([signal,AbortSignal.timeout(60000)]),fence),fence));
+    const raw=await usageObserver.run({settle,handle},()=>settleFencedAtNothing(()=>extractor.ground!(input,output,requestSignal,fence),fence));
     const result=z.object({supported:z.boolean(),updates:z.boolean().optional()}).strict().parse(extractionJson(raw));
+    outcome="success";
     const entailed=result.supported&&!signal.aborted;
     if(input.previousClaim===undefined)return {supported:entailed,reason:result.supported?"source-entailment":"unsupported-claim"};
     // with previousClaim, `supported` keeps its meaning for every caller (entailed AND an explicit update); `entailed` alone is the support check
@@ -515,17 +543,36 @@ export async function groundMemoryClaim(input:MemoryGroundingInput,extractor:Tex
     return {supported:updates,reason:updates?"source-entailment":"unsupported-claim",entailed};
   }catch(error){
     if(droppedUnsent(error,fence)){logFencedDrop("grounding",fence?.cause);return {supported:false,reason:"grounding-fenced"};}
+    outcome=learningFailure(error,requestSignal,attempt);
     const label=signal.aborted?"cancelled":extractionFailureReason(error);
     extractor.pinReplyUnusable?.(error,signal);
     if(label==="network")extractionOutcomes.networkFailed(outcomes);
     try{console.warn(`[memory] support check unfinished: reason=${label}`);}catch{/* logging is best effort */}
+    if(outcome==="failure"&&learningTimeout(error,requestSignal))return {supported:false,reason:"learning-timeout"};
+    // A gateway error can follow a paid call. Pause the slice without replaying this check.
+    if(record&&outcome==="failure"&&(label==="network"||Number((error as {status?:number})?.status)>=500))return {supported:false,reason:"learning-unreachable"};
     return {supported:false,reason:"grounding-incomplete"};
   }
-  finally{try{finish();}finally{releaseInferenceSlot(learningSlot);}}
+  finally{try{finish();attempt.finish(outcome);}finally{releaseInferenceSlot(learningSlot);}}
 }
 
 /** Objective evaluation parses candidates without activating canonical memory. */
 export type MemoryExtractionCandidate=z.infer<typeof extractedCandidate>&{startByte:number;endByte:number};
+type LearningOutcome="failure"|"success"|"cancelled";
+function learningTimeout(error:unknown,signal:AbortSignal){
+  return (error as {status?:number})?.status===524||(error as Error)?.name==="TimeoutError"||signal.reason?.name==="TimeoutError";
+}
+function learningFailure(error:unknown,signal:AbortSignal,attempt:LearningAttempt):LearningOutcome{
+  if(attempt.cancel.signal.aborted||signal.aborted&&signal.reason?.name!=="TimeoutError")return "cancelled";
+  const failure=error as {status?:number;code?:string;cause?:{code?:string};fluxDecision?:{reason:string;action:string}};
+  const status=Number(failure?.status);
+  if(failure?.fluxDecision?.action==="STOP")return "success";
+  if(status===200&&failure?.fluxDecision?.reason==="unknownLimit")return "failure";
+  const code=failure?.cause?.code??failure?.code;
+  return status>=500&&status<600||learningTimeout(error,signal)||isNetworkFailure(error)||extractionFailureReason(error)==="cut-off"
+    ||code==="ECONNRESET"||code==="EPIPE"||typeof code==="string"&&code.startsWith("UND_ERR_")||error instanceof TypeError&&["fetch failed","terminated"].includes(error.message)
+    ?"failure":status>0||error instanceof ExtractionReplyError||error instanceof z.ZodError?"success":"cancelled";
+}
 const NETWORK_CODES=new Set(["ETIMEDOUT","ENOTFOUND","EAI_AGAIN","ECONNREFUSED","ENETUNREACH","EHOSTUNREACH","EHOSTDOWN","ENETDOWN","EADDRNOTAVAIL","UND_ERR_CONNECT_TIMEOUT"]);
 /** The request never reached the provider: connect failed. Read from the error's code, its cause chain and an AggregateError's members; an HTTP
  *  status, a reply or a reset after sending is never this, so a slice that makes a provider fail keeps counting. */
@@ -583,7 +630,7 @@ function extractionJson(raw:string):unknown{
   try{return registerBusyloopPayloadSite("read", JSON.parse(trimmed));}catch{/* a fenced answer, below */}
   const fenced=/^```[A-Za-z]*[ \t]*\r?\n([\s\S]*?)\r?\n?```$/.exec(trimmed);
   if(fenced){try{return registerBusyloopPayloadSite("read", JSON.parse(fenced[1]!));}catch{/* not JSON inside either */}}
-  throw new Error("MEMORY_EXTRACTION_NOT_JSON");
+  throw new ExtractionReplyError("MEMORY_EXTRACTION_NOT_JSON","not-json");
 }
 /** Where `quote` sits in the source, by its own bytes. A quote found more than once takes the occurrence nearest the model's hint;
  * one that is not in the source has no span (null), so nothing is ever grounded on words the source does not contain. */
@@ -644,11 +691,12 @@ export async function withMemoryInferenceLease<T>(callback:(lease:MemoryInferenc
       // no empty default gate: every learning caller builds its own over the words it read (r8 step 2)
       const sendFence=fence;
       if(!gatePasses(sendFence)){logFencedDrop(purpose,sendFence?.cause);return refuse("memory-changed");}
-      const {reserved,output,settle,finish,handle}=reserveExtraction(frozenMessages,maximumOutputTokens,observer?(db,charge)=>observer.charged(db,{...charge,purpose}):undefined,purpose,context);
+      const attempt=new LearningAttempt(extractor.learningPauseConnection??extractor.learningConnection,sendFence);
+      const {reserved,output,settle,finish,handle}=reserveExtraction(frozenMessages,maximumOutputTokens,observer?(db,charge)=>observer.charged(db,{...charge,purpose}):undefined,purpose,context,attempt);
       if(reserved!==true)return refuse(reserved);
       requestBusy=true;
       const dispatch=Object.freeze({policyRevision,messages:frozenMessages,purpose,...(sendFence?{fence:sendFence}:{})});
-      const requestSignal=AbortSignal.any([signal,leaseAbort.signal,AbortSignal.timeout(purpose==="continuity"?CONTINUITY_REQUEST_TIMEOUT_MS:60000)]);
+      const requestSignal=attempt.start(AbortSignal.any([signal,leaseAbort.signal]),purpose==="continuity"?CONTINUITY_REQUEST_TIMEOUT_MS:extractor.localEngine?LOCAL_LEARNING_TIMEOUT_MS:undefined);
       let transport:Promise<string>;
       try{transport=Promise.resolve(usageObserver.run({settle,handle},()=>settleFencedAtNothing(()=>extractor(text,output,requestSignal,dispatch),sendFence)));}catch(error){transport=Promise.reject(error);}
       void transport.catch(error=>{if(isMemorySendFenced(error))logFencedDrop(purpose,sendFence?.cause);});
@@ -660,7 +708,15 @@ export async function withMemoryInferenceLease<T>(callback:(lease:MemoryInferenc
       const operation=new Promise<MemoryInferenceResult>((resolve,reject)=>{
         const aborted=()=>reject(requestSignal.reason??new Error("MEMORY_INFERENCE_CANCELLED"));
         if(purpose!=="continuity"){if(requestSignal.aborted)aborted();else requestSignal.addEventListener("abort",aborted,{once:true});}
-        void transport.then(raw=>{requestSignal.removeEventListener("abort",aborted);resolve({status:"complete",text:raw});},error=>{requestSignal.removeEventListener("abort",aborted);reject(error);});
+        void transport.then(raw=>{
+          requestSignal.removeEventListener("abort",aborted);
+          attempt.finish(requestSignal.aborted?learningFailure(requestSignal.reason,requestSignal,attempt):attempt.interrupted?"failure":"success");
+          resolve({status:"complete",text:raw});
+        },error=>{
+          requestSignal.removeEventListener("abort",aborted);
+          attempt.finish(learningFailure(error,requestSignal,attempt));
+          reject(error);
+        }).catch(reject);
       });
       void operation.catch(()=>{}); // Retained for outer cleanup if callback omits await.
       pending=operation;

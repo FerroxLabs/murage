@@ -59,6 +59,8 @@ it("F15 scanner retains the macOS OS byte floor and rejects a missing OS reading
 for(const kind of ["directory","dangling","lock","temporary","destination"])it(`F17 ${kind} symlink refuses scanner writes and complete coverage`,()=>{
  const r=run(`nofollow-${kind}`);expect(r.positive).toBe(true);expect(r.bad).toBe(false);expect(r.code).not.toBe(0);expect(r.unchanged).toBe(true);
 });
-it("F17 a directory swapped after native open invalidates that same snapshot",()=>{
- expect(run("nofollow-swap")).toEqual({first:true,swapped:true,bad:false});
+it("F17 a native directory handle prevents a swapped directory from qualifying",()=>{
+ expect(run("nofollow-swap")).toEqual(process.platform==="win32"
+  ? {first:true,swapped:false,held:true,known:true}
+  : {first:true,swapped:true,held:false,known:false});
 });

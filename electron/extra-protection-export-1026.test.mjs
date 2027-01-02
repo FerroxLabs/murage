@@ -66,14 +66,14 @@ registerHooks({
       "  { get(target, key) { return key in target ? target[key] : key === 'then' ? undefined : inert('app.' + String(key)); } });",
       "export const ipcMain = { handle(channel, listener) { record.handles.set(channel, listener); }, on() {}, once() {}, removeHandler() {}, removeListener() {}, removeAllListeners() {} };",
       "export const shell = { openExternal: async () => {}, openPath: async () => '', showItemInFolder() {} };",
-      "export const dialog = { showSaveDialog: async () => ({ canceled: false, filePath: record.reportPath }), showMessageBox: async () => ({ response: 0 }), showOpenDialog: async () => ({ canceled: true, filePaths: [] }) };",
+      "export const dialog = { showSaveDialog: async () => ({ canceled: false, filePath: record.reportPath }), showMessageBox: async () => { record.questions++; return { response: record.response }; }, showOpenDialog: async () => ({ canceled: true, filePaths: [] }) };",
       ...lines,
     ].join("\n") };
   },
 });
 const SECRET = "fixture-surface-proof";
 const states = JSON.parse(process.env.MURAGE_TEST_STATES);
-const record = globalThis.__murageExport = { handles: new Map(), reportPath: process.env.MURAGE_TEST_REPORT, answer: null, proven: [] };
+const record = globalThis.__murageExport = { handles: new Map(), questions: 0, response: JSON.parse(process.env.MURAGE_TEST_RESPONSE).answer, reportPath: process.env.MURAGE_TEST_REPORT, answer: null, proven: [] };
 const server = http.createServer((req, res) => {
   if (req.url === "/api/desktop-secret") { res.setHeader("content-type", "application/json"); res.end(JSON.stringify({ secret: SECRET })); return; }
   if (req.url === "/api/diagnostics/protection") {
@@ -99,7 +99,7 @@ try {
     const saved = await exportHandler({ sender: {} });
     reports[String(state)] = { saved, text: saved ? fs.readFileSync(saved, "utf8") : null };
   }
-  process.stdout.write("MURAGE_EXPORT " + JSON.stringify({ ok: true, reports, proven: record.proven }) + "\n");
+  process.stdout.write("MURAGE_EXPORT " + JSON.stringify({ ok: true, reports, proven: record.proven, questions: record.questions }) + "\n");
   server.close(); process.exit(0);
 } catch (error) {
   process.stdout.write("MURAGE_EXPORT " + JSON.stringify({ ok: false, error: String(error?.stack ?? error) }) + "\n");
@@ -107,7 +107,7 @@ try {
 }
 `;
 
-function exportThroughMain(states) {
+function exportThroughMain(states, response, dumps = false) {
   const scratch = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "murage-export-protection-")));
   try {
     const home = path.join(scratch, "home");
@@ -116,6 +116,14 @@ function exportThroughMain(states) {
     for (const directory of [home, userData, dataDir]) fs.mkdirSync(directory, { recursive: true });
     const paths = { home, userData, sessionData: userData, logs: path.join(userData, "logs"), temp: scratch,
       appData: scratch, downloads: scratch, desktop: scratch, documents: scratch, exe: process.execPath, crashDumps: path.join(userData, "dumps") };
+    const output = path.join(scratch, "output");
+    fs.mkdirSync(output);
+    if (dumps) {
+      fs.mkdirSync(paths.crashDumps);
+      fs.writeFileSync(path.join(paths.crashDumps, "local.dmp"), "private fixture words");
+      fs.mkdirSync(paths.logs);
+      fs.writeFileSync(path.join(paths.logs, "desktop-crashes.log"), "event=render-process-gone reason=crashed exitCode=7 private fixture words\n");
+    }
     const environment = { ...process.env };
     for (const key of Object.keys(environment)) {
       if (key.startsWith("MURAGE_") || key.startsWith("ELECTRON_")) delete environment[key];
@@ -128,7 +136,7 @@ function exportThroughMain(states) {
         MURAGE_TEST_ELECTRON_EXPORTS: JSON.stringify(electronNamedImports()),
         MURAGE_TEST_STUBBED: JSON.stringify(STUBBED),
         MURAGE_TEST_ELECTRON_PATHS: JSON.stringify(paths),
-        MURAGE_TEST_REPORT: path.join(scratch, "report.txt"),
+        MURAGE_TEST_REPORT: path.join(output, "report.txt"), MURAGE_TEST_RESPONSE: JSON.stringify({ answer: response }),
         MURAGE_TEST_STATES: JSON.stringify(states),
       },
     });
@@ -137,14 +145,16 @@ function exportThroughMain(states) {
     expect(line, `main.mjs produced no report (status ${result.status}):\n${result.stdout}\n${result.stderr}`).toBeTruthy();
     const report = JSON.parse(line.slice("MURAGE_EXPORT ".length));
     expect(report.error).toBeUndefined();
-    return report;
+    if (dumps) expect(fs.readFileSync(path.join(paths.crashDumps, "local.dmp"), "utf8")).toBe("private fixture words");
+    return { ...report, files: fs.readdirSync(output), mode: fs.statSync(path.join(output, "report.txt")).mode };
   } finally {
     safeWipeSync(scratch);
   }
 }
 
 it("main.mjs Export diagnostics saves the card's extra protection line from the server, nothing while checking, never sandbox", () => {
-  const { reports, proven } = exportThroughMain(["on", "not-available", "checking"]);
+  const { reports, proven, questions, files } = exportThroughMain(["on", "not-available", "checking"]);
+  expect([questions, files]).toEqual([0, ["report.txt"]]);
   const lineOf = (state) => reports[state].text.split("\n").filter((text) => text.startsWith("Extra protection on this computer"));
   for (const state of ["on", "not-available", "checking"]) expect(reports[state].saved, `${state}: the report was saved`).toBeTruthy();
   expect(lineOf("on"), "on: the saved report carries the card's line").toEqual(["Extra protection on this computer: On"]);
@@ -153,3 +163,10 @@ it("main.mjs Export diagnostics saves the card's extra protection line from the 
   expect(proven, "every read of the line carried the desktop surface proof").toEqual([true, true, true]);
   for (const state of ["on", "not-available", "checking"]) expect(reports[state].text).not.toMatch(/sandbox/i);
 }, 90_000);
+
+it.each([0, 1, undefined])("CRASHRAW saves only filtered text without a second dialog (answer %s)", response => {
+  const { reports, questions, files, mode } = exportThroughMain(["on"], response, true);
+  expect([questions, files, reports.on.text.includes("reason=crashed"), reports.on.text.includes("private fixture words")])
+    .toEqual([0, ["report.txt"], true, false]);
+  if (process.platform !== "win32") expect(mode & 0o777).toBe(0o600);
+});

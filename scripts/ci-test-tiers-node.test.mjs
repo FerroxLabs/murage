@@ -17,6 +17,24 @@ it.each(['server/approve-all-thread-http.test.ts', 'server/approve-all-thread-ap
   expect(select({ tier: 'gate', os: 'windows' }).files).toContain(file);
 });
 
+it('assigns every extended Ubuntu file once and runs the long email suite alone', () => {
+  const { extended } = parse(readFileSync('.github/workflows/ci.yml', 'utf8')).jobs;
+  const ids = extended.strategy.matrix.extended_shard;
+  const run = extended.steps.find(step => step.name === 'Run extended shard');
+  expect(run.env.SHARD).toBe('${{ matrix.extended_shard }}/' + ids.length);
+  const options = { tier: 'extended', skip: ['server/cloud-home/app-health.test.ts'] };
+  const shards = ids.map(id => select({ ...options, shard: `${id}/${ids.length}` }).files);
+  expect(shards.flat().sort()).toEqual(select(options).files.sort());
+  expect(shards.every(files => files.length > 0)).toBe(true);
+  expect(shards).toContainEqual(['server/email/email-cold-1026.test.ts']);
+  expect(shards.at(-1)).toEqual(['server/email/email-cold-1026.test.ts']);
+  // Reserve at least 800 seconds of the 80-minute job for setup and variation.
+  const seconds = new Map(readFileSync('ci/extended-seconds.tsv', 'utf8').trim().split('\n')
+    .filter(line => !line.startsWith('#')).map(line => line.split('\t')).map(([file, time]) => [file, Number(time)]));
+  const loads = shards.slice(0, -1).map(files => files.reduce((total, file) => total + (seconds.get(file) ?? 47.46), 0));
+  expect(Math.max(...loads)).toBeLessThan(4000);
+});
+
 it('keeps the measured long Linux train suites apart while selecting every gate file once', () => {
   const options = { tier: 'gate', os: 'linux', skip: ['server/installation-windows-backup-roundtrip.test.ts', 'server/cloud-home/placeholder-launcher-root.test.ts'] };
   const shards = Array.from({ length: 30 }, (_, i) => select({ ...options, shard: `${i + 1}/30` }).files);
@@ -502,7 +520,9 @@ it('every gate Vitest run writes its report and a later step lists the all-skipp
   expect(steps[owned].run).toContain(`${report} --outputFile.json="$RUNNER_TEMP/vitest-gate-$config.json"`);
   expect(steps[root].run).toContain(`${report} --outputFile.json="$RUNNER_TEMP/vitest-gate-root.json"`);
   expect(steps[standard].run).toContain("REPORT = Join-Path $out 'vitest-gate-standard-user.json'");
-  expect(readFileSync(join(REPO, 'scripts/ci-windows-standard-user.ps1'), 'utf8')).toContain(`run ${report} "--outputFile.json=$($values.REPORT)" 'server/installation-windows-backup-roundtrip.test.ts'`);
+  const launcher = readFileSync(join(REPO, 'scripts/ci-windows-standard-user.ps1'), 'utf8');
+  expect(launcher).toContain("$files = @('server/installation-windows-backup-roundtrip.test.ts')");
+  expect(launcher).toContain(`run ${report} "--outputFile.json=$($values.REPORT)" @files`);
   const index = at('List GATE files whose tests all skipped');
   const list = steps[index] ?? {};
   expect(list.run).toContain('for report in "$RUNNER_TEMP"/vitest-gate*.json "$RUNNER_TEMP"/winrt/vitest-gate*.json; do if [ -e "$report" ]; then reports+=(--report "$report"); fi; done');

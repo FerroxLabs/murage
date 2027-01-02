@@ -3,7 +3,7 @@
 import { describe, expect, it } from "vitest";
 import { candidatesOf, canonPath, deviceInWord, newContext, outputOption, procCanonical, procTraversal, walkScript, writtenKey } from "./shell/walk.ts";
 import { compilerResponse, genericResponse, checkSed, interpolated, checkCommandOptions, checkEnvironment } from "./shell/marks.ts";
-import { existsSync, mkdtempSync, mkdirSync, symlinkSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, realpathSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { markCallOutside } from "./outside-wire.ts";
@@ -13,6 +13,9 @@ import { autoVerdict, marksHitWaivable, type AutoContext } from "./auto-approve.
 import { outsideScanMarks } from "./outside-scan.ts";
 import { beginOutsideTurn, forgetOutsideState, turnOutsideExempt, turnOutsideMark, wireOutsideStore } from "./email/external-marks.ts";
 import { removeTempDirSync } from "./testing/cleanup.ts";
+import { fixturePath, scratch, systemDir } from "./testing/no-limits-paths.ts";
+
+const WIN = process.platform === "win32";
 
 const reason = (cmd: string) => alwaysAskCommand(cmd, "/w")?.doubt;
 // FIX A (ruling N3/N1): a spelled path through a protected folder is the typed deny, not a closed-list doubt
@@ -49,7 +52,7 @@ describe("FIX3 raw writes and data", () => {
   it.each(["/etc/" + "./".repeat(3000) + "passwd", "/w/" + "../".repeat(2000) + "etc/passwd",
     "/w/" + "a".repeat(5000)])("M-FIX3-overlong %s", path => {
     // FIX A migration (N3): the two climbs name a protected folder (deny); the overlong plain /w path stays a doubt
-    if (path.startsWith("/w/a")) expect(reason(`cp blob ${path}`)).toBe("value-path");
+    if (path.startsWith("/w/a")) expect(reason(`cp blob ${path}`)).toBe(WIN ? undefined : "value-path"); // Windows answers "not there" for a name no disk can hold
     else denied(`cp blob ${path}`);
   });
   it.each([4097, 131072 - 10])("M-FIX3-data printf %i", size => expect(reason(`printf %s ${"a".repeat(size)}`)).toBeUndefined());
@@ -107,7 +110,7 @@ describe("MARKS independent guard witnesses", () => {
     expect(() => canonPath("alias/../out", ctx, "read")).toThrow();
   });
   it("M-FIX2-key symlink parent shares current bytes", () => {
-    const root = mkdtempSync(join(tmpdir(), "marks-key-"));
+    const root = WIN ? fixturePath(realpathSync.native(scratch("marks-key-"))) : mkdtempSync(join(tmpdir(), "marks-key-"));
     try {
       mkdirSync(join(root, "real"));
       symlinkSync(join(root, "real"), join(root, "alias"));
@@ -138,6 +141,18 @@ describe("MARKS independent guard witnesses", () => {
     expect(alwaysAskCommand("python3 /w/a.py", "/w", "command", undefined, undefined, undefined,
       { sessionEdits: new Set(["/w/./a.py"]), sessionFile: () => ({ text: "print(1)" }) })?.doubt).toBe("unavailable-exec");
   });
+  it.each([["win32", "D:\\Work", "D:\\Work\\a.sh", "D:/Work/a.sh", "C:\\Users\\Public", "C:/Users/Public"], ["darwin", "/Users/o/Work", "/Users/o/Work/a.sh", "/users/o/work/a.sh", "/Users/o", "/Users/o"]] as const)(
+    "a script the engine wrote is read under its own name on %s", (platform, cwd, script, again, home, homeText) => {
+    const now = Object.getOwnPropertyDescriptor(process, "platform")!;
+    Object.defineProperty(process, "platform", { ...now, value: platform });
+    try {
+      const ask = (files: string[], body: string) => alwaysAskCommand(`bash ${script.replaceAll("\\", "/")}`, cwd, "command", undefined, undefined, home,
+        { sessionEdits: new Set(files), sessionFile: path => path === script ? { text: body } : "unavailable" });
+      expect(ask([script], "echo done")).toBeNull();
+      expect(ask([script], `rm -rf ${homeText}`)).toMatchObject({ rule: "delete-home" });
+      expect(ask([script, again], "echo done")?.doubt).toBe("unavailable-exec");
+    } finally { Object.defineProperty(process, "platform", now); }
+  });
   it.each(["sed -f/w/F notes", "sed -nf/w/F notes", "sed --file=/w/F notes"])("M-FIX2-shadow %s", cmd => {
     expect(alwaysAskCommand(`echo x >> /w/F; ${cmd}`, "/w", "command", undefined, undefined, undefined,
       { sessionEdits: new Set(["/w/F"]), sessionFile: () => ({ text: "1p" }) })?.doubt).toBe("tokenizer");
@@ -160,7 +175,10 @@ describe("MARKS independent guard witnesses", () => {
   });
   it("M-R1-sed every expression", () => expect(() => checkSed(["-e", "1p", "-e", "w /etc/passwd"], () => undefined)).toThrow());
   it("M-R1-option unknown option", () => expect(() => checkSed(["-i", "1p", "notes"], () => undefined)).toThrow());
-  it.each(["cp -t../etc blob", "cp -at../etc blob", "install -t../etc blob", "ln -t../etc blob"])("M-R1-target %s", cmd => expect(reason(cmd)).toBe("value-path"));
+  it.each(["cp -t../etc blob", "cp -at../etc blob", "install -t../etc blob", "ln -t../etc blob"])("M-R1-target %s", cmd => {
+    // `../etc` is a protected folder from here (Windows keeps its own under drivers)
+    expect(alwaysAskCommand(cmd, WIN ? `${systemDir}/../x` : "/w")?.doubt).toBe("value-path");
+  });
   // MARKS r9 C2: probe cp -at ../etc blob and mv --target-directory=../etc blob (cwd /w) -> {rule:protected-path}; still cards, named by rule
   it.each(["cp -at ../etc blob", "mv --target-directory=../etc blob"])("M-R1-target %s", cmd => expect(["protected-path", "unreadable"]).toContain(alwaysAskCommand(cmd, "/w")?.rule));
   it("M-R1-literal plain strings exclude interpolation", () => expect(interpolated('puts "#{1}"')).toBe(true));
@@ -175,7 +193,7 @@ describe("MARKS independent guard witnesses", () => {
     const root = mkdtempSync(join(tmpdir(), "marks-path-"));
     try {
       mkdirSync(join(root, "cwd"));
-      symlinkSync("/etc", join(root, "cwd", "link"));
+      symlinkSync(WIN ? systemDir : "/etc", join(root, "cwd", "link"));
       expect(canonPath("link/passwd", newContext(join(root, "cwd")), "write").value).toBe(true);
       expect(canonPath("link/../etc/passwd", newContext(join(root, "cwd")), "write").value).toBe(true);
       expect(canonPath("passwd", newContext(join(root, "cwd", "link")), "write").value).toBe(true);

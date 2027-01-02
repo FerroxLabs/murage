@@ -37,6 +37,22 @@ beforeEach(() => {
 afterEach(async () => { await act(async () => root.unmount()); document.body.replaceChildren(); vi.restoreAllMocks(); });
 
 describe("GH18 fresh-start owner presentation", () => {
+  it("opens the same confirmation in Simple and commits only after confirmation", async () => {
+    setSettingsMode("simple");
+    await render();
+    expect(mocks.api).not.toHaveBeenCalled();
+    await open();
+    expect(document.querySelector('[role="dialog"]')?.textContent).toContain("Start fresh for Nova?");
+    expect(confirmCalls()).toHaveLength(0);
+    await click("Cancel");
+    expect(confirmCalls()).toHaveLength(0);
+    await open();
+    await click("Start fresh");
+    expect(confirmCalls()).toHaveLength(1);
+    expect(JSON.parse(confirmCalls()[0][1].body)).toEqual({ previewToken: "preview-a", confirm: true, idempotencyKey: expect.any(String) });
+    expect(document.body.textContent).toContain("Cleared 2 old blocks.");
+    await click("Close");
+  });
   it("gh18_open_and_cancel_never_mutate", async () => {
     await render(); expect(mocks.api).not.toHaveBeenCalled();
     await open(); expect(mocks.api.mock.calls[0].slice(0, 2)).toEqual(["/api/memory/bots/a/fresh-start/preview", expect.objectContaining({ method: "POST", body: "{}" })]);
@@ -141,7 +157,7 @@ describe("GH18 fresh-start owner presentation", () => {
     await render(); await open(); await act(async () => mocks.signedOut()); expect(document.querySelector('[role="dialog"]')).toBeNull();
     await render(bot, false); await render(); await open(); await render(bot, false); expect(document.querySelector('[role="dialog"]')).toBeNull();
     await render(); await open(); await act(async () => setSettingsMode("simple")); expect(document.querySelector('[role="dialog"]')).toBeNull();
-    expect(button("Set in Advanced")).toBeDefined();
+    expect(button("Start fresh for this bot")).toBeDefined();
     await act(async () => setSettingsMode("advanced")); mocks.api.mockResolvedValueOnce(preview({ expiresAt: Date.now() - 1 })); await open();
     expect(buttons().some(b => b.textContent === "Start fresh" && !b.disabled)).toBe(false); await click("Close");
     mocks.desktop = false; await render(); expect(host.textContent).toBe("");

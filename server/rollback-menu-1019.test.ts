@@ -23,6 +23,7 @@ function helpItems(version:string) {
 const prepared=(to:string)=>['memory-downgrade','--data-dir','/fixture','--to',to];
 // bc9a7855baf: the previous release comes from the app's own version, and a release is always named; no step stands in for another one
 it('D3 desktop rollback defaults to the previous release memory shape and offers it in Help',()=>{
+ expect(helpItems('1.0.29')[0]).toEqual(['Prepare to reinstall Murage 1.0.28…',prepared('16')]);
  expect(helpItems('1.0.28')[0]).toEqual(['Prepare to reinstall Murage 1.0.27…',prepared('16')]);
  expect(helpItems('1.0.27')[0]).toEqual(['Prepare to reinstall Murage 1.0.26…',prepared('16')]);
  expect(helpItems('1.0.26')[0]).toEqual(['Prepare to reinstall Murage 1.0.25…',prepared('15')]);
@@ -34,5 +35,5 @@ it('D3 desktop rollback defaults to the previous release memory shape and offers
 });
 it('D3 retains the explicit 1.0.2 rollback target',()=>{
  expect(downgradeArgs({to:'10'})).toEqual(prepared('10'));
- for(const version of ['1.0.26','1.0.27','1.0.28'])expect(helpItems(version)).toContainEqual(['Prepare to reinstall Murage 1.0.2…',prepared('10')]);
+ for(const version of ['1.0.26','1.0.27','1.0.28','1.0.29'])expect(helpItems(version)).toContainEqual(['Prepare to reinstall Murage 1.0.2…',prepared('10')]);
 });

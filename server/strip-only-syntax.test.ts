@@ -6,9 +6,7 @@
 // One such line in a runtime file keeps the whole server from starting (FLUX-BURN-COPY-1018 found it in flux-refusal.ts).
 // This guard strips every runtime .ts file under server/ and shared/, plus every src/ file those files import (the server
 // loads a number of src/lib and src/e2e modules under the same loader, followed through their own relative imports),
-// the way Node does, and names the files that fail. It is in the gate tier. server/memory/strip-only-syntax.test.ts
-// (extended tier) covers server/ and shared/ only and stays as the second guard; this one adds the src/ modules the
-// server loads and runs on every gate. The rest of src/ is bundled by the app build, so it is not held to this rule.
+// the way Node does. The rest of src/ is bundled by the app build.
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { stripTypeScriptTypes } from "node:module";
 import { tmpdir } from "node:os";

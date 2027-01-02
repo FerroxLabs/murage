@@ -9,6 +9,7 @@ import { ensureDirs } from "../config.ts";
 import type { ProviderInstance, SendTurnInput } from "../contracts.ts";
 import * as procs from "../procs.ts";
 import { fixtureMountTurn } from "../testing/mcp-admission-fixture.ts";
+import { holdWindowsStop } from "../testing/hold-windows-stop.ts";
 import { recordEvents } from "../testing/events.ts";
 import { removeTempDir } from "../testing/cleanup.ts";
 import { AntigravityDriver } from "./antigravity.ts";
@@ -106,13 +107,16 @@ describe("R3 mounted driver lifecycle", () => {
         expect(children.some(child => procs.engineProcessPid(child) === pid)).toBe(true);
         expect(forwarded).toEqual([]);
         let stopping: ReturnType<ProviderInstance["adapter"]["interruptTurn"]> | undefined;
-        if (stop) {
-          stopping = instance!.adapter.interruptTurn(root, sent.turnId);
-          // Stop must retire ingress before the held real MCP result is emitted.
-          await expect.poll(() => retire.mock.calls.length).toBeGreaterThan(0);
-        }
-        writeFileSync(`${gate}.release`, "emit held MCP result");
-        await expect.poll(() => existsSync(`${gate}.attempted`)).toBe(true);
+        const release = stop ? holdWindowsStop() : undefined;
+        try {
+          if (stop) {
+            stopping = instance!.adapter.interruptTurn(root, sent.turnId);
+            // Stop must retire ingress before the held real MCP result is emitted.
+            await expect.poll(() => retire.mock.calls.length).toBeGreaterThan(0);
+          }
+          writeFileSync(`${gate}.release`, "emit held MCP result");
+          await expect.poll(() => existsSync(`${gate}.attempted`)).toBe(true);
+        } finally { release?.(); }
         expect(readFileSync(`${gate}.attempted`, "utf8")).toBe(String(pid));
         if (stopping) expect(await stopping).toMatchObject({ closeConfirmed: true });
         await records.until(e => e.type === "turn.completed" && e.turnId === sent.turnId);
@@ -344,9 +348,12 @@ describe("R3 mounted driver lifecycle", () => {
       await records.until(e => e.type === "turn.completed" && e.turnId === first.turnId);
       await expect.poll(() => children.every(ended), { timeout: 10_000 }).toBe(true);
       vi.stubEnv("MURAGE_ACP_POOL_IDLE_MS", "60000");
-      expect(await instance!.adapter.prewarm!(root)).toBe(true);
+      const pooled = process.platform !== "win32"; // Hermes pooling is disabled on Windows.
+      const cold = children.length;
+      expect(await instance!.adapter.prewarm!(root)).toBe(pooled);
+      if (!pooled) expect(children).toHaveLength(cold);
       const warm = children.at(-1)!;
-      expect(ended(warm)).toBe(false);
+      expect(ended(warm)).toBe(!pooled);
       const before = children.length;
       const next = await instance!.adapter.sendTurn(turn(mounted, { resumeCursor: "fake-acp-session" }));
       expect(await records.until(e => e.type === "turn.completed" && e.turnId === next.turnId)).toMatchObject({ ok: true });
@@ -356,6 +363,10 @@ describe("R3 mounted driver lifecycle", () => {
         expect(relays).toHaveLength(1);
         expect(await relays[0]!.finish()).toBe(true);
         expect(await instance!.adapter.prewarm!(root)).toBe(false);
+      } else if (!pooled) {
+        expect(children.length).toBeGreaterThan(before);
+        expect(relays).toHaveLength(0);
+        await expect.poll(() => children.every(ended)).toBe(true);
       } else {
         expect(children).toHaveLength(before);
         expect(ended(warm)).toBe(false);

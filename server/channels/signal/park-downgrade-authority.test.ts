@@ -140,7 +140,9 @@ test('R3 existing lenient reader continues to skip corrupt lines for other calle
 // A51 SIGPARK item 3 (DESIGN-1019-SIGPARK-BUILD-r2.md:78-83): the torn journal is written by the runtime append path itself.
 // One append tears after 37 bytes; the next append starts a fresh line, leaving the fragment between two complete lines.
 function tornByAppend(later?: ReturnType<typeof run>) {
- const f = fixture(''), journal = new RoutineRunsJournal(f.root);
+ const f = fixture('');
+ put(join(f.root, 'routines.json'), { runsCommit: 0 });
+ const journal = new RoutineRunsJournal(f.root);
  journal.append({ runs: [run()], routines: [], removed: [] });
  tear.bytes = 37;
  expect(() => journal.append({ runs: [run('cancelled', 'torn-run')], routines: [], removed: [] })).toThrow();

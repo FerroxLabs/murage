@@ -24,6 +24,7 @@
 //
 // Nothing here returns a token, a key, a code or a signature. The control-plane account token is read in main and
 // stays in main.
+import { joinCloudWaitlist } from "./cloud-waitlist.mjs";
 import { COPY as CLIENT_COPY, CloudHomeError } from "./cloud-home-client.mjs";
 import { CloudHomeStoreError, HOME_ID } from "./cloud-home-store.mjs";
 
@@ -144,6 +145,8 @@ export function registerCloudHomeIpc(rawGate, { cloudHome, getCpToken, cpEnviron
   if (client.desktopGrantsEnabled) {
     gate.handle("cloud-home:owned-spend", (_event, ...args) => guard(() => client.desktopSpend(homeIdArg(args))));
   }
+
+  gate.handle("cloud-home:join-waitlist", (_event, ...args) => joinCloudWaitlist(...args));
 
   // BUYCONNECT step 1: no argument is the plain Connect; "buy" (Get Murage Cloud) or "cloud" (Connect my Cloud) starts the
   // Connect that waits for the purchase. Nothing else is accepted.

@@ -1,8 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Permission inputs only: no external tools or destructive commands execute.
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { expect, it } from 'vitest';
 import { d, fixture, baseRun } from './decision/fixture.ts';
 import { describe, describeOwnerNoLimits } from './decision/action.ts';
+import { removeTempDirSync } from './testing/cleanup.ts';
 
 // MAIN RULING: REDESIGN-WIPE-NARROW §0 (Sean, 2026-11-13).
 const batch=(tools:unknown[])=>({tools});
@@ -49,7 +53,11 @@ for(const field of ['query','sql','statement','statements','migration'])it(`W2 M
 });
 
 for(const [command,_card]of [['git push --force',true],['git push -f origin',true],['git push --mirror',true],['git push --mirror --dry-run',false],['git push --mirror -n',false],['git push --force --all',true],['git clean -fdx',true],['git clean -f -d -X',true],['git clean -fd',false],['git clean -ndx',false],['git push --force-with-lease',false],['git -C /tmp/murage-fixture clean -fdx',false]] as const)it(`W5 git bulk wipe ${command}`,()=>{
- const f=fixture();expect(d.decide(f.open(command,{command,cwd:'/w'}),baseRun).kind).toBe('run');f.dispose();
+ const cwd=mkdtempSync(join(tmpdir(),'git-wipe-fixture-')),f=fixture();
+ try{
+  d.installDecisionHost({store:f.store,view:()=>({title:'Fixture',subtitle:'Project'}),executionContext:()=>({cwd,project:cwd})});
+  expect(d.decide(f.open(command,{command,cwd},{executionCwd:cwd}),baseRun).kind).toBe('run');
+ }finally{f.dispose();removeTempDirSync(cwd);}
 });
 
 // A push option's value and words after -- are data, not the dry-run flag.

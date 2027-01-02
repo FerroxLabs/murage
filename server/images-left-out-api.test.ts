@@ -77,7 +77,7 @@ async function bootServer(homeDir: string, port: number): Promise<{ child: Child
           environment: { FAKE_ACP_MCP_READY: "1", FAKE_ACP_PROMPT_DUMP: promptDump, FAKE_ACP_RPC_DUMP: rpcDump },
           config: { cli: FAKE_ACP, fullAuto: false },
         },
-        // The real initialize answer of the Fuigo that ships: `image: false`, while the engine takes pictures.
+        // Keep 1.0.54 here: it advertised `image: false` while accepting pictures. 1.0.57 advertises true.
         fuigoReal: {
           driver: "fuigoAgent",
           environment: { FAKE_ACP_MCP_READY: "1", FAKE_ACP_PROMPT_DUMP: promptDump, FAKE_ACP_INIT_CAPTURE: FUIGO_INIT },
@@ -99,6 +99,8 @@ async function bootServer(homeDir: string, port: number): Promise<{ child: Child
           { id: "claude-inputs", input_modalities: ["text"] }, { id: "deepseek-v4-pro", vision: true, output_modalities: ["text"] }], has_more: false }))
       : String(url).startsWith("https://api.fluxrouter.ai/v1/models")
       ? Promise.resolve(Response.json({ data: [{ id: "flux-pinned-deepseek-v4-pro", capability: "chat", architecture: { output_modalities: ["text"] } }] }))
+      : String(url) === "https://api.fluxrouter.ai/key/info"
+      ? Promise.resolve(Response.json({ info: { blocked: false } }))
       : originalFetch(url, init);
     process.env.MURAGE_AGENT_BROWSER_PATH = process.execPath;
     const { registerHooks } = await import('node:module');
@@ -255,6 +257,23 @@ posixOnly("a model that cannot see gets a note, not the picture (fake ACP CLI th
     await done();
     return imageParts();
   };
+
+  it("keeps the owner's picture when a project clips the text of the request", async () => {
+    const bot = await make("Artist", "claude-opus-5", "fuigoReal");
+    const made = await request("POST", "/api/groups", { name: "Picture project", memberIds: [bot.id],
+      setup: { bulletin: "", defaultResponder: { kind: "member", botId: bot.id } }, channelProject: { goal: "Review pictures" } });
+    expect(made.status, JSON.stringify(made.body)).toBe(201);
+    const room = made.body.group;
+    const path = await upload(room.threadId);
+    rmSync(promptDump, { force: true });
+    const text = "Describe this picture. ".repeat(600) + `\n\n<attached-image path="${path}" />`;
+    const sent = await request("POST", `/api/groups/${room.id}/messages`, { threadId: room.threadId, text, responderId: bot.id, sendId: randomUUID() });
+    expect(sent.status, JSON.stringify(sent.body)).toBe(202);
+    await expect.poll(() => existsSync(promptDump), { timeout: 30_000 }).toBe(true);
+    await settled(bot.id);
+    expect(imageParts()).toBe(1);
+    expect(await notes(room.threadId)).toEqual([]);
+  }, 60_000);
 
   it("Fuigo's initialize answer does not take the picture away from the turns after the first", async () => {
     const bot = await make("Ada", "claude-opus-5", "fuigoReal");

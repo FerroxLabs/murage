@@ -1,6 +1,6 @@
 import { createBackupWork, removeBackupWork } from "./backup-local-work.ts";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { botNames } from "./backup-skipped-summary.ts";
 import { inspectInstallationArchive, writeInstallationArchive, type InstallationArchiveManifest } from "./installation-archive.ts";
@@ -18,7 +18,7 @@ import { MAX_BACKUP_BYTES } from "../shared/backup-limits.ts";
 import { MAX_BACKUP_DURATION_MS } from "../shared/backup-budget.mjs";
 import type { BackupProgressReport } from "../shared/backup-progress.mjs";
 
-export const usage = "Usage: installation-recovery backup --data-dir <stopped-installation> --output <new-backup.zip> | export-damaged --data-dir <stopped-installation> --output <private-preservation.zip> | inspect --archive <backup.zip> | plan-restore --archive <backup.zip> | restore --data-dir <stopped-installation> --archive <backup.zip> --sha256 <inspected-hash> | rollback --data-dir <installation> | memory-downgrade --data-dir <stopped-installation> --to 7|8|9|10|11|12|13|14 | backup-encrypted --data-dir <stopped-installation> --output <new-backup.age> --age-tool <verified-age> --recipient <age-recipient> --credential-policy preserve-in-encrypted-fidelity | inspect-encrypted --archive <backup.age> --age-tool <verified-age> | restore-encrypted-new --data-dir <new-installation> --archive <backup.age> --sha256 <inspected-hash> --age-tool <verified-age>. Encrypted commands read the recovery identity from stdin.";
+export const usage = "Usage: installation-recovery backup --data-dir <stopped-installation> --output <new-backup.zip> | export-damaged --data-dir <stopped-installation> --output <private-preservation.zip> | inspect --archive <backup.zip> | plan-restore --archive <backup.zip> | restore --data-dir <stopped-installation> --archive <backup.zip> --sha256 <inspected-hash> [--target new] | rollback --data-dir <installation> | memory-downgrade --data-dir <stopped-installation> --to 7|8|9|10|11|12|13|14 | backup-encrypted --data-dir <stopped-installation> --output <new-backup.age> --age-tool <verified-age> --recipient <age-recipient> --credential-policy preserve-in-encrypted-fidelity | inspect-encrypted --archive <backup.age> --age-tool <verified-age> | restore-encrypted-new --data-dir <new-installation> --archive <backup.age> --sha256 <inspected-hash> --age-tool <verified-age>. Encrypted commands read the recovery identity from stdin.";
 
 async function identityFromStdin(): Promise<string> {
   let identity="";
@@ -45,26 +45,26 @@ export async function installationRecoveryCommand(args: string[], input: { readI
   }
   if(command==="inspect-encrypted"&&options.has("--archive")&&options.has("--age-tool")&&(options.size===2||(options.size===3&&options.has("--data-dir")))){
     if(process.platform==="win32")await resolveWindowsBackupRuntime(options.get("--age-tool")!);
-    // Windows: the decrypted copy is made in the owner-only work folder
-    // beside the data folder when the desktop names it, never in %TEMP% (D5).
-    const work=process.platform==="win32"&&options.has("--data-dir")?createBackupWork(options.get("--data-dir")!):undefined;
-    const scratch=process.platform==="win32"?work??tmpdir():mkdtempSync(join(tmpdir(),"murage-encrypted-inspect-command-"));
-    let completedDirectory:string|undefined;
+    // The CLI can check a copy without an installation. Keep its scratch under the owner's home.
+    const scratch=createBackupWork(options.get("--data-dir")??join(homedir(),"Murage"));
+    let retain=false;
     try{
-      const result=await inspectEncryptedInstallationBackup(options.get("--archive")!,scratch,{ageExecutable:options.get("--age-tool")!,identity:await(input.readIdentity??identityFromStdin)()});
-      completedDirectory=result.directory;
+      const result=await inspectEncryptedInstallationBackup(options.get("--archive")!,scratch,{extract:"roster",onProgress:input.onProgress,ageExecutable:options.get("--age-tool")!,identity:await(input.readIdentity??identityFromStdin)()});
       const recovery=result.manifest.recovery as InstallationArchiveManifest;
-      return{ok:true,operation:command,sha256:result.sha256,snapshotId:result.manifest.snapshotId,coverage:result.manifest.coverage,restorePolicy:result.manifest.restorePolicy,activationAvailable:false,
-        ...skippedSummary(recovery,recovery.skippedCount?botNames(join(result.stateDirectory,"recovery","bots.json")):{})};
-    }finally{if(process.platform!=="win32")rmSync(scratch,{recursive:true,force:true});else{if(completedDirectory)rmSync(completedDirectory,{recursive:true,force:true});if(work)try{removeBackupWork(work);}catch{/* swept at the next start */}}}
+      return{ok:true,operation:command,sha256:result.sha256,snapshotId:result.manifest.snapshotId,...skippedSummary(recovery,recovery.skippedCount?botNames(join(result.stateDirectory,"recovery","bots.json")):{}),coverage:result.manifest.coverage,restorePolicy:result.manifest.restorePolicy,activationAvailable:false};
+    }catch(error){
+      const failure=error as {code?:string;helperClosed?:boolean};
+      retain=failure?.code==="AGE_PROCESS_CLOSE_UNCONFIRMED"||failure?.helperClosed===false;
+      throw error;
+    }finally{if(!retain)try{removeBackupWork(scratch);}catch{/* swept at the next start */}}
   }
   if(command==="restore-encrypted-new"&&options.size===4&&["--data-dir","--archive","--sha256","--age-tool"].every(key=>options.has(key))){
     if(process.platform==="win32")await resolveWindowsBackupRuntime(options.get("--age-tool")!);
-    return{ok:true,operation:command,...await restoreEncryptedInstallationNew(options.get("--data-dir")!,options.get("--archive")!,options.get("--sha256")!,{ageExecutable:options.get("--age-tool")!,identity:await(input.readIdentity??identityFromStdin)()})};
+    return{ok:true,operation:command,...await restoreEncryptedInstallationNew(options.get("--data-dir")!,options.get("--archive")!,options.get("--sha256")!,{onProgress:input.onProgress,ageExecutable:options.get("--age-tool")!,identity:await(input.readIdentity??identityFromStdin)()})};
   }
   if (command === "backup" && options.size === 2 && options.has("--data-dir") && options.has("--output")) {
     const result = await writeInstallationArchive(options.get("--data-dir")!, options.get("--output")!);
-    return { ok: true, operation: "backup", path: result.path, sha256: result.sha256, snapshotId: result.manifest.snapshotId, files: result.manifest.files.length, omitted: result.manifest.omitted, missing: result.manifest.missing, restorePolicy: result.manifest.restorePolicy, ...skippedSummary(result.manifest, result.bots) };
+    return { ok: true, operation: "backup", path: result.path, sha256: result.sha256, snapshotId: result.manifest.snapshotId, files: result.manifest.files.length + (result.manifest.packedFiles ?? 1) - 1, omitted: result.manifest.omitted, missing: result.manifest.missing, restorePolicy: result.manifest.restorePolicy, ...skippedSummary(result.manifest, result.bots) };
   }
   if (command === "export-damaged" && options.size === 2 && options.has("--data-dir") && options.has("--output")) {
     const result = await writeInstallationDamagedExport(options.get("--data-dir")!, options.get("--output")!);
@@ -78,7 +78,7 @@ export async function installationRecoveryCommand(args: string[], input: { readI
     const scratch = mkdtempSync(join(tmpdir(), "murage-backup-inspect-command-"));
     try {
       const result = await inspectInstallationArchive(options.get("--archive")!, scratch);
-      return { ok: true, operation: "inspect", sha256: result.sha256, snapshotId: result.manifest.snapshotId, createdAt: result.manifest.createdAt, files: result.manifest.files.length, database: result.manifest.database, omitted: result.manifest.omitted, missing: result.manifest.missing, restorePolicy: result.manifest.restorePolicy, activationAvailable: false };
+      return { ok: true, operation: "inspect", ...skippedSummary(result.manifest), sha256: result.sha256, snapshotId: result.manifest.snapshotId, createdAt: result.manifest.createdAt, files: result.manifest.files.length + (result.manifest.packedFiles ?? 1) - 1, database: result.manifest.database, omitted: result.manifest.omitted, missing: result.manifest.missing, restorePolicy: result.manifest.restorePolicy, activationAvailable: false };
     } finally { rmSync(scratch, { recursive: true, force: true }); }
   }
   if (command === "plan-restore" && options.size === 1 && options.has("--archive")) {
@@ -89,8 +89,11 @@ export async function installationRecoveryCommand(args: string[], input: { readI
         ...skippedSummary(result.manifest, result.manifest.skippedCount ? botNames(join(result.stateDirectory, "bots.json")) : {}) };
     } finally { rmSync(scratch, { recursive: true, force: true }); }
   }
-  if (command === "restore" && options.size === 3 && options.has("--data-dir") && options.has("--archive") && options.has("--sha256")) {
-    return { ok: true, operation: "restore", ...await restoreInstallation(options.get("--data-dir")!, options.get("--archive")!, options.get("--sha256")!) };
+  if (command === "restore" && (options.size === 3 || (options.size === 4 && options.has("--target"))) && options.has("--data-dir") && options.has("--archive") && options.has("--sha256")) {
+    const target = options.get("--target");
+    if (target !== undefined && target !== "new" && !/^\d+:\d+$/.test(target)) throw new Error(usage);
+    return { ok: true, operation: "restore", ...await restoreInstallation(options.get("--data-dir")!, options.get("--archive")!, options.get("--sha256")!,
+      target === "new" ? { requireNew: true } : { originalIdentity: target }) };
   }
   if (command === "rollback" && options.size === 1 && options.has("--data-dir")) {
     // forgetsCarried comes only from the desktop's Undo worker after its carry, never from argv: run by hand, the command refuses to undo a
@@ -104,11 +107,15 @@ export async function installationRecoveryCommand(args: string[], input: { readI
   // --to 16: the step back from 1.0.27 to 1.0.26, which reads the same format (stepBackTo1026).
   if (command === "memory-downgrade" && options.size === 2 && options.has("--data-dir") && options.get("--to") === "16") {
     const root = dataDirLeasePaths(options.get("--data-dir")!).canonicalDataDir, lease = acquireDataDirLeaseForProcess(root);
-    try { return { ok: true, operation: "memory-step-back", ...stepBackTo1026(root) }; } finally { lease.release(); }
+    try {
+      refuseUnexportableStepBackNotes(root, true);
+      return { ok: true, operation: "memory-step-back", ...stepBackTo1026(root) };
+    } finally { lease.release(); }
   }
   if (command === "memory-downgrade" && options.size === 2 && options.has("--data-dir") && options.get("--to") === "15") {
     const root = dataDirLeasePaths(options.get("--data-dir")!).canonicalDataDir, lease = acquireDataDirLeaseForProcess(root);
     try {
+      refuseUnexportableStepBackNotes(root, true);
       const format = stepBackMemoryFormatTo15(root);
       endSweptPasses(root);
       return { ok: true, operation: "memory-step-back", ...format };

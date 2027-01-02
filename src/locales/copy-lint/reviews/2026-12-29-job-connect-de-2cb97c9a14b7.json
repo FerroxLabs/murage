@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "reviewer": {
+    "kind": "agent",
+    "name": "startui-copy-reader",
+    "account": "Independent wording review of first connection cards by the first start screens lane"
+  },
+  "author": "startconnect",
+  "date": "2026-12-29",
+  "base": "782c49ae672c613b88d193176c1b9b67d66b6b93",
+  "scope": "jobConnect.jobKept",
+  "strings": {
+    "de:jobConnect.jobKept": {
+      "text": "Deine Aufgabe ist gemerkt und startet von selbst, sobald ich verbunden bin.",
+      "en": "Your job is kept. It starts by itself when I'm connected.",
+      "verdict": "pass"
+    }
+  },
+  "files": {}
+}

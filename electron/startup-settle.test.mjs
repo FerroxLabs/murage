@@ -174,7 +174,7 @@ test('BF-2 integration: owned handoff, real cleanup and retained Quit surface su
   let quitRetry; const surfaces = [];
   const noop = () => {}, settled = () => Promise.resolve();
   const disposable = { dispose: noop, invalidate: noop, settled };
-  const ctx = vm.createContext({ Promise, setImmediate, ownedRelaunchHelpers,
+  const ctx = vm.createContext({ Promise, setImmediate, setTimeout, clearTimeout, ownedRelaunchHelpers,
     serverStopReason: { logOnce: noop }, stopDeskPresence: noop, sentinelHost: null,
     stopAutomaticRemoteBackups: noop, backupScheduleHost: null, desktopShutdownStarted: false,
     localEngineLogin: { shutdown: settled }, modelSignIn: disposable, mcpServers: disposable,

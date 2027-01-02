@@ -70,15 +70,14 @@ async function answerEmptyWorkspace(page: import("@playwright/test").Page): Prom
   });
 }
 
-/** Serve the setup view of a first run in progress (the welcome card is in
- * the Chief's thread and a step is left), which is what puts the phase band
- * up. Everything else in the view is the rig's own. */
+/** Serve the setup view of a first run with the phase band on (the welcome
+ * card is in the Chief's thread and a step is left). Both doors get the same view. */
 async function answerLiveFirstRun(page: import("@playwright/test").Page): Promise<void> {
   await page.route("**/api/setup", async (route) => {
     if (route.request().method() !== "GET") return route.fallback();
     const response = await route.fetch();
     const body = await response.json();
-    await route.fulfill({ response, json: { ...body, conversationLive: true, next: body.next ?? body.steps[0] } });
+    await route.fulfill({ response, json: { ...body, shortStart: false, conversationLive: true, next: body.next ?? body.steps[0] } });
   });
 }
 
@@ -101,12 +100,12 @@ test("a phone is never asked to introduce itself, or to set itself up", async ({
   // A first run in progress on the machine is still not the phone's.
   await expect(page.getByRole("navigation", { name: PHASES, exact: true })).toHaveCount(0);
 
-  // Settings, then Phone and other devices, is the wizard's other door. The section is gone, so the
+  // Settings, then Your phone, is the wizard's other door. The section is gone, so the
   // pane holds none of it. Below `md` the app-settings button lives inside the
   // drawer, so the drawer opens first.
   const sidebar = await openSidebar(page);
   await sidebar.getByRole("button", { name: "App settings" }).first().click();
-  await expect(page.getByRole("button", { name: "Phone and other devices", exact: true })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Your phone", exact: true })).toHaveCount(0);
   // The Settings pages a phone never gets (desktopOnly in src/lib/settings-pages.ts). Below `md` the section list is
   // the one page selector beside the search (584db7c3a4); its heading groups and page buttons are hidden there. Since
   // 1.0.19 a phone does get General, a read-only Models & engines (LOCKED 2.4, d766e437fc) and Connected apps
@@ -115,8 +114,8 @@ test("a phone is never asked to introduce itself, or to set itself up", async ({
   const pageSelect = settingsNav.getByRole("combobox", { name: "Settings page", exact: true });
   await expect(pageSelect).toBeVisible();
   const offered = () => pageSelect.locator("option").evaluateAll((options) => options.map((option) => option.getAttribute("aria-label") ?? option.textContent ?? ""));
-  await expect.poll(offered).toEqual(expect.arrayContaining(["General", "Models & engines", "Connected apps"]));
-  for (const desktopOnly of ["Computer & browser", "Phone and other devices", "Backups"]) {
+  await expect.poll(offered).toEqual(expect.arrayContaining(["General", "Flux Router", "Connected apps"]));
+  for (const desktopOnly of ["Browser", "Computer", "Your phone", "Your other computers", "Backups and storage"]) {
     expect(await offered(), `${desktopOnly} is not offered on a phone`).not.toContain(desktopOnly);
   }
   for (const copy of [PHONE_WIZARD, ...DENIALS]) {

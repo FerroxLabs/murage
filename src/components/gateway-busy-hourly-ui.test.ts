@@ -3,6 +3,7 @@
 //
 // FLUX-BURN-COPY-1018: the one card for Flux's hourly spend gate says the hourly limit is reached, names the reset time only
 // when the server carried one, and offers no Add credit (more credit does not lift an hourly cap).
+import { classify } from "../../shared/flux-busyloop";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it } from "vitest";
@@ -12,6 +13,21 @@ import { BUSY_RESEND_RUN } from "../../server/gateway-busy-resend.ts";
 import { fluxSignInUrl } from "../../shared/flux-links";
 import { KEY_REJECTED_REASON } from "../../server/key-rejections.ts";
 import en from "../locales/en.json";
+
+it.each([
+  ["credit", "Your credit balance is exhausted."],
+  ["unresolved", "Your credit balance could not be verified. Please retry shortly. Top up at https://fluxrouter.ai/home/billing"],
+  ["creditReview", "Your account is paused. Write to support@fluxrouter.ai and we'll look into it."],
+])("Flux credit card on the phone and desktop for %s", (reason, message) => {
+  const decision = classify("msg", 402, {}, { error: { message } });
+  const html = renderToStaticMarkup(createElement(GatewayBusyCard, { engine: "Flux", reason: gatewayBusyReason(decision.reason)!, onRetry() {} }));
+  expect(html).toContain("data-gateway-send-again");
+  expect(html.includes("data-gateway-credit")).toBe(reason === "credit");
+  if (reason !== "credit") {
+    expect(html).toContain(reason === "creditReview" ? "support@fluxrouter.ai" : "check your credit");
+    expect(html).not.toMatch(/top up|add credit|billing/i);
+  }
+});
 
 const AT = Date.UTC(2026, 10, 7, 15, 30);
 

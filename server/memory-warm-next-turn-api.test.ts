@@ -125,7 +125,7 @@ for (const engine of ['claude', 'acp'] as const) {
         let beforeRestart: string | undefined, rpcBeforeRestart = 0;
         if (restart) {
           await w.turn(bot, 'Before restarting the fixture.');
-          beforeRestart = w.session(bot.threadId); rpcBeforeRestart = w.rpc().length;
+          beforeRestart = w.session(bot.threadId); rpcBeforeRestart = w.rpcProcesses().length;
           expect(beforeRestart).toBeTruthy();
           await w.fixture.restart(); await w.login();
         }
@@ -141,7 +141,7 @@ for (const engine of ['claude', 'acp'] as const) {
           previousReplyJob = w.read(db => String(db.prepare("SELECT j.id FROM memory_jobs j JOIN memory_sources s ON s.id=j.source_id AND s.revision=j.source_revision WHERE s.thread_id=? AND s.message_id=(SELECT id FROM messages WHERE thread_id=? AND role='bot' AND kind='text' AND text!='' ORDER BY rowid DESC LIMIT 1)").get(bot.threadId, bot.threadId)?.id ?? ''));
           expect(previousReplyJob, 'the terminal reply has a real capture job').toBeTruthy();
           ids.push(w.session(bot.threadId));
-          if (!n) rpcAfterFirst = w.rpc().length;
+          if (!n) rpcAfterFirst = w.rpcProcesses().length;
         }
         expect(ids.every(Boolean)).toBe(true);
         expect(new Set(ids).size).toBe(1);
@@ -154,7 +154,13 @@ for (const engine of ['claude', 'acp'] as const) {
           expect(timings).toHaveLength(10);
           for (const line of timings.slice(restart ? 0 : 1)) expect(line).toMatch(/process=reused|resumed=true/);
         } else {
-          expect(w.rpc().slice(restart ? rpcBeforeRestart : rpcAfterFirst).filter(row => row.method === 'session/new')).toHaveLength(0);
+          const calls = w.rpcProcesses().slice(restart ? rpcBeforeRestart : rpcAfterFirst);
+          const prompts = calls.filter(row => row.method === 'session/prompt');
+          expect(prompts).toHaveLength(restart ? 10 : 9);
+          // A catalog probe can open its own session at startup. Check every process that took an owner prompt.
+          const owners = new Set(prompts.map(row => row.pid));
+          expect(calls.filter(row => row.method === 'session/new' && owners.has(row.pid))).toHaveLength(0);
+          if (restart) expect(calls.some(row => row.pid === prompts[0]?.pid && row.method === 'session/load')).toBe(true);
         }
         console.log(`WARM_NEXT ${engine} restart=${restart} reused=${restart ? '10/10' : '9/9'} pending=9/9`);
       } finally { await w.fixture.close(); }
@@ -281,6 +287,7 @@ async function world(engine: 'claude' | 'acp', observePublication = false) {
     const file=path.join(process.env.MURAGE_DATA_DIR,'config.json'),config=JSON.parse(fs.readFileSync(file,'utf8'));
     if (${JSON.stringify(engine)}==='acp') config.instances.verification={driver:'grokAgent',config:{cli:fileURLToPath(${url('server/testing/fake-acp-cli.ts')})},environment:{
       FAKE_ACP_UNIQUE_SESSIONS:'1',FAKE_ACP_MCP_LIST:'all:ready',FAKE_ACP_MCP_READY:'1',FAKE_ACP_MCP_READY_METHOD:'_x.ai/mcp_initialized',
+      FAKE_ACP_RPC_LOG:path.join(process.env.MURAGE_DATA_DIR,'warm-rpc-processes.jsonl'),
       FAKE_ACP_RPC_FULL_LOG:path.join(process.env.MURAGE_DATA_DIR,'warm-rpc.jsonl')}};
     config.instances.verification.environment={...config.instances.verification.environment,FAKE_CLAUDE_DUMP_EACH_TURN:'1'};
     fs.writeFileSync(file,JSON.stringify(config));
@@ -343,6 +350,10 @@ async function world(engine: 'claude' | 'acp', observePublication = false) {
 
   };
   const rpc = (): any[] => { const file = join(fixture.info.dataDir, 'warm-rpc.jsonl'); return existsSync(file) ? readFileSync(file, 'utf8').trim().split('\n').filter(Boolean).map(line => JSON.parse(line)) : []; };
+  const rpcProcesses = (): { pid: number; method: string }[] => {
+    const file = join(fixture.info.dataDir, 'warm-rpc-processes.jsonl');
+    return existsSync(file) ? readFileSync(file, 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line)) : [];
+  };
   const openJobs = (thread: string): string[] => read(db => db.prepare("SELECT j.id FROM memory_jobs j JOIN memory_sources s ON s.id=j.source_id WHERE s.thread_id=? AND j.status IN ('pending','partial','deferred','leased')").all(thread).map(row => String(row.id)));
   const idle = () => { const file = join(fixture.info.dataDir, 'capture-idle'); return existsSync(file) && readFileSync(file, 'utf8') === 'true'; };
   const release = () => { const file = join(fixture.info.dataDir, 'capture-held'); if (existsSync(file)) unlinkSync(file); };
@@ -351,5 +362,5 @@ async function world(engine: 'claude' | 'acp', observePublication = false) {
     await expect.poll(() => openJobs(bot.threadId).length, { timeout: 150_000, interval: 250 }).toBe(0);
     expect(read(db => Number(db.prepare("SELECT count(*) n FROM memory_jobs j JOIN memory_sources s ON s.id=j.source_id WHERE s.thread_id=? AND j.status='failed'").get(bot.threadId)!.n))).toBe(0);
   };
-  return { fixture, login, api, read, write, log, session, bot, turn, rpc, openJobs, idle, release, capturedTurn };
+  return { fixture, login, api, read, write, log, session, bot, turn, rpcProcesses, openJobs, idle, release, capturedTurn };
 }

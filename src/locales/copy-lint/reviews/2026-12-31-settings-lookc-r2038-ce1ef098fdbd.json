@@ -1,0 +1,135 @@
+{
+  "version": 1,
+  "reviewer": {
+    "kind": "agent",
+    "name": "settings-1029-copyrev-d",
+    "account": "claude-fable-5-2, independent read-only copy seat"
+  },
+  "author": "cl-1029-setlookc",
+  "date": "2026-12-31",
+  "base": "b1ed5acf875d0cc34d03a6391ee4d38c6c03a168",
+  "scope": "MAIN r2038 independent Settings copy verdict",
+  "strings": {
+    "en:settings.r5.tools": {
+      "text": "Web, images and built-in tools",
+      "en": "Web, images and built-in tools",
+      "verdict": "pass"
+    },
+    "en:settings.lookc.rules.askLessNote": {
+      "text": "Tired of approving every step? Raise one bot's level. At Auto it keeps going on its own and may still ask before risky steps.",
+      "en": "Tired of approving every step? Raise one bot's level. At Auto it keeps going on its own and may still ask before risky steps.",
+      "verdict": "pass"
+    },
+    "en:settings.lookc.rules.files": {
+      "text": "How files appear in chat",
+      "en": "How files appear in chat",
+      "verdict": "pass"
+    },
+    "de:settings.r5.tools": {
+      "text": "Web, Bilder und integrierte Werkzeuge",
+      "en": "Web, images and built-in tools",
+      "verdict": "pass"
+    },
+    "de:settings.lookc.rules.askLessNote": {
+      "text": "Keine Lust, jeden Schritt zu bestätigen? Stell einen Bot eine Stufe höher. Auf Automatisch arbeitet er selbst weiter und kann vor riskanten Schritten trotzdem nachfragen.",
+      "en": "Tired of approving every step? Raise one bot's level. At Auto it keeps going on its own and may still ask before risky steps.",
+      "verdict": "pass"
+    },
+    "de:settings.lookc.rules.files": {
+      "text": "Wie Dateien im Chat angezeigt werden",
+      "en": "How files appear in chat",
+      "verdict": "pass"
+    },
+    "es:settings.r5.tools": {
+      "text": "Web, imágenes y herramientas integradas",
+      "en": "Web, images and built-in tools",
+      "verdict": "pass"
+    },
+    "es:settings.lookc.rules.askLessNote": {
+      "text": "¿Cansado de aprobar cada paso? Sube el nivel de un bot. En Automático sigue por su cuenta y aún puede preguntar antes de los pasos arriesgados.",
+      "en": "Tired of approving every step? Raise one bot's level. At Auto it keeps going on its own and may still ask before risky steps.",
+      "verdict": "pass"
+    },
+    "es:settings.lookc.rules.files": {
+      "text": "Cómo se muestran los archivos en el chat",
+      "en": "How files appear in chat",
+      "verdict": "pass"
+    },
+    "fr:settings.r5.tools": {
+      "text": "Web, images et outils intégrés",
+      "en": "Web, images and built-in tools",
+      "verdict": "pass"
+    },
+    "fr:settings.lookc.rules.askLessNote": {
+      "text": "Tu en as assez de valider chaque étape ? Monte le niveau d’un bot. En Automatique, il continue seul et peut encore te demander avant une étape risquée.",
+      "en": "Tired of approving every step? Raise one bot's level. At Auto it keeps going on its own and may still ask before risky steps.",
+      "verdict": "pass"
+    },
+    "fr:settings.lookc.rules.files": {
+      "text": "Affichage des fichiers dans la conversation",
+      "en": "How files appear in chat",
+      "verdict": "pass"
+    },
+    "hi:settings.r5.tools": {
+      "text": "वेब, चित्र और बिल्ट-इन टूल",
+      "en": "Web, images and built-in tools",
+      "verdict": "pass"
+    },
+    "hi:settings.lookc.rules.askLessNote": {
+      "text": "हर कदम की अनुमति देते-देते थक गए हैं? किसी बॉट का स्तर बढ़ाएँ। ऑटो पर वह खुद आगे बढ़ता है और जोखिम वाले कदम से पहले फिर भी पूछ सकता है।",
+      "en": "Tired of approving every step? Raise one bot's level. At Auto it keeps going on its own and may still ask before risky steps.",
+      "verdict": "pass"
+    },
+    "hi:settings.lookc.rules.files": {
+      "text": "चैट में फ़ाइलें कैसे दिखें",
+      "en": "How files appear in chat",
+      "verdict": "pass"
+    },
+    "ja:settings.r5.tools": {
+      "text": "ウェブ、画像、内蔵ツール",
+      "en": "Web, images and built-in tools",
+      "verdict": "pass"
+    },
+    "ja:settings.lookc.rules.askLessNote": {
+      "text": "毎回の承認が多い場合は、ボットのレベルを上げられます。「自動」では自分で進み、リスクのある操作の前には確認することがあります。",
+      "en": "Tired of approving every step? Raise one bot's level. At Auto it keeps going on its own and may still ask before risky steps.",
+      "verdict": "pass"
+    },
+    "ja:settings.lookc.rules.files": {
+      "text": "チャットでのファイル表示",
+      "en": "How files appear in chat",
+      "verdict": "pass"
+    },
+    "pt-br:settings.r5.tools": {
+      "text": "Web, imagens e ferramentas integradas",
+      "en": "Web, images and built-in tools",
+      "verdict": "pass"
+    },
+    "pt-br:settings.lookc.rules.askLessNote": {
+      "text": "Cansou de aprovar cada etapa? Aumente o nível de um bot. No Automático, ele segue sozinho e ainda pode perguntar antes de etapas arriscadas.",
+      "en": "Tired of approving every step? Raise one bot's level. At Auto it keeps going on its own and may still ask before risky steps.",
+      "verdict": "pass"
+    },
+    "pt-br:settings.lookc.rules.files": {
+      "text": "Como os arquivos aparecem na conversa",
+      "en": "How files appear in chat",
+      "verdict": "pass"
+    },
+    "zh:settings.r5.tools": {
+      "text": "网页、图片和内置工具",
+      "en": "Web, images and built-in tools",
+      "verdict": "pass"
+    },
+    "zh:settings.lookc.rules.askLessNote": {
+      "text": "每一步都要批准太麻烦？可以提高某个机器人的级别。在自动模式下，它会自行继续，遇到有风险的操作仍可能询问。",
+      "en": "Tired of approving every step? Raise one bot's level. At Auto it keeps going on its own and may still ask before risky steps.",
+      "verdict": "pass"
+    },
+    "zh:settings.lookc.rules.files": {
+      "text": "文件在聊天中的显示方式",
+      "en": "How files appear in chat",
+      "verdict": "pass"
+    }
+  },
+  "files": {}
+}

@@ -21,6 +21,7 @@ import { closeTurnLineage, openTurnLineage } from "./lineage-write.ts";
 import { memoryRefKey, type LineageReader, type MemoryRef } from "./lineage-types.ts";
 import { recordTurnObject } from "./prompt-parts.ts";
 import { noteReceiptOutput } from "./receipt-outputs.ts";
+import { linkMemoryDisclosureOutput } from "./disclosures.ts";
 import { ensureScope, reconcileMemoryRoster } from "./policy.ts";
 import { setMemoryMode } from "./repository.ts";
 import { memoryRevocationIdle, stopMemoryRevocation, wakeMemoryRevocation } from "./memory-revocation.ts";
@@ -123,6 +124,54 @@ it("R-1 receipt revoked: its outputs are withheld for audience readers at the co
 // W9 (INHERITANCE AT WRITE): a record re-linked to a forgotten line's source after the Forget (import.ts:254, inheritEdge at the edge's write)
 // reads withheld through the deny rule, and the edit's revoke code writes ONE thing: the generation (a prepared prompt fails its send fence).
 // No job, mark, frontier, pending or late-note row. Fixture as deny-rule-1023.test.ts build(): owner line, a reply captured as a source.
+/** A source `named`, and `n` replies in `threadId`, a turn each, all but the first with a receipt that cites it. */
+function citedChat(threadId: string, n: number): { ids: string[]; lsns: number[] } {
+  const db = database(), scope = ensureBotScope(db, "bot-c"), ids: string[] = [], lsns: number[] = [];
+  db.prepare("INSERT OR IGNORE INTO memory_sources VALUES('named',?,NULL,NULL,NULL,1,'named','text','bot','recorded',NULL,'active')").run(scope);
+  transaction(() => {
+    appendMessage(threadId, msg(`${threadId}-o`, { role: "user" }));
+    for (let i = 0; i < n; i++) {
+      const id = `${threadId}-g${i}`, turn = openTurnLineage(db, { threadId, turnId: id });
+      try { appendMessage(threadId, msg(id, { parentId: i ? ids[i - 1] : `${threadId}-o` })); } finally { closeTurnLineage(turn); }
+      ids.push(id); lsns.push(Number(db.prepare("SELECT lsn FROM memory_line_lineage WHERE message_id=?").get(id)!.lsn));
+      if (!i) continue;
+      db.prepare("INSERT INTO memory_disclosures(bundle_id,thread_id,driver_instance,native_session,record_versions,source_versions,policy_revision,deletion_epoch,token_count,state,created_at) VALUES(?,?,'claude','native','[]',?,0,0,0,'delivered',0)")
+        .run(`bundle-${id}`, threadId, JSON.stringify([{ id: "named", revision: 1 }]));
+      noteReceiptOutput(db, `bundle-${id}`, threadId, lsns[i]!, { driverInstance: "claude", nativeSession: `session-${i % 3}` });
+    }
+  });
+  return { ids, lsns };
+}
+const forgetNamed = () => commitRevoke(database(), { kind: "memory", ref: { kind: "source", id: "named", version: 1 }, cause: "forget" });
+
+it("a Forget cited by many replies of one chat writes one point and one range there, and every cited reply is withheld", () => {
+  const { ids } = citedChat("many", 401), other = citedChat("few", 2);
+  ready();
+  const R = forgetNamed();
+  const rows = (thread: string) => [count("SELECT count(*) AS n FROM memory_deny_point WHERE revoke_id=? AND thread_id=?", R, thread), count("SELECT count(*) AS n FROM memory_deny_range WHERE thread_id=?", thread)];
+  expect([rows("many"), rows("few")], "the rows do not grow with the replies").toEqual([[1, 1], [1, 1]]);
+  expect(ids.map(id => lineState("many", id, CONTENT)).filter(one => one === "withheld").length, "every cited reply").toBe(400);
+  expect([lineState("many", ids[0]!, CONTENT), lineState("few", other.ids[0]!, CONTENT), lineState("few", other.ids[1]!, CONTENT)]).toEqual(["shown", "shown", "withheld"]);
+  expect(count("SELECT count(*) AS n FROM memory_deny_session WHERE revoke_id=? AND thread_id='many'", R), "each engine session that held it").toBe(3);
+});
+
+it("a Forget reaches the memories taken from every cited reply, one with no stored turn too, and the copies of each", () => {
+  const { ids } = citedChat("cited", 6), db = database(), scope = ensureBotScope(db, "bot-c");
+  const taken = [0, 2, 3, 5].map(i => { db.prepare("INSERT INTO memory_sources VALUES(?,?,'cited',?,NULL,1,?,'text','bot','recorded',NULL,'active')").run(`src-${i}`, scope, ids[i]!, `src-${i}`); return { kind: "source", id: `src-${i}`, version: 1 } as MemoryRef; });
+  appendMessage("copies", msg("copies-o", { role: "user" }));
+  appendMessage("copies", msg("copy-4", { parentId: "copies-o", copyOf: { threadId: "cited", messageIds: [ids[4]!] } } as Partial<Message>));
+  appendMessage("copies", msg("copy-0", { parentId: "copy-4", copyOf: { threadId: "cited", messageIds: [ids[0]!] } } as Partial<Message>));
+  db.prepare("UPDATE memory_line_lineage SET turn_lsn=NULL WHERE message_id=?").run(ids[3]!); // as an older file holds it
+  ready();
+  forgetNamed();
+  expect(ids.map(id => lineState("cited", id, CONTENT)), "THE REPLIES").toEqual(["shown", ...Array(5).fill("withheld")]);
+  expect(taken.map(state), "THE MEMORIES taken from replies 0, 2, 3 and 5").toEqual(["shown", "withheld", "withheld", "withheld"]);
+  expect([lineState("copies", "copy-4", CONTENT), lineState("copies", "copy-0", CONTENT)], "THE COPIES").toEqual(["withheld", "shown"]);
+  const turn = openTurnLineage(db, { threadId: "cited", turnId: "after" });
+  try { appendMessage("cited", msg("after", { parentId: ids[5]! })); } finally { closeTurnLineage(turn); }
+  expect(lineState("cited", "after", CONTENT), "a reply of a turn begun after the Forget").toBe("shown");
+});
+
 it("W9 an edge written under a forgotten parent: withheld at read, generation +1, no job/mark/frontier/pending/late row", () => {
   reconcileMemoryRoster({ bots: [{ id: "bot", threadId: "private", section: "team-a" }], groups: [] });
   setMemoryMode("active");
@@ -542,3 +591,27 @@ it("W5 undo before receipt repair: an undone range is never kept by the chat's r
   expect(lineState("RW", ids[0]!, CONTENT)).toBe("shown");
   expect(lineState("RW", ids[2]!, AUDIENCE)).toBe("withheld");
 });
+
+// REDZERO-1029: a late reply is settled like the replies before it.
+for (const row of ["no output before the revoke", "only a later output before the revoke"] as const)
+  it(`W13-LATE a reply linked after its receipt was revoked is withheld for audience readers (${row}); content readers unaffected`, () => {
+    const [first, second] = chat("LATE", "bot-late", 2);
+    ready();
+    const db = database();
+    db.prepare("INSERT INTO memory_disclosures(bundle_id,thread_id,driver_instance,native_session,record_versions,source_versions,policy_revision,deletion_epoch,token_count,state,created_at) VALUES('late-1','LATE','d','n','[]','[]',0,0,0,'delivered',0)").run();
+    if (row === "only a later output before the revoke") linkMemoryDisclosureOutput("late-1", second!);
+    db.prepare("UPDATE memory_disclosures SET state='revoked' WHERE bundle_id='late-1'").run();
+    transaction(tx => drainFlipsIntoBulk(tx, 1024));
+    expect(lineState("LATE", first!, AUDIENCE)).toBe("shown");
+    linkMemoryDisclosureOutput("late-1", first!);
+    expect(lineState("LATE", first!, AUDIENCE)).not.toBe("shown");
+    transaction(tx => drainFlipsIntoBulk(tx, 1024));
+    expect([first, second].map(id => lineState("LATE", id!, AUDIENCE))).toEqual(["withheld", "withheld"]);
+    expect([first, second].map(id => lineState("LATE", id!, CONTENT))).toEqual(["shown", "shown"]);
+    expect(count("SELECT count(*) AS n FROM memory_receipt_flips")).toBe(0);
+    // a further reply of the same receipt opens nothing new
+    const jobs = count("SELECT count(*) AS n FROM memory_revoke_jobs");
+    linkMemoryDisclosureOutput("late-1", second!);
+    expect(count("SELECT count(*) AS n FROM memory_receipt_flips")).toBe(0);
+    expect(count("SELECT count(*) AS n FROM memory_revoke_jobs")).toBe(jobs);
+  });

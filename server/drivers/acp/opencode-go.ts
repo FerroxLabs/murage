@@ -16,7 +16,7 @@ import { constants as fsConstants, accessSync, closeSync, existsSync, fstatSync,
 import { homedir, tmpdir } from "node:os";
 import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
-import { decodeInjectId, hostApiKey, localHost, mergeLocalInject, type LocalHost } from "../local-inject.ts";
+import { decodeInjectId, hostApiKey, localEntries, localHost, mergeLocalInject, type LocalHost } from "../local-inject.ts";
 import { isPlainObject, readNativeJsonConfig } from "../native-config-file.ts";
 import { SENSITIVE_PATHS } from "../../../shared/sensitive-paths.ts";
 import { createAcpDriver, type AcpSupport } from "./core.ts";
@@ -349,15 +349,6 @@ export const stripForeignProviderKeys = (env: Record<string, string | undefined>
   }
 };
 
-/** Local providers carry the model names written below. An owner may have taken the provider id for another service. */
-function localProvider(row: unknown, host: LocalHost): boolean {
-  if (!isPlainObject(row) || !isPlainObject(row.options) || row.options.baseURL !== host.baseUrl
-    || !isPlainObject(row.models) || typeof row.name !== "string") return false;
-  const models = Object.entries(row.models);
-  return models.length > 0 && models.every(([id, model]) => isPlainObject(model) && typeof model.name === "string"
-    && model.name.startsWith(`${id} (`) && model.name.endsWith(")"));
-}
-
 /** Upsert an openai-compatible provider so OpenCode can select host/model.
  *
  * The merge itself lives in `opencode-config.ts` and is shared verbatim with
@@ -392,8 +383,11 @@ export function ensureOpenCodeInjectModel(
   const existing = readNativeJsonConfig(path, env.HOME || env.USERPROFILE || homedir());
   const config: Record<string, unknown> = existing?.value ?? { $schema: "https://opencode.ai/config.json" };
   let id = inject.host, target = config;
-  const providers = config.provider;
-  if (host.source === "added" && isPlainObject(providers) && Object.hasOwn(providers, id) && !localProvider(providers[id], host)) {
+  const providers = isPlainObject(config.provider) ? config.provider : {};
+  const entries = localEntries(path);
+  const previous = providers[id];
+  if (isPlainObject(previous) && (!entries.owns(host.id, id, previous) || !isPlainObject(previous.options)
+      || previous.options.baseURL !== host.baseUrl || previous.options.apiKey !== hostApiKey(host, env))) {
     // A numbered copy may be another account. Declare a free id just for this process.
     let overlay: unknown;
     try { overlay = registerBusyloopPayloadSite("read", JSON.parse(env.OPENCODE_CONFIG_CONTENT || "{}")); }
@@ -422,6 +416,7 @@ export function ensureOpenCodeInjectModel(
   if (text !== existing?.text) {
     mkdirSync(opencodeConfigDir(env), { recursive: true });
     writeFileAtomic(path, text);
+    if (isPlainObject(config.provider)) entries.record(host.id, id, config.provider[id]);
   }
   return `${id}/${inject.model}`;
 }
@@ -435,10 +430,12 @@ export function removeOpenCodeLocalHost(
   const existing = readNativeJsonConfig(path, env.HOME || env.USERPROFILE || homedir());
   if (!existing) return "absent";
   const provider = existing.value.provider;
-  if (!isPlainObject(provider) || !Object.hasOwn(provider, host.id) || !localProvider(provider[host.id], host)) return "absent";
+  const entries = localEntries(path);
+  if (!isPlainObject(provider) || !Object.hasOwn(provider, host.id) || !entries.owns(host.id, host.id, provider[host.id])) return "absent";
   const next = { ...provider };
   delete next[host.id];
   writeFileAtomic(path, renderOpenCodeConfig({ ...existing.value, provider: next }, existing.text));
+  entries.forget([host.id]);
   return "removed";
 }
 
@@ -1023,11 +1020,14 @@ const support = (loadCatalog: OpenCodeCatalogLoader): AcpSupport => {
   // this machine has a credential. It now lives in `mayRunUnauthenticated`
   // below: the pre-spawn gate is exactly as permissive as before, and the
   // Engines screen stops claiming a login nobody performed.
+  // The turn's config folder is built from the desktop's; the login folder (XDG_DATA_HOME) is not.
+  accountRoot: { name: "OPENCODE_CONFIG_DIR", of: (env) => env.OPENCODE_CONFIG_DIR },
   isAuthenticated: (env) => (
     Boolean(env.OPENCODE_API_KEY)
     || openCodeFluxRouted(env)
     || hasStoredOpenCodeAuth(env)
   ),
+  loginFiles: storedAuthPaths,
   requireAuthenticationBeforeSpawn: true,
   mayRunUnauthenticated: (env, config) => canListOpenCodeModels(env, config.cli),
   classifyError: classifyOpenCodeError,
@@ -1037,8 +1037,8 @@ const support = (loadCatalog: OpenCodeCatalogLoader): AcpSupport => {
   // dev-mode key), overlaid with `environment` so an instance-specific HOME /
   // XDG_CONFIG_HOME / OPENCODE_CONFIG_DIR still decides WHICH opencode.json
   // the connector gate inspects.
-  resolveModels: async (environment, config, options) => {
-    const listed = await loadCatalog(environment, config.cli, { refresh: options?.manual === true });
+  resolveModels: async (environment, config) => {
+    const listed = await loadCatalog(environment, config.cli, { refresh: true });
     const merged = await mergeFluxCatalog(
       await mergeLocalInject(listed, environment),
       "opencodeGo",

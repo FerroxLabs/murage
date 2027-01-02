@@ -1,0 +1,215 @@
+{
+  "version": 1,
+  "reviewer": {
+    "kind": "agent",
+    "name": "desktop-words-reader",
+    "account": "gpt-6.3-astra read-only, independent desktop interface and help review"
+  },
+  "author": "cl-1029-train",
+  "date": "2026-12-31",
+  "base": "b2598319a2d972ffcbdba1b8ff92d9aa6e7c69a7",
+  "scope": "Settings directions, second part",
+  "strings": {
+    "en:ux.l2b.health.go.flux": {
+      "text": "Open Flux Router",
+      "en": "Open Flux Router",
+      "verdict": "pass"
+    },
+    "en:searchSettings.fluxHelp": {
+      "text": "Searches go through Flux Router using the Flux key saved in Settings → Flux Router. Your bots look things up on the live web and answer with what is current.",
+      "en": "Searches go through Flux Router using the Flux key saved in Settings → Flux Router. Your bots look things up on the live web and answer with what is current.",
+      "verdict": "pass"
+    },
+    "en:searchSettings.fluxNoKey": {
+      "text": "Flux search uses the Flux key saved in Settings → Flux Router. Add one there first; until then web search reports that it is not set up.",
+      "en": "Flux search uses the Flux key saved in Settings → Flux Router. Add one there first; until then web search reports that it is not set up.",
+      "verdict": "pass"
+    },
+    "en:settings.l4.voiceNotes.notConfigured": {
+      "text": "Add a Flux, Groq or OpenAI connection in Settings to transcribe voice notes.",
+      "en": "Add a Flux, Groq or OpenAI connection in Settings to transcribe voice notes.",
+      "verdict": "pass"
+    },
+    "en:settings.route.noApiKey": {
+      "text": "{engine} needs an API key. Add one in Settings → API keys.",
+      "en": "{engine} needs an API key. Add one in Settings → API keys.",
+      "verdict": "pass"
+    },
+    "de:searchSettings.fluxHelp": {
+      "text": "Suchanfragen laufen über Flux Router mit dem Flux-Schlüssel, der unter Einstellungen → Flux Router gespeichert ist. Deine Bots recherchieren im aktuellen Web und antworten mit tagesaktuellen Informationen.",
+      "en": "Searches go through Flux Router using the Flux key saved in Settings → Flux Router. Your bots look things up on the live web and answer with what is current.",
+      "verdict": "pass"
+    },
+    "de:searchSettings.fluxNoKey": {
+      "text": "Die Flux-Suche verwendet den unter Einstellungen → Flux Router gespeicherten Flux-Schlüssel. Füge dort zuerst einen hinzu. Bis dahin meldet die Websuche, dass sie nicht eingerichtet ist.",
+      "en": "Flux search uses the Flux key saved in Settings → Flux Router. Add one there first; until then web search reports that it is not set up.",
+      "verdict": "pass"
+    },
+    "de:settings.l4.voiceNotes.notConfigured": {
+      "text": "Füge in den Einstellungen eine Verbindung zu Flux, Groq oder OpenAI hinzu, um Sprachnachrichten zu transkribieren.",
+      "en": "Add a Flux, Groq or OpenAI connection in Settings to transcribe voice notes.",
+      "verdict": "pass"
+    },
+    "de:ux.l2b.health.go.flux": {
+      "text": "Flux Router öffnen",
+      "en": "Open Flux Router",
+      "verdict": "pass"
+    },
+    "de:settings.route.noApiKey": {
+      "text": "{engine} braucht einen API-Schlüssel. Füge einen unter Einstellungen → API-Schlüssel hinzu.",
+      "en": "{engine} needs an API key. Add one in Settings → API keys.",
+      "verdict": "pass"
+    },
+    "es:searchSettings.fluxHelp": {
+      "text": "Las búsquedas pasan por Flux Router con la clave de Flux guardada en Ajustes → Flux Router. Tus bots consultan la web en tiempo real y responden con información actualizada.",
+      "en": "Searches go through Flux Router using the Flux key saved in Settings → Flux Router. Your bots look things up on the live web and answer with what is current.",
+      "verdict": "pass"
+    },
+    "es:searchSettings.fluxNoKey": {
+      "text": "La búsqueda de Flux usa la clave de Flux guardada en Ajustes → Flux Router. Añade una allí primero; hasta entonces, la búsqueda web indicará que no está configurada.",
+      "en": "Flux search uses the Flux key saved in Settings → Flux Router. Add one there first; until then web search reports that it is not set up.",
+      "verdict": "pass"
+    },
+    "es:settings.l4.voiceNotes.notConfigured": {
+      "text": "Añade una conexión de Flux, Groq u OpenAI en Ajustes para transcribir notas de voz.",
+      "en": "Add a Flux, Groq or OpenAI connection in Settings to transcribe voice notes.",
+      "verdict": "pass"
+    },
+    "es:ux.l2b.health.go.flux": {
+      "text": "Abrir Flux Router",
+      "en": "Open Flux Router",
+      "verdict": "pass"
+    },
+    "es:settings.route.noApiKey": {
+      "text": "{engine} necesita una clave de API. Añade una en Ajustes → Claves de API.",
+      "en": "{engine} needs an API key. Add one in Settings → API keys.",
+      "verdict": "pass"
+    },
+    "fr:searchSettings.fluxHelp": {
+      "text": "Les recherches passent par Flux Router avec la clé Flux enregistrée dans Réglages → Flux Router. Tes bots consultent le web en direct et répondent avec des informations à jour.",
+      "en": "Searches go through Flux Router using the Flux key saved in Settings → Flux Router. Your bots look things up on the live web and answer with what is current.",
+      "verdict": "pass"
+    },
+    "fr:searchSettings.fluxNoKey": {
+      "text": "La recherche Flux utilise la clé Flux enregistrée dans Réglages → Flux Router. Ajoutes-en une d’abord ; en attendant, la recherche web indique qu’elle n’est pas configurée.",
+      "en": "Flux search uses the Flux key saved in Settings → Flux Router. Add one there first; until then web search reports that it is not set up.",
+      "verdict": "pass"
+    },
+    "fr:settings.l4.voiceNotes.notConfigured": {
+      "text": "Ajoute une connexion Flux, Groq ou OpenAI dans Réglages pour transcrire les notes vocales.",
+      "en": "Add a Flux, Groq or OpenAI connection in Settings to transcribe voice notes.",
+      "verdict": "pass"
+    },
+    "fr:ux.l2b.health.go.flux": {
+      "text": "Ouvrir Flux Router",
+      "en": "Open Flux Router",
+      "verdict": "pass"
+    },
+    "fr:settings.route.noApiKey": {
+      "text": "{engine} a besoin d’une clé API. Ajoutes-en une dans Réglages → Clés API.",
+      "en": "{engine} needs an API key. Add one in Settings → API keys.",
+      "verdict": "pass"
+    },
+    "hi:searchSettings.fluxHelp": {
+      "text": "खोजें सेटिंग → Flux Router में सहेजी गई Flux कुंजी का उपयोग करके Flux Router के ज़रिए होती हैं। आपके बॉट लाइव वेब पर जानकारी खोजते हैं और मौजूदा जानकारी के साथ जवाब देते हैं।",
+      "en": "Searches go through Flux Router using the Flux key saved in Settings → Flux Router. Your bots look things up on the live web and answer with what is current.",
+      "verdict": "pass"
+    },
+    "hi:searchSettings.fluxNoKey": {
+      "text": "Flux खोज सेटिंग → Flux Router में सहेजी गई Flux कुंजी का उपयोग करती है। पहले वहाँ एक कुंजी जोड़ें; तब तक वेब खोज बताएगी कि वह सेट अप नहीं है।",
+      "en": "Flux search uses the Flux key saved in Settings → Flux Router. Add one there first; until then web search reports that it is not set up.",
+      "verdict": "pass"
+    },
+    "hi:settings.l4.voiceNotes.notConfigured": {
+      "text": "वॉइस नोट को लिखित रूप में बदलने के लिए सेटिंग में Flux, Groq या OpenAI का कनेक्शन जोड़ें।",
+      "en": "Add a Flux, Groq or OpenAI connection in Settings to transcribe voice notes.",
+      "verdict": "pass"
+    },
+    "hi:ux.l2b.health.go.flux": {
+      "text": "Flux Router खोलें",
+      "en": "Open Flux Router",
+      "verdict": "pass"
+    },
+    "hi:settings.route.noApiKey": {
+      "text": "{engine} को API कुंजी चाहिए। सेटिंग → “API कुंजियाँ” पेज पर एक जोड़ें।",
+      "en": "{engine} needs an API key. Add one in Settings → API keys.",
+      "verdict": "pass"
+    },
+    "ja:searchSettings.fluxHelp": {
+      "text": "検索は、「設定 → Flux Router」に保存された Flux キーを使用して Flux Router 経由で行われます。ボットはライブのウェブで情報を調べ、最新の内容で回答します。",
+      "en": "Searches go through Flux Router using the Flux key saved in Settings → Flux Router. Your bots look things up on the live web and answer with what is current.",
+      "verdict": "pass"
+    },
+    "ja:searchSettings.fluxNoKey": {
+      "text": "Flux 検索は 「設定 → Flux Router」に保存された Flux キーを使用します。先にそこでキーを追加してください。追加するまでは、ウェブ検索は未設定である旨を報告します。",
+      "en": "Flux search uses the Flux key saved in Settings → Flux Router. Add one there first; until then web search reports that it is not set up.",
+      "verdict": "pass"
+    },
+    "ja:settings.l4.voiceNotes.notConfigured": {
+      "text": "ボイスノートを文字起こしするには、「設定」で Flux、Groq、OpenAI のいずれかの接続を追加してください。",
+      "en": "Add a Flux, Groq or OpenAI connection in Settings to transcribe voice notes.",
+      "verdict": "pass"
+    },
+    "ja:ux.l2b.health.go.flux": {
+      "text": "Flux Router を開く",
+      "en": "Open Flux Router",
+      "verdict": "pass"
+    },
+    "ja:settings.route.noApiKey": {
+      "text": "{engine} には API キーが必要です。「設定 → API キー」で追加してください。",
+      "en": "{engine} needs an API key. Add one in Settings → API keys.",
+      "verdict": "pass"
+    },
+    "pt-br:searchSettings.fluxHelp": {
+      "text": "As pesquisas passam pelo Flux Router usando a chave do Flux salva em Configurações → Flux Router. Seus bots consultam a web em tempo real e respondem com informações atualizadas.",
+      "en": "Searches go through Flux Router using the Flux key saved in Settings → Flux Router. Your bots look things up on the live web and answer with what is current.",
+      "verdict": "pass"
+    },
+    "pt-br:searchSettings.fluxNoKey": {
+      "text": "A pesquisa do Flux usa a chave do Flux salva em Configurações → Flux Router. Adicione uma lá primeiro; até lá, a pesquisa na web informará que não está configurada.",
+      "en": "Flux search uses the Flux key saved in Settings → Flux Router. Add one there first; until then web search reports that it is not set up.",
+      "verdict": "pass"
+    },
+    "pt-br:settings.l4.voiceNotes.notConfigured": {
+      "text": "Adicione uma conexão do Flux, Groq ou OpenAI em Configurações para transcrever notas de voz.",
+      "en": "Add a Flux, Groq or OpenAI connection in Settings to transcribe voice notes.",
+      "verdict": "pass"
+    },
+    "pt-br:ux.l2b.health.go.flux": {
+      "text": "Abrir Flux Router",
+      "en": "Open Flux Router",
+      "verdict": "pass"
+    },
+    "pt-br:settings.route.noApiKey": {
+      "text": "{engine} precisa de uma chave de API. Adicione uma em Configurações → Chaves de API.",
+      "en": "{engine} needs an API key. Add one in Settings → API keys.",
+      "verdict": "pass"
+    },
+    "zh:searchSettings.fluxHelp": {
+      "text": "搜索将通过 Flux Router 进行，使用“设置 → Flux Router”中保存的 Flux 密钥。你的机器人会在实时网络上查找信息，并给出最新的回答。",
+      "en": "Searches go through Flux Router using the Flux key saved in Settings → Flux Router. Your bots look things up on the live web and answer with what is current.",
+      "verdict": "pass"
+    },
+    "zh:searchSettings.fluxNoKey": {
+      "text": "Flux 搜索使用“设置 → Flux Router”中保存的 Flux 密钥。请先在那里添加密钥；在此之前，网页搜索会提示尚未设置。",
+      "en": "Flux search uses the Flux key saved in Settings → Flux Router. Add one there first; until then web search reports that it is not set up.",
+      "verdict": "pass"
+    },
+    "zh:settings.l4.voiceNotes.notConfigured": {
+      "text": "在“设置”中添加 Flux、Groq 或 OpenAI 连接，即可转写语音笔记。",
+      "en": "Add a Flux, Groq or OpenAI connection in Settings to transcribe voice notes.",
+      "verdict": "pass"
+    },
+    "zh:ux.l2b.health.go.flux": {
+      "text": "打开 Flux Router",
+      "en": "Open Flux Router",
+      "verdict": "pass"
+    },
+    "zh:settings.route.noApiKey": {
+      "text": "{engine} 需要 API 密钥。请在“设置 → API 密钥”中添加。",
+      "en": "{engine} needs an API key. Add one in Settings → API keys.",
+      "verdict": "pass"
+    }
+  },
+  "files": {}
+}

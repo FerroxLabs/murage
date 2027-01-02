@@ -191,10 +191,17 @@ export function handDownLive(handDown: CallHandDown, messages: Message[]): boole
   return at < 0 || at === latestOwner;
 }
 
+/** The run a spoken "cancel that" means. Work the call itself handed down and that is starting or running: the run working now.
+ *  Otherwise the run that worked when the owner spoke; one that began while the voice was still answering is left alone. */
+export function runToCancel(handDowns: CallHandDown[], messages: Message[], atWords: number | undefined, now: number | undefined): number | undefined {
+  const own = handDowns.some((h) => (h.state === "sending" || h.state === "accepted") && handDownLive(h, messages));
+  return own ? now : atWords ?? now;
+}
+
 /** Interrupt the member's running turn, and relabel only the hand-downs that
  *  are starting or running. Finished ones keep their state. */
-export function interruptHandDowns(memory: RoomHostMemory, memberId: string, ctx: { groupId: string; threadId: string }, messages: Message[], dispatch: Dispatch): void {
-  dispatch({ type: "interruptGroup", groupId: ctx.groupId, threadId: ctx.threadId });
+export function interruptHandDowns(memory: RoomHostMemory, memberId: string, ctx: { groupId: string; threadId: string; turnStartedAt?: number }, messages: Message[], dispatch: Dispatch): void {
+  dispatch({ type: "interruptGroup", groupId: ctx.groupId, threadId: ctx.threadId, speakerOnly: true, turnStartedAt: ctx.turnStartedAt });
   for (const handDown of memory.handDowns(memberId)) {
     if (handDown.state === "accepted" && handDownLive(handDown, messages)) memory.updateHandDown(memberId, handDown.id, { state: "cancelled" });
   }

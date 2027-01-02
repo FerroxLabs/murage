@@ -106,9 +106,10 @@ window.EventSource = FakeEvents as unknown as typeof EventSource;
 window.fetch = (async (path: string) => {
   const url = String(path);
   if (url === "/session") return {ok:false,status:401};
-  const body = url.includes("resource-ticket") ? {ticket:"fixture"} : url.includes("desktop-secret") ? {secret:["01234567","89abcdef"].join("").repeat(4)} : url === "/api/instances" ? {instances:[]} : url === "/api/config" ? {config:{}} : url === "/api/routines" ? {routines:[],runs:[]} : url === "/api/webhooks" ? {webhooks:[]} : undefined;
+  const config = { surface: "remote", computer: false, composio: { configured: false } };
+  const body = url.includes("resource-ticket") ? {ticket:"fixture"} : url.includes("desktop-secret") ? {secret:["01234567","89abcdef"].join("").repeat(4)} : url === "/api/instances" ? {instances:[]} : url === "/api/config" ? config : url === "/api/routines" ? {routines:[],runs:[]} : url === "/api/webhooks" ? {webhooks:[]} : undefined;
   const reply = body ?? await request(url);
-  return { ok:true, status:200, json: () => Promise.resolve(reply) };
+  return Response.json(reply);
 }) as unknown as typeof fetch;
 const mount = () => flushSync(() => root.render(<App />));
 (window as any).fixture = {

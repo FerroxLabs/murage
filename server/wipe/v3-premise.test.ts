@@ -2,17 +2,16 @@
 // OWNER premise ruling: MAIN. OWNER shell witnesses: wipe-v3-tests.
 // OWNER cross-platform fixture adaptation: c4-misc-a2.
 import {execFileSync} from 'node:child_process';
-import {mkdtempSync,realpathSync,rmSync,writeFileSync} from 'node:fs';
+import {mkdtempSync,rmSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {expect,it} from 'vitest';
 
 // These witnesses execute only inert argument/stdin printers, never deletion.
 // MAIN RULING 1114-C4A-WIPE-WINS: run the same shell witnesses on every OS.
-// Bash reports physical POSIX paths: resolve macOS temp aliases and Git Bash drives.
 const shellPath=(path:string)=>path.replaceAll('\\','/');
-const shellDirectory=(path:string)=>shellPath(realpathSync(path))
- .replace(/^([a-z]):\//i,(_match,drive:string)=>`/${drive.toLowerCase()}/`);
+// Git Bash can mount the native temp directory as /tmp.
+const shellDirectory=(cwd:string)=>execFileSync('bash',['--noprofile','--norc','-c','pwd -P'],{cwd,encoding:'utf8'}).trimEnd();
 it('V3-PREMISE G4 expands caller names before env changes directory',()=>{
  // MAIN RULING WIPE-V3-PREMISE: the caller expands names before the child changes directory.
  const cwd=mkdtempSync(join(tmpdir(),'wipe-premise-'));

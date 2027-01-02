@@ -232,9 +232,9 @@ export function SkillDetailPane({ skillId, bots, compact, onChanged }: SkillDeta
       // A kept draft can differ from the browser selection captured when Save starts.
       if (browser) { setSelectionId(skill.ref); browser.selectChangedSkill(skill.ref, skillId); }
       onChanged();
-      // The save response may be a summary; reload the copy for its text and files.
+      // The save answers with a summary: another skill is read whole, this one keeps the saved text while it is read again.
       if (skill.ref !== activeId) setActiveId(skill.ref);
-      else void load();
+      else { setDetail((now) => now && { ...now, ...skill }); void load(); }
     }} /> : <>
       <header className="shrink-0 px-[var(--skill-pad)] pt-[18px]">
         <h2 className={`${compact ? "text-[16px]" : "text-[19px]"} break-words font-semibold leading-tight tracking-[-0.01em]`}>{reader.name}</h2>

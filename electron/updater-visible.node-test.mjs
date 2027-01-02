@@ -150,3 +150,16 @@ test("fallback feed switches to a generic provider and back to GitHub", async ()
     { provider: "github", owner: "FerroxLabs", repo: "murage-releases" },
   ]);
 });
+
+test("every finished check says whether it got an answer, also when a background failure goes back to idle", async () => {
+  const checks = [];
+  const h = harness({ onChecked: ok => checks.push(ok) });
+  let fail = true;
+  h.updater.checkForUpdates = async () => { if (fail) throw new Error("offline"); return { isUpdateAvailable: false }; };
+  await h.coordinator.check();
+  assert.equal(h.getState().status, "idle");
+  assert.equal(checks.at(-1), false);
+  fail = false;
+  await h.coordinator.check();
+  assert.equal(checks.at(-1), true);
+});

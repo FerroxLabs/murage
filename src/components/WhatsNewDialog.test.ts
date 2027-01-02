@@ -4,6 +4,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
+import { resolveSettingsSection } from "@/lib/settings-pages";
 
 const frames: FrameRequestCallback[] = [];
 const elements = new Map<string, unknown>();
@@ -22,7 +23,7 @@ class FakeElement {
 Object.assign(globalThis, { HTMLElement: FakeElement });
 const { WhatsNewCard, WhatsNewDialog, whatsNewCardCount, whatsNewContent, WHATS_NEW_ART, WHATS_NEW_PAGES, WHATS_NEW_TILES, WHATS_NEW_MORE, WHATS_NEW_TILES_102, WHATS_NEW_MORE_102, WHATS_NEW_TILES_106, WHATS_NEW_MORE_106, WHATS_NEW_MORE_1014, WHATS_NEW_TILES_1015, WHATS_NEW_MORE_1015, WHATS_NEW_MORE_1016, WHATS_NEW_MORE_1017, WHATS_NEW_MORE_1018, whatsNewArrowStep } = await import("./WhatsNewDialog");
 const { runWhatsNewAction, openOutside, CHROME_STORE_OPEN_FAILED } = await import("./WhatsNewHost");
-const { whatsNewPage, whatsNewTarget } = await import("@/lib/whats-new");
+const { APP_VERSION, whatsNewPage, whatsNewTarget } = await import("@/lib/whats-new");
 
 const source = readFileSync(new URL("./WhatsNewDialog.tsx", import.meta.url), "utf8");
 const render = (index: number) => renderToStaticMarkup(createElement(WhatsNewCard, {
@@ -177,8 +178,8 @@ describe("where the shortcuts go", () => {
     }
   });
 
-  it("opens Settings at Models for Gemini", () => {
-    expect(run("gemini").dispatch.mock.calls).toEqual([[{ type: "toggleAppSettings", open: true, section: "models" }]]);
+  it("opens the API key field for Gemini", () => {
+    expect(run("gemini").dispatch.mock.calls).toEqual([[{ type: "toggleAppSettings", open: true, section: "providers", anchor: "paste-any-keys" }]]);
   });
 
   it("opens Bot defaults at the no activity limit for Work runs to the end, by anchor so the page's Advanced opens first", () => {
@@ -202,7 +203,9 @@ describe("where the shortcuts go", () => {
     expect(readFileSync(new URL("./RoomTurnTimeoutSettings.tsx", import.meta.url), "utf8")).toContain('id="room-turn-timeout-input"');
     const tools = readFileSync(new URL("./ToolsSettings.tsx", import.meta.url), "utf8");
     expect(tools).toContain("id={`images-tab-${id}`}");
-    expect(readFileSync(new URL("./settings/page-registry.tsx", import.meta.url), "utf8")).toContain('webSearch: () => import("./pages/SearchImagesDictationPage")');
+    expect(readFileSync(new URL("./settings/page-registry.tsx", import.meta.url), "utf8")).toContain('tools: () => import("./pages/ToolsPage")');
+    expect(readFileSync(new URL("./settings/pages/ToolsPage.tsx", import.meta.url), "utf8")).toMatch(/<SearchImagesDictationPage /);
+    for (const [old, anchor] of [["webSearch", "search-settings-heading"], ["images", "image-settings-heading"], ["voice", "voice-settings-heading"]] as const) expect(resolveSettingsSection(old)).toMatchObject({ section: "tools", anchor });
     expect(readFileSync(new URL("./settings/pages/SearchImagesDictationPage.tsx", import.meta.url), "utf8")).toMatch(/<ImagesSettings \/>/);
     expect(tools).toMatch(/function ImagesSettings\(\)[\s\S]*?<ImageSettings showLibrary=\{false\} \/>/);
     expect(readFileSync(new URL("./settings/pages/BotDefaultsPage.tsx", import.meta.url), "utf8")).toMatch(/<RoomTurnTimeoutSettings \/>/);
@@ -638,4 +641,13 @@ describe("one page per release, from 1.0.14 on", () => {
     const pages = readFileSync(new URL("./whats-new-pages.ts", import.meta.url), "utf8");
     expect(pages).not.toMatch(/^import /m);
   });
+});
+
+it("shows where work happens in a new project in the current What's New", () => {
+  const html = text(renderToStaticMarkup(createElement(WhatsNewCard, {
+    index: 0, version: APP_VERSION, releaseNotesUrl: "https://example.test/notes",
+    onNext: () => {}, onClose: () => {}, onAction: () => {},
+  })));
+  expect(html).toContain("New projects use Main and threads.");
+  expect(html).toContain("Bots suggest next steps unless you turned them off.");
 });

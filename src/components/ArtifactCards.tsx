@@ -166,7 +166,7 @@ function HtmlFrame({ artifact, content }: { artifact: Artifact; content: string 
 
 export function InlineArtifactCard({ artifact, start, busy, onDownload, onNativeAction, onOpenHere }: {
   artifact: Artifact; start: FileDisplay | undefined; busy: boolean; onDownload: () => void;
-  onNativeAction?: (file: Artifact, operation: "open" | "reveal") => void; onOpenHere: () => void;
+  onNativeAction?: (file: Artifact, operation: "open" | "reveal") => void; onOpenHere?: () => void;
 }) {
   const kind = artifactInlineKind(artifact);
   const isText = kind === "markdown" || kind === "code";
@@ -446,9 +446,8 @@ export function ArtifactCards({ ids, voiceNote }: { ids: string[]; /** The messa
           onDownload={() => { void action(() => downloadSavedArtifact(artifact)); }}
           onReveal={native ? () => { void action(() => native(artifact, "reveal")); } : undefined} />
       : <InlineArtifactCard key={`${artifact.id}:${artifact.sha256}:${artifact.savedState}:${start}`} artifact={artifact} start={start} busy={busy}
-      // Open here (F4-T3): the working file this version came from, in the
-      // pane beside this chat, named by the identity the server registered.
-      onOpenHere={() => dispatch({ type: "workspacePane", action: { type: "open", scope: { botId: artifact.botId, threadId: artifact.threadId }, relativePath: artifact.relativePath, mode: "preview" } })}
+      // Only a direct chat mounts the workspace pane. Rooms use the saved preview.
+      onOpenHere={state.groups?.some(group => group.id === state.selectedId) ? undefined : () => dispatch({ type: "workspacePane", action: { type: "open", scope: { botId: artifact.botId, threadId: artifact.threadId }, relativePath: artifact.relativePath, mode: "preview" } })}
       onDownload={() => { void action(() => downloadSavedArtifact(artifact)); }}
       onNativeAction={native ? (file, operation) => { void action(() => native(file, operation)); } : undefined} />;
     })}

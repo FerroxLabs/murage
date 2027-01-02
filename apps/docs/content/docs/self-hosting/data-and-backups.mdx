@@ -38,7 +38,29 @@ Once your backup folder and recovery key are chosen and you have allowed Murage 
 
 If SQLite recovery left a `lost_and_found` table in your conversation database, your backups leave those rows out, because they can contain email text or words you deleted. The backup still completes with your conversations, and its result says "Recovered database fragments were not included. They are still on this computer." The rows stay in the database on this computer. A table, index, view or trigger that Murage did not make, for example one added by a database tool, is left out too: the backup completes, its result names what was left out, and it stays in the database on this computer. A backup still stops when one of Murage's own tables was changed; the notice names that table when the name can be shown safely.
 
+Backups keep your desktop notification settings, your pause on automatic work and your monthly spending reminder. When you restore an older backup without desktop notification settings, desktop alerts stay off. You can turn them on in Settings.
+
+## Backup mode
+
+Choose **Make a backup now** or **Choose backup to restore**. Murage checks its backup tool before opening the file picker. Wait for the result in that window. If the check fails, you can choose the same button again without restarting Murage.
+
+On Windows, if Murage says the backup folder name is too long, choose a folder closer to the top of the drive. The full path needs room for a working folder inside it.
+
+## Restore your settings
+
+A restore keeps the Simple or Advanced settings view saved in the backup.
+
+If Windows holds a folder open, Murage retries the move for up to two seconds. If the move still fails, your original files are intact. Close any windows or apps using the folder. If Murage asks you to choose **Undo a restore**, do that before trying again.
+
+## Earlier messages in a restored chat
+
+When Murage starts, it reconnects separated messages from an older backup when the backup shows they came from the same exchange. If that is unclear, the most recent part of the chat stays readable and the gap remains. Murage also leaves the gap in place when reconnecting could reveal something you deleted or asked it to forget. You don’t need to restore again.
+
 ## What was left out
+
+After **Back up now** or a daily backup, open **Show details** on the Backups page if anything was left out. For an unreadable message, Murage shows the chat name when available. Documents saved only inside a Local VM need a separate copy.
+
+If a backup left out unreadable messages, the notice above the chat while engines are off tells you how many. Open `restore-review.json` in the Murage data folder for the list of message references. Older backups may list only some of the missing messages.
 
 Murage keeps a bot’s work even in a folder with a name that tools also use, such as `venv`. It can leave out folders that tools mark as caches, packages with a dependency list and Python files that still match their installation records. Check the list before restoring. It shows up to 50 entries and counts any others. Older backups may have left out folders based on their names alone.
 

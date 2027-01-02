@@ -52,7 +52,7 @@ beforeAll(async () => {
   saved.remember(key('race-folder'), 'trust', 'picker'); saved.remember(key('race-other'), 'trust', 'picker');
   saved.remember(key('slow-room'), 'trust', 'picker');
   saved.remember(key('slow-worktree'), 'trust', 'picker'); saved.remember(key('main-repo'), 'trust', 'picker');
-  const engine = { driver: 'fuigoAgent', environment: { FAKE_ACP_VERSION: '1.0.62', FAKE_ACP_MODE: 'folder-trust', FAKE_ACP_TRUST_V: '2', FAKE_ACP_MCP_READY: '1', FAKE_ACP_TRUST_LOG: key('wire.jsonl'), FAKE_ACP_TRUST_DECLINE_FILE: key('.fuigo/trusted_folders.toml'), FAKE_ACP_TRUST_DECLINE_KEY: `${key('decline-folder')}\n${key('race-folder')}` }, config: { cli, fullAuto: false } };
+  const engine = { driver: 'fuigoAgent', environment: { FAKE_ACP_VERSION: '1.0.62', FAKE_ACP_MODE: 'folder-trust', FAKE_ACP_TRUST_V: '2', FAKE_ACP_MCP_READY: '1', FAKE_ACP_MCP_LIST: 'all:ready', FAKE_ACP_TRUST_LOG: key('wire.jsonl'), FAKE_ACP_TRUST_DECLINE_FILE: key('.fuigo/trusted_folders.toml'), FAKE_ACP_TRUST_DECLINE_KEY: `${key('decline-folder')}\n${key('race-folder')}` }, config: { cli, fullAuto: false } };
   writeFileSync(key('.murage/config.json'), JSON.stringify({ defaultModel: { instanceId: 'fixture', model: 'fake-acp-model' }, instances: { fixture: engine, odd: { ...engine, environment: { ...engine.environment, FAKE_ACP_TRUST_WORKSPACE: key('odd-key') } } } }));
   const port = await freePortBlock([0, 1]); base = `http://127.0.0.1:${port}`;
   child = spawn(process.execPath, ['--import', pathToFileURL(preload).href, ...fakeEngineServerArgs(join(serverDir, 'index.ts'))], { cwd: join(serverDir, '..'), windowsHide: true,
@@ -62,6 +62,7 @@ beforeAll(async () => {
       SLOW_TRUST_EXACT6: key('realcwd-folder'), SLOW_TRUST_LOG6: key('realcwd.log'), SLOW_TRUST_ARM6: key('arm-realcwd'),
       SLOW_TRUST_EXACT7: key('odd-key'), SLOW_TRUST_LOG7: key('odd.log'), SLOW_TRUST_ARM7: key('arm-odd'),
       SLOW_TRUST_GATE_FILE: key('.fuigo/trusted_folders.toml'),
+      SLOW_TRUST_WORKTREE_GATE: key('slow-worktree/.git'), SLOW_TRUST_WORKTREE_CONTROL: key('worktree-read'),
       ...Object.fromEntries(['SNAP', 'REFRESH', 'BACKGROUND'].flatMap(gate => [[`SLOW_TRUST_GATE_${gate}_ARM`, key(`arm-${gate}`)], [`SLOW_TRUST_GATE_${gate}_RELEASE`, key(`release-${gate}`)], [`SLOW_TRUST_GATE_${gate}_LOG`, key(`gate-${gate}.log`)]])),
       SLOW_TRUST_MS: String(SLOW_MS), SLOW_TRUST_LOG: key('slow.log'), SLOW_TRUST_LOG2: key('slow-room.log') }, stdio: ['ignore', 'pipe', 'pipe'] });
   child.stdout?.on('data', bytes => { output += bytes; }); child.stderr?.on('data', bytes => { output += bytes; });
@@ -148,10 +149,20 @@ it('the room turn takes the same path: a blocked file call in its folder-trust s
 }, 120_000);
 
 it('a linked git worktree takes the same path: the file calls of its git key are answered off the serving thread too', async () => {
-  const slow = await turnGap(await bot(key('slow-worktree')));
-  expect(slow.worst, `the loop went unanswered ${slow.worst} ms inside one blocked call`).toBeLessThan(SLOW_MS / 3);
+  const value = await bot(key('slow-worktree'));
+  writeFileSync(key('worktree-read.arm'), '');
+  try {
+    expect((await request('POST', `/api/bots/${value.id}/messages`, { threadId: value.threadId, text: 'go' })).status).toBe(202);
+    await expect.poll(() => existsSync(key('worktree-read.held')), { timeout: 20_000 }).toBe(true);
+    expect((await request('GET', '/api/health')).status).toBe(200);
+    const state = (await request('GET', '/api/bots?messages=0')).body;
+    expect(state.bots.find((bot: { id: string }) => bot.id === value.id)?.busy).toBe(true);
+  } finally { writeFileSync(key('worktree-read.release'), ''); }
+  await expect.poll(async () => (await request('GET', '/api/bots?messages=0')).body.bots.find((bot: { id: string }) => bot.id === value.id)?.busy, { timeout: 40_000 }).toBe(false);
   expect(existsSync(key('slow-worktree.log')) ? readFileSync(key('slow-worktree.log'), 'utf8') : '', 'the folder-trust step made a synchronous file call on the worktree').toBe('');
-  expect(slow.messages.filter((message: any) => message.card?.folderTrust), 'the saved answer for the main repository applies: no card').toEqual([]);
+  const messages = (await request('GET', `/api/threads/${value.threadId}/messages?limit=200`)).body.messages;
+  expect(messages.filter((message: any) => message.card?.folderTrust), 'the saved answer for the main repository applies: no card').toEqual([]);
+  expect(JSON.stringify(messages)).toContain('configuration-marker-slow-worktree');
 }, 120_000);
 
 // 1.0.24 (Astra 5fb348f5bf A): a native turn with no FUIGO_HOME resolves the engine's home as the canonical HOME (folder-trust.ts

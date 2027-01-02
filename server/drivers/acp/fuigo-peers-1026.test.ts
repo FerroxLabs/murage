@@ -115,7 +115,8 @@ describe("a bot turn never shares its session", () => {
       await instance.adapter.sendTurn({ threadId: "fpeers", text: "hello", cwd: home, warmIdentity: { botId: "bot-peers", audience: "owner", decidedOwner: true } });
       await recorder.until((event) => event.type === "turn.completed", 15000);
       // the first turn's own process ends, so the warm-up has to start one
-      process.kill(Number(readFileSync(pidFile, "utf8")));
+      try { process.kill(Number(readFileSync(pidFile, "utf8"))); }
+      catch (error) { if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error; }
       writeFileSync(join(home, "spawn.json"), "");
       await vi.waitFor(async () => {
         await instance.adapter.prewarm!("fpeers");

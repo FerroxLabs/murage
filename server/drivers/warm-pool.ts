@@ -1,7 +1,7 @@
-// One adaptive, memory-aware pool of idle warm engine processes, shared by the
-// Claude and Codex drivers. There is no fixed count: an idle engine stays until
-// its own idle timer fires, or until memory pressure retires it, least recently
-// used first. Only idle engines are ever evicted, and a spawn is never refused.
+// One adaptive, memory-aware pool of idle warm engine processes, shared by every
+// driver. There is no fixed count: an idle engine waits for its chat's next message
+// until 15 minutes after that chat's last one (chatUsedAt), or until memory pressure
+// retires it, longest unused first. Only idle engines are ever evicted, and a spawn is never refused.
 import { execFile, type ChildProcess } from "node:child_process";
 import { freemem as osFreemem, totalmem as osTotalmem } from "node:os";
 import type { SendTurnInput } from "../contracts.ts";
@@ -15,6 +15,8 @@ const MB = 1024 * 1024;
 const GB = 1024 * MB;
 const MEASURE_EVERY_MS = 30_000;
 const SUMMARY_EVERY_MS = 5 * 60_000;
+/** How long a closed engine's memory may take to come back. */
+const FREED_AFTER_MS = 5_000;
 const UNKNOWN_ENGINE_BYTES = 800 * MB;
 /** Counted toward the budget for an engine whose resident size cannot be measured. */
 const ASSUMED_ENGINE_BYTES = 600 * MB;
@@ -51,16 +53,12 @@ export function pastWarmMaxAge(spawnedAt: number | undefined, now: number = Date
   return typeof spawnedAt === "number" && spawnedAt > 0 && now - spawnedAt >= warmMaxAgeMs(env);
 }
 
-export type WarmEngine = "claude" | "codex" | "acp";
+export type WarmEngine = "claude" | "codex" | "acp" | "muse" | "pi" | "antigravity";
 const DEFAULT_ACTIVITY_WINDOW_MS = 15 * 60_000;
 /** The bucket of an engine whose thread's last user turn was a non-owner's: no owner turn ever wakes it. */
 const NON_OWNER_BUCKET = "\u0000non-owner";
-/** Idle owner engines kept per engine kind across active bots (E1; MURAGE_WARM_SPARES 1..3 for tests). */
-export const DEFAULT_WARM_SPARES = 3;
-export function warmSpares(env: NodeJS.ProcessEnv = process.env): number {
-  const v = Number(env.MURAGE_WARM_SPARES);
-  return Number.isInteger(v) && v >= 1 && v <= DEFAULT_WARM_SPARES ? v : DEFAULT_WARM_SPARES;
-}
+/** A reply may run this long: until then the pool remembers that the chat is the owner's (owner-presence.ts ends a turn it lost at 6 h too). */
+const LONGEST_REPLY_MS = 6 * 60 * 60_000;
 export interface WarmMember {
   engine: WarmEngine;
   threadId: string;
@@ -68,6 +66,7 @@ export interface WarmMember {
   pid: () => number | undefined;
   /** Retire this idle engine with the given close reason. */
   close: (reason: string) => void;
+  confirmClosed?: () => Promise<{ confirmed: boolean }>;
   /** True while the engine owns an active turn. A busy engine is never evicted. */
   busy?: () => boolean;
   /** The turn that just settled was background work (routine, schedule, memory):
@@ -344,18 +343,22 @@ const defaults = (): WarmPoolDeps => ({
 export function createWarmPool(overrides: Partial<WarmPoolDeps> = {}) {
   const d: WarmPoolDeps = { ...defaults(), ...overrides };
   /** Idle engines, least recently used first. */
-  const idle = new Map<object, WarmMember>();
+  const idle = new Map<object, WarmMember & { settings?: string }>();
+  let chatSettings: ((bot: string, thread: string) => string) | undefined;
   const sizes = new Map<object, number>();
   let lastMeasure = -Infinity;
   let lastSummary = -Infinity;
   let running: Promise<void> | null = null;
-  /** MAIN-RULING warm-active-only: when each bot last had an owner turn. A bot with none in the activity
-   * window keeps no engine (asleep), an active bot keeps at most one. "" = turns that name no bot. */
+  /** When each chat of the owner was last used: his message began, or its answer ended (the later one). One rule for every engine
+   * (Sean, 2027-01-01): an engine waits the activity window from here, whatever bot, kind or number. No entry = not his chat (a
+   * non-owner's turn removes it), so nothing waits. */
+  const chatUsedAt = new Map<string, number>();
+  /** When each bot last had an owner turn: how long a hold on a chat without its own message lasts (holdFor). "" = turns that name no bot. */
   const botActivity = new Map<string, number>();
   /** The bot of each thread's last owner turn, for members that do not name their bot. */
   const threadBots = new Map<string, string>();
   /** Threads whose last user turn was a non-owner's (channel audience), with when it began: that engine is in no
-   * bot's bucket, so it never takes (or evicts) the owner's one engine of that bot. */
+   * bot's bucket and waits for nobody. */
   const nonOwnerThreads = new Map<string, number>();
   let windowTimer: ReturnType<typeof setTimeout> | null = null;
   /** Threads whose engine the owner is about to use (focus, typing), with when the last open, focus or typing beat landed: their
@@ -388,10 +391,8 @@ export function createWarmPool(overrides: Partial<WarmPoolDeps> = {}) {
   let recentStarts: number[] = [];
   /** Threads whose warm engine this pool closed, so the next spawn is a known cold wake. */
   const coldWakes = new Set<string>();
-  /** Engines that already settled an owner turn, with the order they last did so.
-   * A background turn that borrows one hands it back: it never closes it, and never moves it up the keep order. */
-  const ownerOrder = new WeakMap<object, number>();
-  let ownerSeq = 0;
+  /** Engines that already settled an owner turn: a later hold on one is no longer an unclaimed prewarm. */
+  const owned = new WeakSet<object>();
   let timer: ReturnType<typeof setInterval> | null = null;
 
   const windowMs = (): number => {
@@ -399,8 +400,8 @@ export function createWarmPool(overrides: Partial<WarmPoolDeps> = {}) {
     return Number.isFinite(v) && v > 0 ? v : DEFAULT_ACTIVITY_WINDOW_MS;
   };
   const botOf = (m: WarmMember): string => m.bot ?? (nonOwnerThreads.has(m.threadId) ? NON_OWNER_BUCKET : threadBots.get(m.threadId) ?? "");
-  const botActiveAt = (m: WarmMember): number => botActivity.get(botOf(m)) ?? -Infinity;
-  const botActive = (m: WarmMember): boolean => d.now() - botActiveAt(m) < windowMs();
+  const botActive = (m: WarmMember): boolean => d.now() - (botActivity.get(botOf(m)) ?? -Infinity) < windowMs();
+  const chatInUse = (threadId: string): boolean => d.now() - (chatUsedAt.get(threadId) ?? -Infinity) < windowMs();
   /** Judged now, not at the beat: a hold taken while the bot was active ends 120 s after the beat once the bot is asleep. */
   const intentHeld = (threadId: string) => {
     const at = intentAt.get(threadId);
@@ -408,10 +409,12 @@ export function createWarmPool(overrides: Partial<WarmPoolDeps> = {}) {
     if (d.now() - at >= holdFor(threadId)) { clearIntent(threadId); return false; }
     return true;
   };
-  /** How recently the owner used this engine's bot: its last owner turn, or the owner's intent hold on its thread. */
-  const recentAt = (m: WarmMember): number => Math.max(botActiveAt(m), !m.ownerActivityOnly && intentHeld(m.threadId) ? intentAt.get(m.threadId) ?? -Infinity : -Infinity);
+  /** How recently the owner used this engine's chat: his last message there or its answer, or his intent hold on it. */
+  const recentAt = (m: WarmMember): number => Math.max(chatUsedAt.get(m.threadId) ?? -Infinity, !m.ownerActivityOnly && intentHeld(m.threadId) ? intentAt.get(m.threadId) ?? -Infinity : -Infinity);
   /** A prewarm no send has claimed yet (speculative: it never makes room for itself by evicting an owner engine). */
-  const unclaimed = (key: object, m: WarmMember): boolean => m.hold === true && !ownerOrder.has(key);
+  const unclaimed = (key: object, m: WarmMember): boolean => m.hold === true && !owned.has(key);
+  /** Inside its time: its chat's window, or for an unclaimed prewarm its bot's. */
+  const inTime = (key: object, m: WarmMember): boolean => chatInUse(m.threadId) || (unclaimed(key, m) && botActive(m));
   /** How long a beat on this thread holds it: while its bot is active, the window; once asleep (or for a bot with no owner turn),
    * the 120 s prewarm hold, never longer than the window (MAIN-RULING warm1022-driver-D2). */
   const holdFor = (threadId: string): number => {
@@ -529,10 +532,25 @@ export function createWarmPool(overrides: Partial<WarmPoolDeps> = {}) {
     try { member.close(reason); } catch {}
     return true;
   };
-  /** Pressure retires the least recently active bot's engine first (MAIN-RULING warm-active-only (4));
-   * within one bot, the least recently used. */
+  /** Closed for memory lately: a kill takes a moment to give its memory back, so these sizes count as free until then. */
+  let freeing: { at: number; bytes: number }[] = [];
+  let lowCheck: (() => void) | null = null;
+  /** Under the free-memory floor: close engines until free memory is back above it, and look again once the kills have landed. */
+  const relieveMemory = () => {
+    freeing = freeing.filter((f) => d.now() - f.at < FREED_AFTER_MS);
+    const low = () => d.freemem() + freeing.reduce((sum, f) => sum + f.bytes, 0) < minFreeBytes();
+    while (idle.size && low()) {
+      const before = poolBytes();
+      if (!evictOldest("low memory")) break;
+      freeing.push({ at: d.now(), bytes: before - poolBytes() });
+    }
+    if (!idle.size || d.freemem() >= minFreeBytes() || lowCheck || !schedule) return;
+    lowCheck = schedule(() => { lowCheck = null; if (idle.size) checkSoon(); }, FREED_AFTER_MS);
+  };
+  /** Pressure retires the engine of the longest unused chat first. */
   const evictOldest = (reason: string): boolean => {
-    if (startsInFlight() > 0) {
+    // a start ahead protects the engines that answered only while it can still be starting: one that hangs does not
+    if (startsInFlight() > 0 && [...inflightStarts.values()].some((at) => d.now() - at < PREWARM_HOLD_MS)) {
       const spare = [...idle].find(([key, m]) => unclaimed(key, m));
       return spare ? evictKey(spare[0], reason) : false;
     }
@@ -541,15 +559,10 @@ export function createWarmPool(overrides: Partial<WarmPoolDeps> = {}) {
     for (const { key } of order) if (evictKey(key, reason)) return true;
     return false;
   };
-  /** An intent hold counts toward its bot's one-engine limit: a CLAIMED hold replaces that bot's previous idle spare of its
-   * kind (other bots keep theirs). An UNCLAIMED prewarm only moves other unclaimed prewarms (at most one per engine kind): an
-   * engine that settled an owner turn is never closed by opening another chat, of its own bot or another (presence P-PRE 3, 6;
-   * MAIN 2026-11-22 19:53Z "a prewarm never evicts the owner engine", MAIN 2026-11-23 warm1022-presence-r6 same-bot path). */
+  /** At most one unclaimed prewarm per engine kind: the owner's move to another chat closes the earlier one. An engine that answered
+   * is never closed by opening another chat (presence P-PRE 3, 6; MAIN 2026-11-22 19:53Z). */
   const moveIntent = (member: object, info: WarmMember) => {
-    const speculative = unclaimed(member, info);
-    for (const [key, m] of [...idle]) {
-      if (key !== member && m.engine === info.engine && m.threadId !== info.threadId && ((botOf(m) === botOf(info) && !speculative) || unclaimed(key, m))) evictKey(key, "intent-moved");
-    }
+    for (const [key, m] of [...idle]) if (key !== member && m.engine === info.engine && m.threadId !== info.threadId && unclaimed(key, m)) evictKey(key, "intent-moved");
   };
 
   const refresh = async (force: boolean) => {
@@ -588,44 +601,41 @@ export function createWarmPool(overrides: Partial<WarmPoolDeps> = {}) {
     }
   };
 
+  const recheckSettings = (bot?: string) => {
+    if (!chatSettings) return;
+    for (const [key, m] of idle) {
+      if (m.settings === undefined || (bot !== undefined && botOf(m) !== bot)) continue;
+      try { if (m.settings === chatSettings(botOf(m), m.threadId)) continue; } catch { /* cannot prove a match */ }
+      evictKey(key, "settings changed");
+    }
+  };
+
+  /** Engines past the warm max age or past their time. The one exception is the owner's own intent hold (focus, typing) on that
+   * chat: kept for the hold's window only. By wall clock, so after a sleep it is right at once. */
+  const closeExpired = () => {
+    for (const [key, m] of [...idle]) {
+      if (pastWarmMaxAge(m.spawnedAt, d.now(), d.env)) evictKey(key, "max-age"); // an idle engine is at a turn boundary
+      else if (!inTime(key, m) && (m.ownerActivityOnly || !intentHeld(m.threadId))) evictKey(key, unclaimed(key, m) ? "prewarm unused" : "activity window");
+    }
+  };
+
   const enforce = () => {
-    // P-AWAY: while the owner is away nothing idle survives a check
-    if (!presentNow()) for (const key of [...idle.keys()]) evictKey(key, "owner away");
-    // past the warm max age: an idle engine is at a turn boundary, so retire it now
-    for (const [key, m] of [...idle]) if (pastWarmMaxAge(m.spawnedAt, d.now(), d.env)) evictKey(key, "max-age");
-    // MAIN-RULING warm-active-only: a bot with no owner turn in the window is asleep, so its engines go. The one
-    // exception is the owner's own intent hold (focus, typing) on that thread: kept for the hold's window only.
-    for (const [key, m] of [...idle]) if (!botActive(m) && (m.ownerActivityOnly || !intentHeld(m.threadId))) evictKey(key, unclaimed(key, m) ? "prewarm unused" : "activity window");
-    // forget bots and threads that are past the window and own no idle engine
+    recheckSettings();
+    // P-AWAY: nothing is prewarmed while the owner is away; an engine that answered waits out its chat's window
+    if (!presentNow()) for (const [key, m] of [...idle]) if (unclaimed(key, m)) evictKey(key, "owner away");
+    closeExpired();
+    // forget chats, bots and threads that are past their time and own no idle engine
     const now = d.now(), live = new Set([...idle.values()].map(botOf));
-    for (const [b, at] of botActivity) if (now - at >= windowMs() && !live.has(b)) botActivity.delete(b);
     const idleThreads = new Set([...idle.values()].map((m) => m.threadId));
-    for (const [t, b] of threadBots) if (!botActivity.has(b) && !idleThreads.has(t) && !intentAt.has(t)) threadBots.delete(t);
+    for (const [t, at] of chatUsedAt) if (now - at >= Math.max(windowMs(), LONGEST_REPLY_MS) && !idleThreads.has(t)) chatUsedAt.delete(t);
+    for (const [b, at] of botActivity) if (now - at >= windowMs() && !live.has(b)) botActivity.delete(b);
+    for (const [t, b] of threadBots) if (!botActivity.has(b) && !idleThreads.has(t) && !intentAt.has(t) && !chatUsedAt.has(t)) threadBots.delete(t);
     for (const [t, at] of startsByThread) if (now - at >= PREWARM_RATE_WINDOW_MS) startsByThread.delete(t);
     for (const [t, at] of nonOwnerThreads) if (now - at >= windowMs() && !idleThreads.has(t)) nonOwnerThreads.delete(t);
-    // at most one idle engine per active bot: one that settled an owner turn before an unclaimed prewarm (owner always wins);
-    // among those, the intent-held one, else the most recently used
-    const byBot = new Map<string, [object, WarmMember][]>();
-    for (const e of idle) { const b = botOf(e[1]); byBot.set(b, [...(byBot.get(b) ?? []), e]); }
-    for (const mine of byBot.values()) {
-      const owned = mine.filter(([key, m]) => !unclaimed(key, m));
-      const pick = owned.length ? owned : mine;
-      const held = pick.filter(([, m]) => intentHeld(m.threadId));
-      const keep = (held.length ? held : pick).at(-1)?.[0];
-      for (const [key] of mine) if (key !== keep) evictKey(key, "spare limit");
-    }
-    // at most warmSpares() (3) idle engines per engine kind across bots: the most recently active bots keep theirs
-    for (const engine of ["claude", "codex", "acp"] as const) {
-      const mine = [...idle].filter(([, m]) => m.engine === engine).map(([key, m], i) => ({ key, at: recentAt(m), i, spec: unclaimed(key, m) ? 1 : 0 }));
-      // unclaimed prewarms go first under the cap: another bot's engine that settled an owner turn is never closed to keep one (P-PRE 3, 6)
-      mine.sort((a, b) => a.spec - b.spec || b.at - a.at || b.i - a.i);
-      for (const { key } of mine.slice(warmSpares(d.env))) evictKey(key, "spare limit");
-    }
     const budget = budgetBytes();
     // stops when nothing more may be closed (a prewarm start in flight protects owner engines): never a loop without progress
     while (idle.size && budgetPoolBytes() > budget) if (!evictOldest("pool budget")) break;
-    // free memory does not move until the kill lands: one engine per check
-    if (idle.size && d.freemem() < minFreeBytes()) evictOldest("low memory");
+    relieveMemory();
   };
 
   const summary = () => {
@@ -673,7 +683,27 @@ export function createWarmPool(overrides: Partial<WarmPoolDeps> = {}) {
     return at !== undefined && !(info.spawnedAt !== undefined && info.spawnedAt > at);
   };
 
+  /** One check just past the newest window; the 30 s timer covers the ones before it. */
+  const armWindow = () => {
+    if (!d.timer) return;
+    if (windowTimer) clearTimeout(windowTimer);
+    windowTimer = setTimeout(() => { windowTimer = null; if (!running) running = check(true); }, windowMs() + 1_000);
+    windowTimer.unref?.();
+  };
+
   const api = {
+    setChatSettings(read: (bot: string, thread: string) => string) { chatSettings = read; },
+    recheckSettings,
+    /** Forget and bot-wide Stop need a close receipt for each parked session, without interrupting an active reply. */
+    async retireIdle(threads: ReadonlySet<string>): Promise<number> {
+      const closing: Promise<{ confirmed: boolean }>[] = [];
+      for (const [key, m] of idle) {
+        if (m.engine !== "codex" && threads.has(m.threadId) && evictKey(key, "stop")) {
+          closing.push(m.confirmClosed?.() ?? Promise.resolve({ confirmed: false }));
+        }
+      }
+      return (await Promise.allSettled(closing)).filter(r => r.status === "rejected" || !r.value.confirmed).length;
+    },
     /** The scope's login split: close every idle engine started on it, and any started before now when it settles. */
     drainScope(scope: { kind: string; bot: string | null }, reason = "login-split"): number {
       drained.set(scopeId(scope), d.now());
@@ -696,45 +726,42 @@ export function createWarmPool(overrides: Partial<WarmPoolDeps> = {}) {
       idle.delete(member);
       if (info.hold) inflightStarts.delete(info.threadId);
       if (staleScope(info) || staleKey(info)) { sizes.delete(member); cancelEarly(member); try { info.close(staleScope(info) ? "login-split" : "flux-key-changed"); } catch {} return Promise.resolve(); }
-      // P-AWAY: while away every engine closes as it settles (owner, borrowed, background, prewarm). P-FENCE 1: an unclaimed
-      // prewarm admitted before the newest away edge closes too, even if he is present again by now.
-      const stale = info.hold === true && !ownerOrder.has(member) && (admittedEpoch.get(info.threadId) ?? presenceEpoch) < presenceEpoch;
-      if (!presentNow() || stale) {
-        if (info.hold) { admittedEpoch.delete(info.threadId); clearIntent(info.threadId); }
+      // P-AWAY: while away an unclaimed prewarm closes as it parks. P-FENCE 1: one admitted before the newest away edge closes too,
+      // even if he is present again by now. An engine that answered is not the screen's business: its chat's window decides.
+      if (unclaimed(member, info) && (!presentNow() || (admittedEpoch.get(info.threadId) ?? presenceEpoch) < presenceEpoch)) {
+        admittedEpoch.delete(info.threadId);
+        clearIntent(info.threadId);
         idle.set(member, info);
         evictKey(member, "owner away");
         return Promise.resolve();
       }
-      if (info.ownerActivityOnly && !botActive(info)) {
+      // his answer ended: the window starts here, however long it took. A background answer buys no time.
+      if (!info.hold && !info.background && chatUsedAt.has(info.threadId)) { chatUsedAt.set(info.threadId, d.now()); armWindow(); }
+      if (info.ownerActivityOnly && !inTime(member, info)) {
         idle.set(member, info);
         evictKey(member, "activity window");
         return Promise.resolve();
       }
-      // A background turn (routine, schedule, card continuation) on the owner's own thread runs on the
-      // owner's hot engine. That engine is the owner's: it goes back where it was, with the thread's hold as it was.
-      const borrowed = info.background === true && ownerOrder.has(member);
-      if (!borrowed) {
+      // A background turn (routine, schedule, card continuation) leaves the engine of a chat in use waiting for that chat, with the
+      // chat's hold as it was: the owner's own engine it borrowed, or the one it had to start in that engine's place.
+      const kept = info.background === true && chatInUse(info.threadId);
+      if (!kept) {
         if (info.hold && !info.background) setIntent(info.threadId);
         else clearIntent(info.threadId);
       }
-      if (info.background && !borrowed) {
+      if (info.background && !kept) {
         sizes.delete(member);
         idle.set(member, info);
         evictKey(member, "background turn");
         return Promise.resolve();
       }
-      if (borrowed) {
-        // back at its owner-use position: engines the owner used later stay ahead of it
-        const mine = ownerOrder.get(member)!;
-        const later = [...idle].filter(([key]) => (ownerOrder.get(key) ?? Infinity) > mine);
-        for (const [key] of later) idle.delete(key);
-        idle.set(member, { ...info, background: false });
-        for (const [key, m] of later) idle.set(key, m);
-        d.log(`warm pool keep engine=${info.engine} thread=${info.threadId} reason=owner engine after a background turn`);
-      } else {
-        // a prewarm no send has reached yet is not the owner's engine: a background turn that takes it still releases it
-        if (!info.hold) ownerOrder.set(member, ++ownerSeq);
-        idle.set(member, info);
+      if (kept) d.log(`warm pool keep engine=${info.engine} thread=${info.threadId} reason=owner engine after a background turn`);
+      // a prewarm no send has reached yet is not the owner's engine
+      else if (!info.hold) owned.add(member);
+      idle.set(member, kept ? { ...info, background: false } : info);
+      if (chatSettings && info.engine !== "codex" && botOf(info) && botOf(info) !== NON_OWNER_BUCKET) {
+        try { idle.get(member)!.settings = chatSettings(botOf(info), info.threadId); }
+        catch { evictKey(member, "settings unavailable"); return Promise.resolve(); }
       }
       if (!firstSeen.has(member)) firstSeen.set(member, d.now());
       if (info.hold) moveIntent(member, info);
@@ -745,26 +772,26 @@ export function createWarmPool(overrides: Partial<WarmPoolDeps> = {}) {
     },
     /** A USER turn from any surface began on this bot's thread. Routines, schedules and memory work never call this. */
     noteUserActivity(botId?: string, threadId?: string) {
+      // a machine that slept past an engine's time: it goes before this message could take it
+      closeExpired();
       botActivity.set(botId ?? "", d.now());
+      if (threadId !== undefined) chatUsedAt.set(threadId, d.now());
       // a turn that names no bot never moves a thread off the bot it is known to belong to
       if (threadId !== undefined && (botId !== undefined || !threadBots.has(threadId))) threadBots.set(threadId, botId ?? "");
-      if (!d.timer) return;
-      if (windowTimer) clearTimeout(windowTimer);
-      windowTimer = setTimeout(() => { windowTimer = null; if (!running) running = check(true); }, windowMs() + 1_000);
-      windowTimer.unref?.();
+      armWindow();
     },
     /** A user turn began on this thread (every driver calls this at send; background turns never do). MAIN-RULING
      * warm-active-only: an owner turn wakes its bot; a non-owner (channel audience) turn wakes no bot and marks the
-     * thread, so its engine never takes that bot's one slot. A turn with no identity counts as an owner turn of "". */
+     * thread, so its engine does not wait for the next message. A turn with no identity counts as an owner turn of "". */
     noteTurn(identity: { botId: string; audience: "owner" | "non-owner" } | undefined, threadId: string): void {
-      if (identity?.audience === "non-owner") { nonOwnerThreads.set(threadId, d.now()); return; }
+      if (identity?.audience === "non-owner") { nonOwnerThreads.set(threadId, d.now()); chatUsedAt.delete(threadId); return; }
       nonOwnerThreads.delete(threadId);
       api.noteUserActivity(identity?.botId, threadId);
     },
-    /** What the pool knows of a thread's last user turn: its bot, whether that bot is awake, and whether it was a non-owner's. */
+    /** What the pool knows of a thread's last user turn: its bot, whether that bot is awake or the chat in use, and whether it was a non-owner's. */
     activityFor(threadId: string): { bot: string | undefined; active: boolean; nonOwner: boolean } {
       const bot = threadBots.get(threadId), nonOwner = nonOwnerThreads.has(threadId);
-      return { bot, active: !nonOwner && bot !== undefined && d.now() - (botActivity.get(bot) ?? -Infinity) < windowMs(), nonOwner };
+      return { bot, active: !nonOwner && bot !== undefined && (chatInUse(threadId) || d.now() - (botActivity.get(bot) ?? -Infinity) < windowMs()), nonOwner };
     },
     /** Warm on intent (window focus, composer typing): hold this thread's idle engine
      * for one window; it is released if no send follows. */
@@ -783,16 +810,17 @@ export function createWarmPool(overrides: Partial<WarmPoolDeps> = {}) {
      * engine is idle again. */
     release(member: object) { idle.delete(member); sizes.delete(member); cancelEarly(member); },
     /** A send reached the thread: its intent hold has done its job. */
-    sent(threadId: string) { clearIntent(threadId); admittedEpoch.delete(threadId); },
-    /** Wire owner presence (index.ts): while it reads false nothing idle is kept. */
+    sent(threadId: string) { recheckSettings(); clearIntent(threadId); admittedEpoch.delete(threadId); },
+    /** Wire owner presence (index.ts): while it reads false nothing is prewarmed. */
     setPresence(present: () => boolean) { presentNow = present; },
-    /** P-AWAY: the owner went away at an edge (lock, sleep). Every hold is cleared and every idle engine is retired now;
-     * busy engines finish their turn and close at settle. An unclaimed prewarm still starting closes when it parks (epoch). */
+    /** P-AWAY: the owner went away at an edge (lock, sleep). Every hold is cleared and every unclaimed prewarm is retired
+     * now. An engine that answered keeps its chat's window: a locked screen or a short sleep changes nothing about it.
+     * An unclaimed prewarm still starting closes when it parks (epoch). */
     ownerAway(cause: string): number {
       presenceEpoch++;
       for (const t of [...intentAt.keys()]) clearIntent(t);
       let closed = 0;
-      for (const key of [...idle.keys()]) if (evictKey(key, `owner away ${cause}`)) closed++;
+      for (const [key, m] of [...idle]) if (unclaimed(key, m) && evictKey(key, `owner away ${cause}`)) closed++;
       // P-FENCE 2 (W-PR6 a): every unclaimed prewarm still starting is abandoned now, on every driver instance, never left to park
       for (const detach of [...awayDetachers]) { try { closed += detach(cause); } catch {} }
       return closed;
@@ -863,7 +891,8 @@ export function createWarmPool(overrides: Partial<WarmPoolDeps> = {}) {
         return spare ? evictKey(spare[0], reason) : false;
       };
       if (idle.size && poolBytes() + averageBytes() > budget) evict("pool reserve");
-      if (idle.size && d.freemem() - (opts?.speculative ? averageBytes() : 0) < minFreeBytes()) evict("low memory");
+      if (!opts?.speculative) relieveMemory();
+      else if (idle.size && d.freemem() - averageBytes() < minFreeBytes()) evict("low memory");
     },
     idleCount: () => idle.size,
     poolBytes,

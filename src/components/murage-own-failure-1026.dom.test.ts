@@ -35,12 +35,13 @@ function renderRow(name: string, after?: string) {
   return renderActivity({ actorKind: "murage", tool: { name, ok: false, errorDetails: "fixture-code" } }, after);
 }
 
-function renderActivity(row: { actorKind?: string; tool: { name: string; ok: boolean; errorDetails?: string } }, after?: string) {
+function renderActivity(row: { actorKind?: string; tool: { name: string; ok: boolean; errorDetails?: string; setup?: boolean; authRequired?: boolean; accountRef?: string } }, after?: string, last: object[] = []) {
   const messages = [{ id: "row", role: "bot", kind: "activity", at: 2, ...row },
     ...(after ? [{ id: "after", role: "bot", kind: "activity", actorKind: "murage", at: 3, tool: { name: after, ok: true } }] : []),
+    ...last,
   ];
   const onRegenerate = vi.fn();
-  const app = mount(h(MessagesList, { bot, messages, transcript: messages, editingId: null, editDrafts: {}, lastBotTextId: undefined, canRetryLast: true, engine: undefined,
+  const app = mount(h(MessagesList, { bot: { ...bot, messages, ...(row.tool.accountRef && { shared: false, accountThreadId: bot.threadId }) }, messages, transcript: messages, editingId: null, editDrafts: {}, lastBotTextId: undefined, canRetryLast: true, engine: undefined,
     onStartEdit: vi.fn(), onCancelEdit: vi.fn(), onSubmitEdit: vi.fn(), onDraftEdit: vi.fn(), onRegenerate, onReply: vi.fn(),
     scrollRef: { current: null }, followRef: { current: false }, follow: false } as any));
   return { app, onRegenerate };
@@ -126,6 +127,40 @@ it.each([[SIGN_IN_CHANGED_LINE], [SIGN_IN_KEY_LINE]])("the line that says why a 
   expect(visibleCard().buttons).toEqual(["Retry"]);
   (visibleCard().card!.querySelector("button") as HTMLButtonElement).click();
   expect(onRegenerate).toHaveBeenCalledTimes(1);
+  app.unmount();
+});
+
+it.each([
+  "Your message was not sent again.", SIGN_IN_CHANGED_LINE, SIGN_IN_KEY_LINE,
+])("after a proven sign-in the notice and its one Send again replace the old sign-in card: %s", async line => {
+  const tool = { name: "error: Signed out. Sign in again.", ok: false, setup: true, authRequired: true };
+  const before = renderActivity({ tool });
+  await settle();
+  expect(visibleCard().card).not.toBeNull();
+  before.app.unmount();
+  const { app, onRegenerate } = renderActivity({ tool }, line);
+  await settle();
+  expect(visibleCard().card).toBeNull();
+  expect(document.querySelector('[data-mid="after"] [role="status"]')?.textContent).toContain(line);
+  const send = [...document.querySelectorAll("button")].filter(b => b.textContent?.trim() === "Send again");
+  expect(send).toHaveLength(1);
+  expect(onRegenerate).not.toHaveBeenCalled();
+  send[0]!.click();
+  expect(onRegenerate).toHaveBeenCalledTimes(1);
+  app.unmount();
+});
+
+it.each([
+  ["a sign-in card marked setup only", [], 1],
+  ["a card that names an account, which the chat draws from a copy", [], 1, "fixture"],
+  ["another row after the notice", [{ id: "run", role: "bot", kind: "activity", at: 4, tool: { name: "Read a file", ok: true } }], 1],
+  ["a newer message of the owner", [{ id: "next", role: "user", kind: "text", at: 4, text: "never mind" }], 0],
+] as const)("the notice keeps its button while the question waits: %s", async (_case, last, buttons, accountRef?: string) => {
+  const { app } = renderActivity({ tool: { name: "error: Signed out. Sign in again.", ok: false, setup: true, accountRef } },
+    "Your message was not sent again.", [...last]);
+  await settle();
+  expect(visibleCard().card).toBeNull();
+  expect([...document.querySelectorAll("button")].filter(b => b.textContent?.trim() === "Send again")).toHaveLength(buttons);
   app.unmount();
 });
 

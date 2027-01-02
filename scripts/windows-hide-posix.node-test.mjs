@@ -72,6 +72,10 @@ test('every call-site option changed by the lane retains its pre-lane expression
     // childEnv for schema discovery. Its fallback retains the pre-lane env.
     // MAIN RULING 2026-11-14 bridge env is the sanitized release env from 6a9dfe7db8 (sink fence); pin follows the fenced expression
     ['server/mcp-bridge.ts:spawn:1', '{\n    shell: false,\n    env: { ...childEnv, ...options.childEnv },\n    stdio: ["pipe", "pipe", "pipe"],\n  }'],
+    // The bridge liveness child uses the same credential-scrubbed environment as the transport (9165bcf847e).
+    ['server/mcp-bridge.ts:spawn:0', '{\n    shell: false,\n    env: { ...transportChildEnv(), PATH: augmentedPath() },\n    stdio: ["ignore", "ignore", "ignore"],\n  }'],
+    // Installer capture passes its remaining deadline through to the shell (cbcc298b171).
+    ['server/env-path.ts:execFile:0', '{ timeout, maxBuffer: CAPTURE_BYTES, encoding: "utf8", env }'],
     // f1bcd7b1529 starts the memory helper in the server's folder and passes the temp folders as absolute paths; the rest is the pre-lane text.
     ['server/memory/worker-controller.ts:fork:0', inventory.sites.find(site => site.file === 'server/memory/worker-controller.ts' && site.callee === 'fork').options
       .replace('env:{ELECTRON', 'cwd:SERVER_ROOT,\n      env:{...tempEnv,ELECTRON').replace(',...(process.env.TMPDIR?{TMPDIR:process.env.TMPDIR}:{})', '')],

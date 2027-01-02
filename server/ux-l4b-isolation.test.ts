@@ -12,7 +12,9 @@ const source = readFileSync(new URL("./index.ts",import.meta.url),"utf8");
 const start = source.indexOf("async function interruptDirectThread(");
 const end = source.indexOf("/** Provider turns whose direct run",start);
 if (start < 0 || end < 0) throw new Error("Stop test must execute the current production function");
-const javascript = ts.transpileModule(source.slice(start,end),{compilerOptions:{target:ts.ScriptTarget.ES2023,module:ts.ModuleKind.None}}).outputText;
+const registrationStart = source.indexOf("function rememberStopInterrupt(");
+const registration = source.slice(registrationStart, source.indexOf("/** JOINT RULING STOP-VS-REFUSAL", registrationStart));
+const javascript = ts.transpileModule(registration + source.slice(start,end),{compilerOptions:{target:ts.ScriptTarget.ES2023,module:ts.ModuleKind.None}}).outputText;
 
 it.each(["browser","provider","provider-reject","frame"])("STOP-AWAITS: a replacement after %s receives no stale cleanup",async barrier=>{
   const original={botId:"bot",threadId:"thread",generation:"generation-1",phase:"running",providerTurnId:"turn-1"};
@@ -56,7 +58,7 @@ it.each(["browser","provider","provider-reject","frame"])("STOP-AWAITS: a replac
     watchdog:{settleSetup:()=>effects.push("watchdog")},
     replySpeakerTurns:{ended:()=>effects.push("reply-ended")},
     store:{setTaskActivity:()=>effects.push("idle")},
-    trackStopAskedInterrupt:()=>{},
+    trackStopAskedInterrupt:()=>{}, confirmFollowUpStop:()=>{}, followUpStopFailed:()=>{},
     browserExtension:undefined, // the browser-ext fold: Stop closes browser cards; no extension in this rig
     // the release tail starts what waited behind the stopped run; a stale cleanup of a replaced generation shows up here too
     retryDelegationsWaitingOn:()=>effects.push("retry"),drainQueuedSends:()=>effects.push("drain"),drainConnectorResumes:()=>{},drainSecretResumes:()=>{},

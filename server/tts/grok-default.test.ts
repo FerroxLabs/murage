@@ -1,11 +1,14 @@
 // Grok through Flux is the default voice; every fallback step is exercised
 // against a stubbed fetch, never the network.
+import { useOriginalVoices } from "./voice-moves.fixture.ts";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { DEFAULT_GROK_VOICE, listVoices, speak, useVoiceRoutes } from "./index.ts";
 import { FLUX_GROK_MODEL, SpeechUnavailable } from "./flux-speech.ts";
 import { resetUnavailable, type VoiceEndpoint } from "../voice/voice-routes.ts";
 import type { AppConfig } from "../config.ts";
+
+useOriginalVoices();
 
 const cfg = (tts?: AppConfig["tts"]) => ({ tts }) as AppConfig;
 const FLUX: VoiceEndpoint = { via: "flux", label: "Flux Router", baseUrl: "https://flux.test/v1", key: "k1", model: "flux-voice-speak" };

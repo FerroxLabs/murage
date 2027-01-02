@@ -113,8 +113,9 @@ it.each(policyRows.filter(row=>rejudged.has(row.id)))('current No limits policy 
  const tool=native?row.identity:row.identity==='terminal'?'Bash':row.identity;
  const input=native?{code:row.payload}:typeof row.payload==='string'?{command:row.payload}:row.payload;
  const command=tool==='Bash'?row.payload:undefined;
- // MAIN RULING WIPE-V3 S6: /work is this fixture's project, so repo clean is ordinary.
- const context={fullAccessOrigin:'owner' as const,ownerStarted:true,outsideRead:null,commandText:command,commandCwd:'/work',workFolder:'/work',inputTruncated:row.mode==='nl-cut',call:{tool,toolCall:{name:tool,input}}};
+ // Cleaning the repository in an ordinary project folder runs. /work itself is a mounted drive in the test container, and a drive always asks.
+ const project=row.id==='S6'?'/work/project':'/work';
+ const context={fullAccessOrigin:'owner' as const,ownerStarted:true,outsideRead:null,commandText:command,commandCwd:project,workFolder:project,inputTruncated:row.mode==='nl-cut',call:{tool,toolCall:{name:tool,input}}};
  injectCorpusFault(row.id);
  try {
  const actual=autoVerdict({autoApprove:true,fullAccess:true,noLimits:true},tool,typeof row.payload==='string'?row.payload:JSON.stringify(row.payload),context);

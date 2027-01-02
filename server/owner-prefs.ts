@@ -12,6 +12,7 @@ export interface OwnerPrefs {
   approveAllCautionDismissed: boolean;
   /** How much Today shows (Today design 2b). Only the exact string "detailed" reads as Detailed; anything else is Calm. */
   todayView: TodayView;
+  helpKind?: string;
   /** The jobs ticked in the first run that are still to be set up, in order (FIRSTRUN-1019 1.12). Only known ids, no duplicates. */
   firstRunJobs: { pending: FirstRunJobId[] };
   /** H67 "Meet Concierge" offer (server/concierge-offer.ts). Absent: not offered yet. Only moves forward. */
@@ -44,6 +45,7 @@ export function readOwnerPrefs(dataDir: string): OwnerPrefs {
     return {
       approveAllCautionDismissed: disk.approveAllCautionDismissed === true,
       todayView: disk.todayView === "detailed" ? "detailed" : "calm",
+      ...(typeof disk.helpKind === "string" ? { helpKind: disk.helpKind } : {}),
       firstRunJobs: { pending: readPendingJobs(disk.firstRunJobs) },
       ...(disk.conciergeOffer === "open" || disk.conciergeOffer === "added" || disk.conciergeOffer === "declined" ? { conciergeOffer: disk.conciergeOffer } : {}),
       ...(Array.isArray(disk.conciergeOfferBots) ? { conciergeOfferBots: disk.conciergeOfferBots.filter((id): id is string => typeof id === "string") } : {}),
@@ -63,6 +65,7 @@ export function writeOwnerPrefs(dataDir: string, patch: Partial<OwnerPrefs>): Ow
   } catch { /* first write */ }
   if (typeof patch.approveAllCautionDismissed === "boolean") disk.approveAllCautionDismissed = patch.approveAllCautionDismissed;
   if (patch.todayView === "calm" || patch.todayView === "detailed") disk.todayView = patch.todayView;
+  if (typeof patch.helpKind === "string") disk.helpKind = patch.helpKind;
   if (patch.firstRunJobs) disk.firstRunJobs = { pending: readPendingJobs(patch.firstRunJobs) };
   if (patch.conciergeOffer === "open" || patch.conciergeOffer === "added" || patch.conciergeOffer === "declined") disk.conciergeOffer = patch.conciergeOffer;
   if (Array.isArray(patch.conciergeOfferBots)) disk.conciergeOfferBots = patch.conciergeOfferBots.filter(id => typeof id === "string");

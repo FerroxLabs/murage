@@ -103,8 +103,11 @@ async function sideBySide(items, work) {
 }
 // Qualifying a mutant requires a green unmodified control in the same environment.
 report.baselines=await sideBySide([...new Set(mutants.map(m=>m[4]))],async test=>{
- const r=await runChild(['--experimental-strip-types','--test',join(root,test)],{cwd:root,timeout:30000,env:cliEnv});
+ // The launch witness starts its verification timer after the server answers readiness.
+ const timeout=test.endsWith('/launch.node-test.mjs')?undefined:30000;
+ const r=await runChild(['--experimental-strip-types','--test',join(root,test)],{cwd:root,timeout,env:cliEnv});
  writeFileSync(join(out,`control-${test.replaceAll('/','-')}.log`),r.stdout+r.stderr);
+ if(r.status!==0)console.error(`Control failed: ${test} (${r.signal??r.status})\n${(r.stdout+r.stderr).slice(-4000)}`);
  return {test,exit:r.status,verdict:r.status===0?'PASS':'FAIL'};
 });
 const controlGreen=report.baselines.every(b=>b.verdict==='PASS');
@@ -128,6 +131,7 @@ registerHooks({load(url,ctx,next){const r=next(url,ctx);if(url===${JSON.stringif
       && /AssertionError|ERR_ASSERTION/.test(diagnostic) && !/SyntaxError|Cannot find module|ERR_MODULE_NOT_FOUND/.test(diagnostic);
     writeFileSync(join(out,`${id}.log`),r.stdout+r.stderr);
     console.log(`${id}: ${killed?'KILLED':'SURVIVED'}`);
+    if(!killed)console.error(`${test} (${r.signal??r.status})\n${diagnostic.slice(-4000)}`);
     return {id,killed,exit:r.status,activated:existsSync(activated)};
   } finally {rmSync(dir,{recursive:true,force:true});}
 });

@@ -88,7 +88,7 @@ function usageFixture() {
     sharedOwnerUsageTurn: seam("sharedOwnerUsageTurn", { dispatchSpendTurn, store: { taskByThread: () => undefined } }),
     abandonSharedOwnerUsageTurn: seam("abandonSharedOwnerUsageTurn", { sharedOwnerUsage: createSharedOwnerUsage(vi.fn()) }),
     roomRequest: () => request, database: () => admission.db, projectGroupForThread: () => ({ id: "g", channelProject: true }),
-    store: { messagesFor: () => [], newestMatching: () => undefined, group: () => ({ id: "g" }), bot: () => undefined, appendMessage: vi.fn() }, insertRoomRequest: insert, activeRoomGoal: () => "goal",
+    store: { taskByThread: () => undefined, messagesFor: () => [], newestMatching: () => undefined, group: () => ({ id: "g" }), bot: () => undefined, appendMessage: vi.fn() }, insertRoomRequest: insert, activeRoomGoal: () => "goal",
     roomLineage: () => ({ notOwnerAudience: true }), projectUsagePending: pending, projectUsageTurns: turns,
     settleProjectUsage: settle, completeRequest: complete,
     // F3 (540bec1c0): a usage root's completion is handed to afterRoomCompletion (cancelled subtree, interrupts, wakes); its own subject is request-tree-f3.test.ts
@@ -102,6 +102,7 @@ function usageFixture() {
     assertRecallDispatch, noteFluxTurnStart, isFluxModel,
     // X3: the engine shell launch is registered only for the adapter call (the real registry, a fixed generation)
     randomUUID: () => "shell-generation", shellSessions: new ShellSessionRegistry(), latestIncarnation,
+    phoneJobs: { alarms: { folder: vi.fn() } }, alarmPhoneAvailable: () => false,
     spawnFolder: seam("spawnFolder", { realpathSync }),
   };
   return { request, owner, pending, turns, bindings, settle, complete, insert, deps, ...admission };

@@ -21,7 +21,7 @@ export function listedGrants(keys: readonly string[]): string[] {
   return keys.filter((key) => !key.startsWith("stop:pay:"));
 }
 
-const grantWords = (grant: GrantDescription) => (grant.kind === "exact" ? grant.command : grant.text);
+const grantWords = (grant: GrantDescription) => (grant.kind === "exact" ? [grant.command, grant.approved].filter(Boolean).join(" · ") : grant.text);
 const TAKE_BACK = "min-h-11 shrink-0 rounded-lg px-2.5 py-1 text-[12.5px] text-ink-secondary hover:bg-control hover:text-ink focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent disabled:opacity-50";
 
 function GrantRow({ grant, busy, canTakeBack, onTakeBack }: { grant: GrantDescription; busy: boolean; canTakeBack: boolean; onTakeBack: () => void }) {
@@ -33,6 +33,7 @@ function GrantRow({ grant, busy, canTakeBack, onTakeBack }: { grant: GrantDescri
             <div className="text-[11.5px] text-ink-secondary">{t("ux.l1.settings.exactCommand")}</div>
             <pre className="mt-0.5 max-h-24 overflow-auto whitespace-pre-wrap break-words font-mono text-[12px] text-ink">{grant.command}</pre>
             <div className="mt-1 break-words text-[12px] text-ink-secondary">{t("ux.l1.settings.inFolder", { folder: grant.folder, engine: grant.engine })}</div>
+            {grant.approved && <div className="mt-1 text-[12px] text-ink-secondary">{grant.approved}</div>}
           </>
         ) : (
           <div className="break-words text-[13px] text-ink">{grant.text}</div>
@@ -116,7 +117,7 @@ export function RememberedApprovals({ bot, desktop, computer = desktop }: {
           <div className="text-[12.5px] font-medium text-ink">{t("ux.l1.settings.routineGroup", { routine: routine.name })}</div>
           <ul className="mt-1.5 space-y-2">
             {routineKeys.map((key) => (
-              <GrantRow key={key} grant={describeGrant(key, state.instances)} busy={busy === `routine:${routine.id}:${key}`} canTakeBack={companion} onTakeBack={() => takeBackRoutine(routine.id, key)} />
+              <GrantRow key={key} grant={describeGrant(key, state.instances, routine.scriptApprovedAt?.[key])} busy={busy === `routine:${routine.id}:${key}`} canTakeBack={companion} onTakeBack={() => takeBackRoutine(routine.id, key)} />
             ))}
           </ul>
         </div>

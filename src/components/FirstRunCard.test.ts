@@ -698,8 +698,20 @@ describe("step five: the job, done", () => {
     const connect = FIRST_RUN_COPY.flow["do-it"].connect;
     expect(markup).toContain(asHtml(connect.lead));
     expect(markup).toContain(asHtml(connect.reasons.flux));
-    expect(markup).toContain(asHtml(connect.reasons.gmail));
+    expect(markup).not.toContain(asHtml(connect.reasons.gmail));
+    expect(markup).not.toContain(asHtml(connect.reasons.googlecalendar));
     expect(markup).toContain(connect.elsewhere);
+    await machine({
+      fluxReady: true,
+      nothingToThinkWith: false,
+      connectedJobApps: [],
+      steps: [{ id: "chat", done: true, note: "brief", status: "done" }],
+    });
+    const connected = render("flow", "do-it");
+    expect(connected).not.toContain(asHtml(connect.reasons.flux));
+    expect(connected).toContain(asHtml(connect.reasons.gmail));
+    expect(connected).toContain(asHtml(connect.reasons.googlecalendar));
+    expect(connected).toContain(connect.elsewhere);
   });
 
   it("opens the box straight away when the job needs nothing", async () => {

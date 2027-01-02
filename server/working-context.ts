@@ -181,16 +181,15 @@ function eligibility(input: WorkingContextInput, db: DatabaseSync, who: Subject,
 /** A task named after its first message carries the owner's words, which
  * the owner may since have corrected or forgotten in memory: such a task is
  * named by kind only. A name the owner gave it is used. */
-function label(db: DatabaseSync, item: Candidate): string {
+function label(db: DatabaseSync, item: Candidate, reply: MessageRow): string {
   if (!item.title) return item.label;
   // a title a word Forget named, or cut from a line it recorded, reads as its neutral fallback (forget-refs.ts; the owner sees the title)
   const forgotten = forgottenIn(db, item.threadId);
-  if (forgotten.any) {
-    const first = db.prepare("SELECT id FROM messages WHERE thread_id=? AND role='user' ORDER BY rowid LIMIT 1").get(item.threadId) as { id: string } | undefined;
-    if (engineTitleOf(forgotten, "chat", item.title.name, first ? { firstLineId: String(first.id) } : {}) !== item.title.name) return item.title.fallback;
-  }
-  const first = db.prepare("SELECT text FROM messages WHERE thread_id=? AND role='user' ORDER BY rowid LIMIT 1").get(item.threadId) as { text: string | null } | undefined;
-  const automatic = item.title.name === UNTITLED_TASK || (typeof first?.text === "string" && titleFromMessage(first.text) === item.title.name);
+  const first = reply.firstId === undefined
+    ? db.prepare("SELECT id AS firstId, text AS firstText FROM messages WHERE thread_id=? AND role='user' ORDER BY rowid LIMIT 1").get(item.threadId)
+    : reply;
+  if (forgotten.any && engineTitleOf(forgotten, "chat", item.title.name, first?.firstId != null ? { firstLineId: String(first.firstId) } : {}) !== item.title.name) return item.title.fallback;
+  const automatic = item.title.name === UNTITLED_TASK || (typeof first?.firstText === "string" && titleFromMessage(first.firstText) === item.title.name);
   return automatic ? item.title.fallback : item.title.render(item.title.name);
 }
 
@@ -226,7 +225,7 @@ function clip(text: string): string {
   return flat.length > LINE_CHARS ? `${flat.slice(0, LINE_CHARS - 3).trimEnd()}...` : flat;
 }
 
-type MessageRow = { id: string; text: string | null; json: string };
+type MessageRow = { id: string; text: string | null; json: string; firstId?: string | null; firstText?: string | null };
 /** A row as the bot's own reply that has words, read as it is now: its words and whether it is withheld from bots
  *  or a copy. Null when it is someone else's or has no words. */
 function ownReply(row: MessageRow, botId: string): { text: string; withheld: boolean; copy: boolean } | null {
@@ -415,7 +414,10 @@ function candidateLine(allowance: LineageAllowance, input: WorkingContextInput, 
   let row: MessageRow | undefined;
   if (messageId === undefined) { row = lastOwnReply(db, threadId, input.botId) ?? undefined; messageId = row?.id ?? null; kept.replies.set(threadId, messageId); }
   if (messageId === null) return null;
-  row ??= db.prepare("SELECT id, text, json FROM messages WHERE thread_id=? AND id=?").get(threadId, messageId) as MessageRow | undefined;
+  // Read a task's current title source alongside the kept reply. Neither text can be reused across turns.
+  row ??= db.prepare(`SELECT m.id,m.text,m.json,f.id AS firstId,f.text AS firstText
+    FROM messages m LEFT JOIN messages f ON f.rowid=(SELECT rowid FROM messages WHERE thread_id=? AND role='user' ORDER BY rowid LIMIT 1)
+    WHERE m.thread_id=? AND m.id=?`).get(item.title ? threadId : null, threadId, messageId) as MessageRow | undefined;
   let reply = row ? ownReply(row, input.botId) : null;
   if (!reply) {
     // the kept reply was deleted or emptied: find the last one again
@@ -433,7 +435,7 @@ function candidateLine(allowance: LineageAllowance, input: WorkingContextInput, 
   if (!stored || typeof stored !== "object" || Array.isArray(stored)) return null;
   const saidIn = input.groups.some(group => group.channelProject && (group.threadId === threadId || taskIndex(group.tasks).has(threadId)))
     || input.bots.some(bot => taskIndex(bot.tasks).get(threadId)?.channelProjectDesk);
-  return { threadId, line: `- ${saidIn ? "Said in " : ""}${label(db, item)}, ${ago(at, input.now)}: ${quote(clip(reply.text))}`, messageId: messageId!, row: { ...stored, id: messageId! } as Message };
+  return { threadId, line: `- ${saidIn ? "Said in " : ""}${label(db, item, row!)}, ${ago(at, input.now)}: ${quote(clip(reply.text))}`, messageId: messageId!, row: { ...stored, id: messageId! } as Message };
 }
 
 /** The lines the recent threads give, newest first, at most `room`: candidates are gathered until there is room for no more, and the reader

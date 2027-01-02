@@ -6,6 +6,7 @@ import { expect, it } from 'vitest';
 import { DatabaseSync } from 'node:sqlite';
 import { join } from 'node:path';
 import { launchVerificationServer, runControlMurage } from '../scripts/control-murage.ts';
+import { request } from '../scripts/mcp-server.ts';
 
 const cases=['lag-one','lag-600','overflow-current','overflow-lag','missing-index','out-of-view-static','out-of-view','identity-room','capacity','new-omission','exhausted','checking','long','many','cold-evidence','pin-before-submit','unrelated-commit','pin-after-write','forgotten','accounting'] as const;
 for(const scenario of cases) for(const venue of (scenario==='out-of-view'||scenario==='pin-before-submit'?['bot','channel']:scenario==='identity-room'?['channel']:['bot']) as Array<'bot'|'channel'>) it(`S2 ${scenario} ${venue}: assert provider fields, turns and delivered notices`,async()=>{
@@ -93,7 +94,13 @@ for(const scenario of cases) for(const venue of (scenario==='out-of-view'||scena
   globalThis.fixtureAddPin=()=>database().prepare("INSERT OR IGNORE INTO memory_records VALUES('fixture-late',1,?,'constraint','Fixture late marker','owner-statement','active',1,1,NULL,NULL,1)").run(globalThis.fixturePinScope);
  `;
  const fixture=await launchVerificationServer(process.env,undefined,{separateHome:true,turnLog:{replies:['Fixture reply.','Fixture reply.','Fixture reply.']},instrumentationSource}).catch(error=>{const log=String(error).match(/see (.+\.log)/)?.[1];if(log&&existsSync(log))console.error(readFileSync(log,'utf8').slice(-12000));throw error;});
- const run=(args:string[])=>runControlMurage([...args,'--url',fixture.info.url],{env:{MURAGE_DATA_DIR:fixture.info.dataDir}}) as Promise<any>;
+ const run=(args:string[])=>runControlMurage([...args,'--url',fixture.info.url],{
+  env:{MURAGE_DATA_DIR:fixture.info.dataDir},
+  request:(path, options, url)=>{
+   const headers=new Headers(options?.headers); headers.set('connection','close');
+   return request(path,{...options,headers},url);
+  },
+ }) as Promise<any>;
  try{
   const bot=(await run(['new-bot','--name','Fixture persona'])).bot;
   const {id,activeTaskId:threadId}=venue==='bot'?bot:(await run(['new-channel','--name','Fixture room','--members',bot.id])).channel as {id:string;activeTaskId:string};
@@ -110,8 +117,8 @@ for(const scenario of cases) for(const venue of (scenario==='out-of-view'||scena
     expect(Number(db.prepare("SELECT count(*) AS n FROM memory_records WHERE scope_id=? AND owner_pinned=1 AND state='active'").get(scope)!.n)).toBe(2049);
    }finally{db.close();}
   }
-  const {secret}=await(await fetch(fixture.info.url+'/api/desktop-secret')).json() as {secret:string};
-  const headers={'x-murage-surface':'desktop','x-murage-surface-secret':secret};
+  const {secret}=await(await fetch(fixture.info.url+'/api/desktop-secret',{headers:{connection:'close'}})).json() as {secret:string};
+  const headers={'x-murage-surface':'desktop','x-murage-surface-secret':secret,connection:'close'};
   const send=async()=>{
    expect((await fetch(fixture.info.url+`/api/${venue==='bot'?'bots':'groups'}/${id}/messages`,{method:'POST',headers:{...headers,'content-type':'application/json'},body:JSON.stringify({text:'Fixture request.'})})).status).toBe(202);
    await run(['wait',...destination,'--timeout','20']);

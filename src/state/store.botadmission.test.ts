@@ -74,6 +74,20 @@ describe("answer life (§0.4, r6 L6)", () => {
 });
 
 describe("deletions (§2.7)", () => {
+  const removals: [string, Action][] = [
+    ["local", { type: "deleteBot", source: "local", botId: "x", attempt: "a1" }],
+    ["stream", { type: "botDeleted", source: "stream", botId: "x", hidden: false, tasksSeq: 5, tasksEpoch: E1 }],
+    ["roster", roster([bot("y", 4)])],
+  ];
+  it.each(removals)("removing the pinned bot via %s releases settings for the next profile", (_, removal) => {
+    const start = run(numbered(bot("x", 4), bot("y", 4)), { type: "select", id: "y" });
+    const show = { type: "toggleSettings", open: true, botId: "x", intent: { section: "teams" } } as const;
+    const after = run(start, show, removal);
+    expect(after).toMatchObject({ settingsOpen: false, settingsBotId: null, botSettingsIntent: null, selectedId: "y" });
+    expect(reducer(after, { type: "toggleSettings", open: true }).settingsBotId).toBe("y");
+    expect(run(start, { ...show, botId: "y" }, removal)).toMatchObject({ settingsOpen: true, settingsBotId: "y" });
+  });
+
   it("N1: a DELETE settles only by its own attempt and leaves a tombstone of the deletion's number", () => {
     let state = run(numbered(), { type: "deleteBot", source: "local", botId: "x", attempt: "a1" });
     expect(held(state)).toBeUndefined();

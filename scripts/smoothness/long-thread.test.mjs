@@ -43,7 +43,7 @@ afterAll(async () => {
   } finally { if (ownEvidence) await removeTempDir(evidence); }
 });
 
-it("S5 patches the primary task's own copied folder and measures five resumed fake turns", async () => {
+async function measureResumedTurns() {
   // A copied profile may have a persisted task pin even when the task is the
   // primary thread. Seed while stopped; an owner cannot pick a missing folder.
   await fixture.stop();
@@ -96,8 +96,22 @@ it("S5 patches the primary task's own copied folder and measures five resumed fa
   expect(measuredLog.match(/resumed=true/g)?.length).toBeGreaterThanOrEqual(4);
   expect(results.scenarios.longThread.firstText.n).toBe(5);
   expect(verdicts).toHaveLength(6);
-  expect(verdicts.filter(row => !row.pass)).toEqual([]);
+  return verdicts;
+}
+
+let measurement;
+const measure = () => measurement ??= measureResumedTurns();
+const wallClock = row => row.unit === "ms";
+
+it("S5 patches the primary task's own copied folder and completes five resumed fake turns", async () => {
+  expect((await measure()).filter(row => !wallClock(row) && !row.pass)).toEqual([]);
 }, 240000);
+
+it("S5 resumed turns meet both latency budgets", { tags: ["perf-budget"], timeout: 240000 }, async () => {
+  const latency = (await measure()).filter(wallClock);
+  expect(latency.map(row => row.id)).toEqual(["S5.firstText", "S5.wall"]);
+  expect(latency.filter(row => !row.pass)).toEqual([]);
+});
 
 it.each([404, 409, 500])("S5 refuses to measure when task relocation returns %s", async status => {
   const calls = [];

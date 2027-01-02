@@ -2,6 +2,7 @@
 // Helpers for the boot-tolerance rows that run on a real small filesystem (`--tmpfs /strict`, it-remote IT_DOCKER_EXTRA; ACCEPTANCE.md T0): a real server
 // child, a ballast file that takes the free space down, and the three-part snapshot the pack defines. Nothing here changes what the server does.
 import { spawn, type ChildProcess } from "node:child_process";
+import { on } from "node:events";
 import { closeSync, openSync, readFileSync, readdirSync, statSync, statfsSync, writeSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { dirname, join, relative } from "node:path";
@@ -17,11 +18,11 @@ export const onStrictMount = (() => { try { return readFileSync("/proc/mounts", 
 export const freeBytes = () => { const s = statfsSync(STRICT); return s.bavail * s.bsize; };
 
 export interface Run { child: ChildProcess; out: () => string; exited: () => number | null | undefined }
-export function startServer(home: string, port: number, env: Record<string, string> = {}): Run {
+export function startServer(home: string, port: number, env: Record<string, string> = {}, serverDir = SERVER_DIR): Run {
   let output = "", code: number | null | undefined;
-  const child = spawn(process.execPath, [join(SERVER_DIR, "index.ts")], {
+  const child = spawn(process.execPath, [join(serverDir, "index.ts")], {
     windowsHide: true,
-    cwd: join(SERVER_DIR, ".."),
+    cwd: join(serverDir, ".."),
     env: { ...(process.env.PATH ? { PATH: process.env.PATH } : {}), HOME: home, USERPROFILE: home, MURAGE_PORT: String(port), MURAGE_WEBHOOK_PORT: String(port + 1), MURAGE_ALLOW_DEV_DESKTOP_SECRET: "1", ...env },
     // Windows has no signal a server can catch: the desktop closes it over this channel, and so does signalServer below.
     stdio: process.platform === "win32" ? ["ignore", "pipe", "pipe", "ipc"] : ["ignore", "pipe", "pipe"],
@@ -42,7 +43,8 @@ export async function healthOk(port: number, run: Run, ms = 60_000): Promise<boo
   const deadline = Date.now() + ms;
   while (Date.now() < deadline) {
     if (run.exited() !== undefined) return false;
-    try { if ((await fetch(`http://127.0.0.1:${port}/api/health`)).ok) return true; } catch { /* not up yet */ }
+    // another test's server may have taken the port in the meantime: only this run's own process counts
+    try { const answer = await fetch(`http://127.0.0.1:${port}/api/health`); if (answer.ok && ((await answer.json()) as { pid?: number }).pid === run.child.pid) return true; } catch { /* not up yet */ }
     await sleep(50);
   }
   return false;
@@ -51,6 +53,14 @@ export async function waitExited(run: Run, ms = 60_000): Promise<boolean> {
   const deadline = Date.now() + ms;
   while (Date.now() < deadline) { if (run.exited() !== undefined) return true; await sleep(50); }
   return false;
+}
+export async function waitForDeletionBootPass(run: Pick<Run, "child" | "out">, signal: AbortSignal): Promise<void> {
+  const writes = on(run.child.stdout!, "data", { signal, close: ["end"] });
+  try {
+    while (!run.out().includes("conversation deletion: start-up pass tried ")) {
+      if ((await writes.next()).done) throw new Error("The server closed before its deletion pass completed");
+    }
+  } finally { await writes.return?.(); }
 }
 export async function desktopHeaders(port: number): Promise<Record<string, string>> {
   const secret = ((await (await fetch(`http://127.0.0.1:${port}/api/desktop-secret`)).json()) as { secret: string }).secret;
@@ -103,9 +113,9 @@ export const FULL_DISK_PRELOAD = `
 import { DatabaseSync, StatementSync } from "node:sqlite";
 import { isMainThread } from "node:worker_threads";
 if (isMainThread && process.env.FULL_AT) {
-  const at = new RegExp(process.env.FULL_AT), check = sql => { if (at.test(sql)) throw Object.assign(new Error("database or disk is full"), { code: "ERR_SQLITE_ERROR", errcode: 13, errstr: "database or disk is full" }); };
+  const at = new RegExp(process.env.FULL_AT), check = (db, sql) => { if (at.test(sql) && db.location()) throw Object.assign(new Error("database or disk is full"), { code: "ERR_SQLITE_ERROR", errcode: 13, errstr: "database or disk is full" }); };
   const sqlOf = new WeakMap(), prepare = DatabaseSync.prototype.prepare, exec = DatabaseSync.prototype.exec, run = StatementSync.prototype.run;
-  DatabaseSync.prototype.prepare = function (sql, ...rest) { const st = prepare.call(this, sql, ...rest); sqlOf.set(st, String(sql)); return st; };
-  DatabaseSync.prototype.exec = function (sql, ...rest) { check(String(sql)); return exec.call(this, sql, ...rest); };
-  StatementSync.prototype.run = function (...args) { check(sqlOf.get(this) ?? ""); return run.apply(this, args); };
+  DatabaseSync.prototype.prepare = function (sql, ...rest) { const st = prepare.call(this, sql, ...rest); sqlOf.set(st, [this, String(sql)]); return st; };
+  DatabaseSync.prototype.exec = function (sql, ...rest) { check(this, String(sql)); return exec.call(this, sql, ...rest); };
+  StatementSync.prototype.run = function (...args) { const entry = sqlOf.get(this); if (entry) check(...entry); return run.apply(this, args); };
 }`;

@@ -207,12 +207,13 @@ const runTurn = async (bot: any, text: string) => { await send(bot, text); await
 const holdTurn = async (bot: any, label: string) => { const text = `__fixture_hold_authority__ ${label}`; await send(bot, text); await started(label); return captured(); };
 const interrupt = (bot: any) => api("POST", `/api/bots/${bot.id}/interrupt`, { threadId: bot.threadId });
 /** One browser command of the live turn, sent the way its mounted proxy sends it. */
-const command = async (servers: Record<string, any>) => {
+const browserRpc = async (servers: Record<string, any>, method: string, params?: object) => {
   const response = await fetch(fixture.info.url + "/api/internal/unified-browser", { method: "POST",
     headers: { authorization: `Bearer ${turnSecret("MURAGE_CONTROL_TOKEN", servers.browser.env)}`, "content-type": "application/json" },
-    body: JSON.stringify({ method: "tools/call", params: { name: "agent_browser_snapshot", arguments: {} } }) });
+    body: JSON.stringify({ method, params }) });
   return { status: response.status, text: await response.text() };
 };
+const command = (servers: Record<string, any>) => browserRpc(servers, "tools/call", { name: "agent_browser_snapshot", arguments: {} });
 const botBindings = async (bot: any) => ((await api("GET", `/api/bots/${bot.id}/browser-extension`)).body.bindings as any[]).filter((b) => b.botId === bot.id);
 const liveBindings = async (bot: any) => (await botBindings(bot)).filter((b) => b.state === "active");
 const allowNotes = async (threadId: string) =>
@@ -463,14 +464,15 @@ type Withdraw = { label: string; withdraw: (bot: any) => Promise<unknown>; offSt
 const withdrawals: Withdraw[] = [
   { label: "Off from the desktop", withdraw: (bot) => api("PATCH", `/api/bots/${bot.id}`, { chrome: "off" }), offStored: true, nextBuiltin: true },
   { label: "Off from the paired phone", withdraw: (bot) => api("POST", `/api/bots/${bot.id}/browser-off`, {}, pairedPhone), offStored: true, nextBuiltin: true },
-  { label: "Stop instead of Off", withdraw: (bot) => interrupt(bot), offStored: false, nextBuiltin: false },
+  { label: "Stop instead of Off", withdraw: interrupt, offStored: false, nextBuiltin: false },
   { label: "the mode changed from My Chrome to the bot's own browser", withdraw: (bot) => api("PATCH", `/api/bots/${bot.id}`, { useMyChrome: false }), offStored: false, nextBuiltin: true, queued: true },
 ];
 for (const row of withdrawals) it(`V13 ${row.label} while the turn's first browser step is moving the bot off a protected page: ${row.queued ? "the change waits for the turn, then the attach is let go and nothing more reaches the owner's Chrome" : "no new tab is opened in the owner's Chrome"}`, async () => {
   setExtension("none"); gate.clear();
   const bot = await createBot(`Ladder direct protected fixture ${withdrawals.indexOf(row)}`);
   await selectDirect(bot);
-  let reached = true, calls = "", step = { status: 0, text: "" }, next: Turn = { system: "", servers: {} }, bound = false, withdrawn: any = undefined, storedDuringStep: unknown, applied = false, afterApply: string[] = [], callsToApply = "", callsAfterApply = "";
+  const stop = row.withdraw === interrupt;
+  let reached = true, calls = "", stepStatus: number | "disconnected" = 0, next: Turn = { system: "", servers: {} }, bound = false, withdrawn: any = undefined, storedDuringStep: unknown, applied = false, afterApply: string[] = [], callsToApply = "", callsAfterApply = "";
   try {
     const first = await holdTurn(bot, "v13-direct open my account page");
     // The page becomes the owner's (protected) under the bot's step; the next turn's first step must move the bot to a tab of its own.
@@ -479,14 +481,29 @@ for (const row of withdrawals) it(`V13 ${row.label} while the turn's first brows
     await interrupt(bot); await settled(bot);
     const second = await holdTurn(bot, "v13-direct carry on in my browser");
     bound = second.servers.browser !== undefined;
+    if (stop) expect((await browserRpc(second.servers, "murage/floor-lift")).status).toBe(200);
     gate.arm("pages");
-    const call = command(second.servers);
+    const call = command(second.servers).then(reply => ({ reply }), (error: unknown) => ({ error }));
     try {
       await gate.reached();
       writeFileSync(data("slow-call.calls"), "");
-      const taken = row.withdraw(bot); await new Promise((r) => setTimeout(r, 700)); storedDuringStep = (await liveBot(bot.id))?.useMyChrome; gate.release(); withdrawn = await taken; // the write is stored at once; letting go of the attach waits for the step in flight
+      const taken = row.withdraw(bot);
+      void taken.catch(() => undefined);
+      if (stop) {
+        // The floor probe has no browser side effects and reads this turn's capability immediately.
+        await expect.poll(async () => [401, 403, 409].includes((await browserRpc(second.servers, "murage/floor-lift")).status), { timeout: 20_000 }).toBe(true);
+      } else {
+        await new Promise((r) => setTimeout(r, 700));
+        storedDuringStep = (await liveBot(bot.id))?.useMyChrome;
+      }
+      gate.release();
+      withdrawn = await taken;
     } catch { reached = false; } finally { gate.release(); }
-    step = await call;
+    const result = await call;
+    if ("error" in result) {
+      if (!stop || (result.error as { cause?: { code?: string } })?.cause?.code !== "UND_ERR_SOCKET") throw result.error;
+      stepStatus = "disconnected";
+    } else stepStatus = result.reply.status;
     calls = readFileSync(data("slow-call.calls"), "utf8");
     // From the step's end: the turn goes idle, which applies a queued mode change.
     if (row.queued) { resetProxyLog(); writeFileSync(data("slow-call.calls"), ""); }
@@ -512,7 +529,7 @@ for (const row of withdrawals) it(`V13 ${row.label} while the turn's first brows
   } else {
     if (row.offStored) expect(calls.split(" "), "the relay attached to the owner's Chrome was not handed a grant that reads Off at its send").toContain("refused:agent_browser_tab_new");
     expect(calls.split(" "), `a new tab was opened in the owner's Chrome after ${row.label}`).not.toContain("agent_browser_tab_new");
-    expect(step.status, "the step was answered as served after the owner took their Chrome away").not.toBe(200);
+    expect(stepStatus, "the step was answered as served after the owner took their Chrome away").not.toBe(200);
   }
   if (row.nextBuiltin) {
     expect(next.servers.browser, "no browser route was mounted").toBeDefined();

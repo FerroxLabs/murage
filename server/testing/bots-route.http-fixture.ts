@@ -22,6 +22,9 @@ const NO_LOCAL_MODELS = `data:text/javascript,${encodeURIComponent(`
 const ports = new Set(${JSON.stringify(LOCAL_HOSTS.map(host => new URL(host.baseUrl).port))}), real = globalThis.fetch;
 globalThis.fetch = (input, init) => {
   const url = new URL(String(input?.url ?? input));
+  if (process.env.FIXTURE_GATEWAY_MODEL && url.port === "8888") return Promise.resolve(Response.json({ data: [{ id: process.env.FIXTURE_GATEWAY_MODEL }] }));
+  if (process.env.FIXTURE_OPENROUTER_MODEL && url.hostname === "openrouter.ai" && url.pathname === "/api/v1/models")
+    return Promise.resolve(Response.json({ data: [{ id: process.env.FIXTURE_OPENROUTER_MODEL, architecture: { output_modalities: ["text"] }, supported_parameters: ["tools"] }] }));
   return ["127.0.0.1", "localhost", "[::1]"].includes(url.hostname) && ports.has(url.port)
     ? Promise.reject(new TypeError("fetch failed", { cause: Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED" }) }))
     : real(input, init);
@@ -134,7 +137,12 @@ export function residentConfig(config: any, home: string, splitDelays = false) {
   writeFileSync(launcher, `#!/usr/bin/env node
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
-if (process.argv.includes('--input-format')) {
+if (process.argv.includes('--no-session-persistence')) {
+  // Catalogue probes have their own close before the settings scan can finish.
+  delete process.env.FAKE_CLAUDE_SIGTERM_DELAY_MS;
+  delete process.env.FAKE_CLAUDE_SIGTERM_GATE;
+  delete process.env.FAKE_CLAUDE_EXIT_GATE_DIR;
+} else if (process.argv.includes('--input-format')) {
   if (${JSON.stringify(splitDelays)}) {
     const counter = ${JSON.stringify(join(home, 'resident-counter'))};
     const count = existsSync(counter) ? Number(readFileSync(counter, 'utf8')) : 0;

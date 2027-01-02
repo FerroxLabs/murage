@@ -147,13 +147,14 @@ function companionSettings() {
     const parsed = JSON.parse(fs.readFileSync(settingsFile(), "utf8"));
     return {
       enabled: parsed?.enabled === true,
-      keepAwake: parsed?.keepAwake === true,
+      // An absent choice stays absent when an unrelated switch is saved.
+      keepAwake: parsed?.keepAwake === "mains" ? "mains" : parsed?.keepAwake === undefined ? undefined : parsed.keepAwake === true,
       remoteAccess: parsed?.remoteAccess === true,
       // true or false once chosen, null for an install that never chose
       lanPairing: typeof parsed?.lanPairing === "boolean" ? parsed.lanPairing : null,
     };
-  } catch {
-    return { enabled: false, keepAwake: false, remoteAccess: false, lanPairing: null };
+  } catch (error) {
+    return { enabled: false, keepAwake: error.code === "ENOENT" ? undefined : false, remoteAccess: false, lanPairing: null };
   }
 }
 
@@ -164,7 +165,12 @@ export function companionEnabledAtRest() {
 }
 
 export function companionKeepAwakeAtRest() {
-  return companionSettings().keepAwake;
+  return wakeSettings().keepAwake;
+}
+
+function wakeSettings() {
+  const { keepAwake } = companionSettings();
+  return { keepAwake: keepAwake !== false, keepAwakeOnMains: keepAwake === undefined || keepAwake === "mains" };
 }
 
 /** Whether the user left remote browser access on.
@@ -196,6 +202,7 @@ function rememberCompanionSettings(patch) {
     } catch {
       /* never created, or already renamed */
     }
+    if ("keepAwake" in patch) throw new Error("Could not save the sleep setting.");
   }
 }
 
@@ -623,11 +630,10 @@ export function setCompanionHostedUrl(endpoint) {
 /** Everything the panel renders. Shaped so "off" is a complete answer rather
  * than an absence — the panel should never have to guess. */
 export async function companionState() {
-  const keepAwake = companionKeepAwakeAtRest();
   if (!proc) {
     const state = {
       enabled: false,
-      keepAwake,
+      ...wakeSettings(),
       port: COMPANION_PORT,
       devices: [],
       connectedDeviceIds: [],
@@ -638,7 +644,7 @@ export async function companionState() {
     return state;
   }
   if (lastError) {
-    return { enabled: true, keepAwake, port: COMPANION_PORT, devices: [],
+    return { enabled: true, ...wakeSettings(), port: COMPANION_PORT, devices: [],
       connectedDeviceIds: [], pairing: null, browser: BROWSER_DOOR_OFF, error: lastError };
   }
   try {
@@ -647,13 +653,13 @@ export async function companionState() {
     // that owned process now serves, rather than its original launch options.
     remoteAccessOrigin = state.browser?.scheme === "https" && state.browser?.port === 443
       ? `https://${state.browser.host}` : null;
-    return { enabled: true, keepAwake, ...state };
+    return { enabled: true, ...state, ...wakeSettings() };
   } catch {
     remoteAccessOrigin = null;
     // running but unreachable: report it rather than claiming health
     return {
       enabled: true,
-      keepAwake,
+      ...wakeSettings(),
       port: COMPANION_PORT,
       devices: [],
       connectedDeviceIds: [],
@@ -682,8 +688,8 @@ export async function companionRefreshTailscale() {
     const state = await control("POST", "/tailscale/refresh", undefined, { timeoutMs: 6000 });
     return {
       enabled: true,
-      keepAwake: companionKeepAwakeAtRest(),
       ...state,
+      ...wakeSettings(),
     };
   } catch {
     const state = await companionState();
@@ -710,8 +716,8 @@ export async function companionPairing(open, expectedToken) {
     const state = await control(open ? "POST" : "DELETE", path);
     return {
       enabled: true,
-      keepAwake: companionKeepAwakeAtRest(),
       ...state,
+      ...wakeSettings(),
     };
   } catch {
     const state = await companionState();

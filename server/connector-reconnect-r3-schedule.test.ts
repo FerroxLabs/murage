@@ -143,7 +143,7 @@ it.each([false, true])("R4 B3 dispatch resolves run metadata once without derive
     }),
   };
   let options: any;
-  await new Function("composio", "cfg", "routines", "req", "internalClaim", "authorize", "CONNECTED_APP_WAIT_HEADER", "body", "internalCapabilities", "serviceNoLimits", "searchListRead",
+  await new Function("composio", "cfg", "routines", "req", "internalClaim", "authorize", "CONNECTED_APP_WAIT_HEADER", "body", "internalCapabilities", "relayNoLimits", "searchListRead",
     `return (async () => { ${js} })();`)(
     { relayConnectedAppCall: async (...args: any[]) => { options = args[4]; } }, cfg, manager,
     { headers: {} }, { threadId: "execution-thread", botId: "r3-fixture" }, () => {}, "x-fixture-wait", {}, { providerTurnOf: () => "fixture-turn" }, () => false, undefined);
@@ -160,13 +160,15 @@ it("R4 B3 dispatcher passes the authenticated live No limits posture into the co
   const start = source.indexOf("        // Actions get an operation identity");
   const end = source.indexOf("        authorize();", start);
   const { stripTypeScriptTypes } = await import("node:module");
-  const js = stripTypeScriptTypes(source.slice(start, end), { mode: "strip" });
+  const relayStart = source.lastIndexOf("        const relayNoLimits =", start);
+  const relay = source.slice(relayStart, source.indexOf("        const relayInventory =", relayStart));
+  const js = stripTypeScriptTypes(relay + source.slice(start, end), { mode: "strip" });
   const liveLevel = vi.fn(() => true);
   let options: any;
   await new Function("composio", "cfg", "routines", "req", "internalClaim", "authorize", "CONNECTED_APP_WAIT_HEADER", "body", "internalCapabilities", "serviceNoLimits", "searchListRead",
     `return (async () => { ${js} })();`)(
     { relayConnectedAppCall: async (...args: any[]) => { options = args[4]; } }, cfg,
-    { routineRunForThread: () => null }, { headers: {} },
+    { readyRun: () => false, routineRunForThread: () => null }, { headers: {} },
     { generation: "live-generation", threadId: "live-thread", botId: "live-bot" },
     () => {}, "x-fixture-wait", {}, { providerTurnOf: () => "fixture-turn" }, liveLevel, undefined);
   expect(liveLevel).toHaveBeenCalledTimes(1);

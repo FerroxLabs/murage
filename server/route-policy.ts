@@ -77,6 +77,7 @@ export function sentinelCloudDecision(method: string, scope: string): "allow" | 
 const re = (source: string) => new RegExp(`^${source}$`);
 
 export const ROUTE_POLICY: readonly RoutePolicyEntry[] = [
+  { methods: ["POST", "PUT"], path: "/api/spend/warnings", class: "desktop", cloudWrite: "ordinary", why: "The owner's own computer claims limit warnings and saves warning preferences." },
   { methods: ["POST"], path: "/api/spend/check", class: "desktop", cloudWrite: "ordinary", why: "The owner rechecks paused Flux work on this computer." },
   { methods: ["PUT"], path: "/api/spend/limit", class: "desktop", cloudWrite: "ordinary", why: "The owner changes the monthly Flux spending limit." },
   { methods: ["GET"], path: "/api/remote-control", class: "desktop", why: "1.0.25 remotedm: what the owner's paired messaging DMs ran and whether each app is paused; the owner's own app only." },
@@ -95,6 +96,7 @@ export const ROUTE_POLICY: readonly RoutePolicyEntry[] = [
   { methods: ["GET"], path: "/api/data-dir/roots", class: "desktop", why: "S5 DR7: the data roots' states for Settings > Data folder; the owner's own computer only (isOwnersComputer), anyone else 404 with no body." },
   { methods: ["POST"], path: "/api/data-dir/confirm-root", class: "desktop", cloudWrite: "step-up", why: "S5 DR7: the owner confirms a linked data root that now points somewhere else; the owner's own computer only, a Cloud home answers 404." },
   { methods: ["GET"], path: "/api/spend", class: "desktop", why: "UX-L2C: the owner's Flux spend figure for Today, Usage and Needs you; the owner's own computer only, a Cloud home answers 404." },
+  { methods: ["GET"], path: "/api/flux-credit", class: "desktop", why: "The Flux credit left, for the model picker; the owner's own computer only, a Cloud home answers 404." },
   { methods: ["POST"], path: "/api/claude-code-import", class: "desktop", cloudWrite: "step-up", why: "CONTRACTS-B 1: a one-time, opt-in copy of Claude Code's user skills and MCP servers, on the owner's press (server/claude-code-import.ts); the owner's own computer only, a phone, a paired browser and a Cloud window get 403, and no file is opened before that check." },
   { methods: ["GET"], path: "/api/plan-usage", class: "desktop", why: "The owner reads each engine account's reported plan usage (server/plan-usage-report.ts); no credential or home path is sent." },
   { methods: ["POST"], path: "/api/plan-usage/refresh", class: "desktop", cloudWrite: "ordinary", why: "The owner asks running engine accounts for a fresh usage report; bounded, never starts an engine or a turn." },
@@ -213,6 +215,7 @@ export const ROUTE_POLICY: readonly RoutePolicyEntry[] = [
   { methods: ["POST"], path: re(`/api/bots/${ID}/warm`), class: "conversation", cloudWrite: "ordinary", why: "hold a thread's idle engine ready while its composer is focused" },
   { methods: ["POST"], path: re(`/api/bots/${ID}/typing`), class: "conversation", cloudWrite: "ordinary", why: "the owner is typing: background work holds back a few seconds (owner-first)" },
   { methods: ["POST"], path: re(`/api/bots/${ID}/active-branch`), class: "conversation", cloudWrite: "ordinary", why: "switch between a conversation's branches" },
+  { methods: ["GET"], path: re(`/api/bots/${ID}/start-route`), class: "conversation", why: "which way a chat runs now and an opaque mark of the account that pays, never a name or a key" },
   { methods: ["GET"], path: re(`/api/bots/${ID}/engine-commands`), class: "conversation", why: "names of the bot's own engine commands for the composer menu" },
   { methods: ["GET"], path: re(`/api/bots/${ID}/postable-venues`), class: "conversation", why: "the Post in… picker's list of projects and channels the bot may post in (VENUE-POST-1017); the route's own isOwnerOrigin check keeps venue names from door guests, and the send re-checks every pick" },
   { methods: ["POST"], path: re(`/api/bots/${ID}/avatar/generate`), class: "conversation", cloudWrite: "ordinary", why: "draw a new avatar for a bot" },
@@ -262,6 +265,7 @@ export const ROUTE_POLICY: readonly RoutePolicyEntry[] = [
   { methods: ["GET"], path: re(`/api/threads/${ID}/owner`), class: "conversation", why: "which bot or room a thread belongs to, for a link to a conversation older than the roster window" },
   { methods: ["GET"], path: re(`/api/threads/${ID}/suggested-next`), class: "companion", why: "only the owner can pick a next step from a visible reply" },
   { methods: ["GET"], path: re(`/api/threads/${ID}/steps/${ID}/detail`), class: "companion", why: "what one step of a turn was asked and answered; only the owner, in his own conversation" },
+  { methods: ["GET"], path: re(`/api/threads/${ID}/step-labels`), class: "companion", why: "labels of checked steps; only the owner, in his own conversation" },
   { methods: ["GET"], path: re(`/api/threads/${ID}/open-cards`), class: "conversation", why: "the open request cards on the active branch of one thread" },
   { methods: ["GET"], path: re(`/api/threads/${ID}/messages/${ID}/image`), class: "conversation", why: "an image in a transcript" },
   { methods: ["GET"], path: re(`/api/threads/${ID}/messages/${ID}/original`), class: "companion", why: "the owner's own \"show original\" of a reply kept under the owner mask, only in his own private chat (index.ts ownerOnlyTranscript, q1024-maskfix)" },
@@ -332,6 +336,7 @@ export const ROUTE_POLICY: readonly RoutePolicyEntry[] = [
   { methods: "*", path: /^\/api\/media(?:$|\/(?!bytes(?:\/|$)))/, class: "desktop", cloudWrite: "ordinary", why: "resolve scoped media, pin a reference and issue byte capabilities" },
   { methods: "*", path: /^\/api\/artifacts(?:\/|$)/, class: "desktop", cloudWrite: "ordinary", why: "verified private workspace deliverables" },
   { methods: "*", path: /^\/api\/claude-accounts(?:\/|$)/, class: "desktop", cloudWrite: "credential", why: "named native Claude account configuration" },
+  { methods: ["GET", "POST"], path: "/api/settings/payer/choices", class: "desktop", cloudWrite: "step-up", why: "the payer and confirmation for the owner's Settings choice; the handler serves only the owner's local computer" },
   { methods: "*", path: "/api/automation-admission", class: "desktop", cloudWrite: "ordinary", why: "pause or resume automatic work" },
   { methods: ["POST"], path: "/api/no-limits/terms", class: "desktop", cloudWrite: "step-up", why: "accept the No limits terms" },
   { methods: ["POST"], path: "/api/backup-failure-notice", class: "desktop", cloudWrite: "ordinary", why: "the desktop reports a stopped backup to the Inbox" },
@@ -401,6 +406,7 @@ export const ROUTE_POLICY: readonly RoutePolicyEntry[] = [
   { methods: ["POST"], path: "/api/engine-setup-command", class: "desktop", cloudWrite: "ordinary", why: "resolve a trusted engine setup recipe" },
   { methods: ["POST"], path: "/api/engine-setup-check", class: "desktop", cloudWrite: "step-up", why: "one short real reply through an engine, on the owner's press" },
   { methods: ["POST"], path: "/api/engine-signin-recipe", class: "desktop", cloudWrite: "step-up", why: "the fixed sign-in recipe a desktop runs for an engine" },
+  { methods: ["GET", "POST"], path: "/api/grok-plan/move", class: "desktop", cloudWrite: "ordinary", why: "the owner moves bots from the earlier Grok plan sign-in to Grok's own program" },
   { methods: ["POST"], path: "/api/engine-signin-probe", class: "desktop", cloudWrite: "step-up", why: "whether one engine reads signed in, while its sign-in runs" },
   { methods: ["GET", "POST"], path: re(String.raw`/api/engine-management/[\w.-]+`), class: "desktop", cloudWrite: "step-up", why: "inspect and install managed engines" },
   { methods: ["GET"], path: "/api/instances/hidden", class: "desktop", why: "U22 G20: the engines the owner hid, for the folded Hidden list in Engines settings" },
@@ -417,6 +423,7 @@ export const ROUTE_POLICY: readonly RoutePolicyEntry[] = [
   { methods: ["GET"], path: "/api/news", class: "desktop", why: "whether the owner's news sign-up was asked and how it ended (never the address)" },
   { methods: "*", path: /^\/api\/local-computer(?:\/|$)/, class: "desktop", cloudWrite: "step-up", why: "the shared host computer's status, lifecycle and capture" },
   { methods: ["POST"], path: "/api/routines", class: "desktop", cloudWrite: "body", why: "create a durable spawn schedule" },
+  { methods: ["POST"], path: re(`/api/routines/${ID}/desk`), class: "desktop", cloudWrite: "step-up", why: "save private routine choices and request drafts" },
   { methods: ["POST"], path: "/api/routines/day-watch", class: "desktop", cloudWrite: "body", why: "answer the one-time upgrade offer for the morning brief" },
   { methods: ["POST"], path: "/api/concierge-offer", class: "desktop", cloudWrite: "body", why: "answer the one-time Meet Concierge offer after the first run" },
   { methods: ["PATCH", "DELETE"], path: re(`/api/routines/${ID}`), class: "desktop", cloudWrite: "body", why: "change or delete a durable spawn schedule" },
@@ -475,6 +482,7 @@ export const ROUTE_POLICY: readonly RoutePolicyEntry[] = [
   { methods: ["DELETE"], path: re(`/api/groups/${ID}/queue/${ID}`), class: "companion", cloudWrite: "ordinary", why: "drop a queued room message" },
   { methods: ["GET"], path: re(`/api/threads/${ID}/events`), class: "desktop", why: "one conversation's event history" },
   { methods: "*", path: /^\/api\/bots\/[^/]+\/browser-extension\/check$/, class: "desktop", cloudWrite: "step-up", why: "choosing which engine runs the browser action check: owner and desktop app only; the handler answers PATCH only" },
+  { methods: "*", path: "/api/browser-extension/setup", class: "desktop", cloudWrite: "step-up", why: "open the browser store and connect the local helper" },
   { methods: "*", path: "/api/browser-extension/clients", class: "desktop", cloudWrite: "step-up", why: "pair and revoke external browser clients" },
   { methods: "*", path: "/api/browser/linux-sandbox/enable", class: "desktop", cloudWrite: "step-up", why: "Linux AppImage Enable browser: the owner approves the system administrator prompt that installs the bot browser's AppArmor profile; the desktop app only" },
   { methods: "*", path: /^\/api\/bots\/[^/]+\/browser-extension\/start-task$/, class: "desktop", cloudWrite: "step-up", why: "the owner starts a new browser task after Stop (a new binding, no grants): the desktop app only; a bot never reaches it" },
@@ -484,7 +492,7 @@ export const ROUTE_POLICY: readonly RoutePolicyEntry[] = [
  * desktop gets the same answer for a hidden bot or a bot-to-bot room as for
  * one that does not exist (visibleToCompanion), whatever the route. */
 export function conversationSubject(target: string): { scope: "bot"; botId: string } | { scope: "group"; groupId: string } | null {
-  const bot = /^\/api\/bots\/([\w-]+)\/(?:turn-state|send-actions|queue\/[\w-]+|messages(?:\/[\w-]+\/edit)?|calls\/rules|interrupt|earlier-run|message-allow|read|warm|typing|active-branch|engine-commands|postable-venues|avatar\/generate|profile|respond|review|cards\/[\w-]+|skills|mcp-servers|browser-choice\/(?:preview|preflight|retry|cancel|switch-now|setup|open-chrome)|browser-extension(?:\/(?:activity|mode|sites))?|work-threads|tasks(?:\/[\w-]+)?|task-allow\/(?:remove|clear)|browser-off)$/.exec(target);
+  const bot = /^\/api\/bots\/([\w-]+)\/(?:turn-state|send-actions|queue\/[\w-]+|messages(?:\/[\w-]+\/edit)?|calls\/rules|interrupt|earlier-run|message-allow|read|warm|typing|active-branch|start-route|engine-commands|postable-venues|avatar\/generate|profile|respond|review|cards\/[\w-]+|skills|mcp-servers|browser-choice\/(?:preview|preflight|retry|cancel|switch-now|setup|open-chrome)|browser-extension(?:\/(?:activity|mode|sites))?|work-threads|tasks(?:\/[\w-]+)?|task-allow\/(?:remove|clear)|browser-off)$/.exec(target);
   if (bot) return { scope: "bot", botId: bot[1]! };
   const group = /^\/api\/groups\/([\w-]+)\/(?:send-actions|queue\/[\w-]+|messages|interrupt|read|tasks(?:\/[\w-]+)?|project(?:\/[\w-]+)*|board(?:\/[\w-]+)*|activity|usage|room-shares|requests(?:\/[\w-]+)*)$/.exec(target);
   if (group) return { scope: "group", groupId: group[1]! };

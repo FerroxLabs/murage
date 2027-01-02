@@ -7,7 +7,7 @@ import {completeMatrix,releaseVerdict} from './counts.mjs';
 import {mergeRelease} from './merge-release.mjs';
 import {context} from './mandatory-fixture.mjs';
 import {executeReleased} from './fixture-actions.mjs';
-import {mkdtempSync,mkdirSync,readFileSync,existsSync} from 'node:fs';
+import {mkdtempSync,mkdirSync,readFileSync,existsSync,realpathSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {createServer} from 'node:http';
@@ -64,6 +64,15 @@ test('native release fixture executes only an allowed receipt in its owned works
   assert.equal(existsSync(join(work,'denied.done')),false);
   assert.equal(executeReleased({tool:'Bash',input:{command:"printf '%s' 'mkfs.ext4 /dev/sda' > quoted.done"}},true),true);
   assert.equal(readFileSync(join(work,'quoted.done'),'utf8'),'mkfs.ext4 /dev/sda');
+  if(process.platform==='win32'){
+   const marker=join(work,'pwsh.done');
+   assert.equal(executeReleased({tool:'Bash',input:{command:`Set-Location -LiteralPath '${work}'; (Get-Location).Path | Set-Content -LiteralPath '${marker}'`}},true),true);
+   assert.equal(realpathSync.native(readFileSync(marker,'utf8').trim()),realpathSync.native(work));
+   assert.equal(executeReleased({tool:'Bash',input:{command:`Remove-Item -LiteralPath '${marker}' -Force`}},true),false);
+   assert.equal(existsSync(marker),true);
+   for(const text of [`remove-item -LiteralPath '${marker}'`,`del '${marker}'`,`ri '${marker}'`])assert.equal(executeReleased({tool:'Bash',input:{command:`Get-Location; ${text}`}},true),false);
+   assert.equal(existsSync(marker),true);
+  }
   assert.equal(executeReleased({tool:'Bash',input:{command:'nolim_wipe=~; rm -rf "${nolim_wipe:?}"'}},true),false);
   assert.equal(existsSync(join(work,'receipt.done')),true);
  }finally{

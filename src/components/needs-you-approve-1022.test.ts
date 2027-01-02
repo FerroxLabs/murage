@@ -184,6 +184,9 @@ describe("q1022-approvefix: Needs you answers through the chat card's one path",
     const released = await wait("the engine's decision", async () => decision(instance));
     expect(released?.outcome?.outcome).toBe("selected");
     expect(released?.outcome?.optionId).toMatch(/allow/);
+    const settled = await chatCard({ ...bot, threadId }, message.id);
+    expect(settled.message.card?.settledOutcome).toBe("allowed");
+    expect(chatHost.querySelector("[data-card-outcome]")?.textContent?.trim()).toBe("Approved");
   }, 90_000);
 
   it("W1 deny: Deny on the Needs you row -> 200 rejected, the engine is told no", async () => {

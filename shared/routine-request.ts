@@ -8,6 +8,10 @@
  * app restart without asking the model to interpret the request again.
  */
 
+export const REPEAT_TIMEOUT_MINUTES = 30;
+
+export const ROUTINE_UNSAVED = "This routine isn't set up yet. Try again.";
+
 export type RoutineRequestRunOn = "ember" | "cloud";
 
 export type RoutineRequestSchedule =
@@ -41,7 +45,7 @@ export interface RoutineRequestTargetBot {
 }
 
 export type RoutineRequestOperation =
-  | { action: "create"; routine: RoutineRequestDefinition; forBot?: RoutineRequestTargetBot }
+  | { action: "create"; routine: RoutineRequestDefinition; timeoutDefaulted?: true; forBot?: RoutineRequestTargetBot }
   | { action: "update"; routineId: string; expectedUpdatedAt: number; changes: RoutineRequestChanges }
   | { action: "pause"; routineId: string; expectedUpdatedAt: number }
   | { action: "resume"; routineId: string; expectedUpdatedAt: number }
@@ -61,6 +65,8 @@ export interface RoutineRequestCardData {
   /** Server-owned filing mark. Marked requests always need an explicit owner answer. */
   outsideRead?: boolean;
   outsideSource?: string;
+  /** A folder mark names the verified file, or null when no file can be named. */
+  outsideFolderFile?: string | null;
   operation: RoutineRequestOperation;
   /** Written after a successful confirmation. Useful for support/debugging. */
   appliedAt?: number;

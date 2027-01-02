@@ -57,12 +57,14 @@ it('T3-fake replay reconstructs the browser page across all five fixture engines
     env: { ...process.env, WEBREAD_REVISION: 'fixture', WEBREAD_ENGINES: engines },
   });
   if (run.error) throw run.error;
-  const { routeVerdict, errors, rows } = JSON.parse(readFileSync(join(out, 'verdict.json'), 'utf8'));
+  const verdictPath = join(out, 'verdict.json');
+  expect(existsSync(verdictPath), run.stderr || `Replay exited with status ${run.status}`).toBe(true);
+  const { routeVerdict, errors, rows } = JSON.parse(readFileSync(verdictPath, 'utf8'));
   const replay = { verdict: routeVerdict, errors, rows: rows.map(({ gweb, errors }: { gweb: string; errors: string[] }) => ({ gweb, errors })) };
   expect(replay, JSON.stringify(replay)).toEqual({ verdict: 'PASS', errors: [], rows: Array.from({ length: engines ? 1 : 5 }, () => ({ gweb: 'PASS', errors: [] })) });
 }, 250_000);
 
-import { readdirSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { createContext, runInContext } from 'node:vm';
 import { callTool } from './drivers/browser-proxy.ts';
 import { BrowserExtensionExecutor } from './browser-extension-executor.ts';
@@ -124,10 +126,11 @@ it('T1-static inventories every browser reader reference and document save', () 
   "server/browser-extension-service.ts": "83466a2e04bc9bc62b6d416b4c8e27e059f760d0dd803ca61c5a5abdfe04ba73",
   "server/browser-native-relay.ts": "7ed1c4dd20ac980f41564eff2ab10a171ceeef2f958f8fea700eee621df48923",
   "server/drivers/browser-proxy.ts": "90fcab78fb142caf513a6a326a1806fd73a3b13b7c4ff944189afae0bc11b6e5",
+  "server/drivers/openai-chat-tools.ts": "251b96937535fd452eafc66e54f9c42397dac96bbf0b1330d36ae454be3494f2", // Read-only classification, no reader call.
   "server/drivers/openai-chat.ts": "67d2e76a3d17eabce434621d66e36c27ff287f268d4169f8813d3931d0051fe4",
   "server/mcp-tool-images.ts": "9fded879a67b382dcfede101000a28db4d1af86b29fc2e43cf749f3b7c3cb77b"
 };
-  const allowed = new Set(['server/browser-native-relay.ts', 'server/browser-engine-policy.ts', 'server/drivers/browser-proxy.ts', 'server/drivers/openai-chat.ts', 'server/mcp-tool-images.ts', 'server/browser-extension-engine.ts', 'server/browser-control.ts', 'server/browser-extension-service.ts', 'server/browser-read-route.ts']);
+  const allowed = new Set(['server/browser-native-relay.ts', 'server/browser-engine-policy.ts', 'server/drivers/browser-proxy.ts', 'server/drivers/openai-chat.ts', 'server/drivers/openai-chat-tools.ts', 'server/mcp-tool-images.ts', 'server/browser-extension-engine.ts', 'server/browser-control.ts', 'server/browser-extension-service.ts', 'server/browser-read-route.ts']);
   const readerCalls = new Set(['server/browser-read-route.ts', 'server/web-read.ts', 'server/browser-extension-engine-read.ts']);
   const walk = (dir: string): string[] => readdirSync(dir, { withFileTypes: true }).flatMap(entry => entry.isDirectory() ? walk(`${dir}/${entry.name}`) : entry.name.endsWith('.ts') && !/\.test\./.test(entry.name) ? [`${dir}/${entry.name}`] : []);
   const violations: string[] = [];

@@ -41,6 +41,7 @@ import {
   webhookCredentialStore,
 } from "@/lib/webhook-credentials";
 import { WEBHOOK_DEFAULT_MAX_PENDING_RUNS, WEBHOOK_MAX_PENDING_RUNS_LIMIT, webhookActivationDefaults, webhookMaxPendingRunsInput, type WebhookAttempt, type WebhookCredential, type WebhookTrigger, type WebhookTriggerInput } from "@/lib/webhooks";
+import { sentenceRoutineBot } from "./routines/NewRoutineSheet";
 import { api, useStore, type Bot } from "@/state/store";
 import { copyTextOrThrow } from "@/lib/copy-text";
 import { webhookEventData } from "@/lib/webhook-message";
@@ -97,10 +98,10 @@ function terminalCommand(credential: WebhookCredential) {
 }
 
 function WebhookEditor({ webhook, bots, onClose, onCredential }: { webhook?: WebhookTrigger; bots: Bot[]; onClose: () => void; onCredential: (credential: WebhookCredential, webhookId: string) => void }) {
-  const { dispatch } = useStore();
+  const { state, dispatch } = useStore();
   const modalRef = useRef<HTMLDivElement>(null);
   const layer = useCalendarLayer(modalRef, "webhook-editor", onClose, undefined, "button");
-  const [botId, setBotId] = useState(webhook?.botId ?? bots[0]?.id ?? "");
+  const [botId, setBotId] = useState(webhook?.botId ?? sentenceRoutineBot(bots, state.selectedId)?.id ?? "");
   const [name, setName] = useState(webhook?.name ?? "");
   const [prompt, setPrompt] = useState(webhook?.prompt ?? "");
   const [runOn, setRunOn] = useState<RoutineRunOn>(webhook?.runOn ?? "ember");

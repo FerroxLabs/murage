@@ -15,11 +15,10 @@ import { Switch } from "../SettingsPrimitives";
 import { SettingsSection } from "./section";
 import type { BotPanelCtx } from "./context";
 
-export function PermissionsPeersPart({ ctx }: { ctx: BotPanelCtx }) {
-  const { bot, section, desktop, patch, permissionBot, canCoordinate } = ctx;
+function PermissionPeers({ ctx }: { ctx: BotPanelCtx }) {
+  const { bot, desktop, patch, permissionBot, canCoordinate } = ctx;
   return (
     <>
-          <SettingsSection id="permissions" active={section}>
           {desktop === true && <NoLimitsFollowers />}
           <div id="bot-setting-can-talk" data-setting="bot.permissions.can-talk" className="empty:hidden"><CanTalkToControl bot={bot} /></div>
           <div id="bot-setting-peers" data-setting="bot.permissions.peers" className="flex items-center justify-between gap-4 rounded-xl bg-card p-4">
@@ -37,11 +36,10 @@ export function PermissionsPeersPart({ ctx }: { ctx: BotPanelCtx }) {
               disabled={!bot.approvePeerComms && !canCoordinate}
               onClick={() => patch({ approvePeerComms: !bot.approvePeerComms })}
               title={!bot.approvePeerComms && !canCoordinate ? t("settings.bot.peer.engineCannot") : undefined}
-              className="disabled:cursor-not-allowed"
+              className="settings-switch disabled:cursor-not-allowed"
             />
           </div>
 
-          </SettingsSection>
     </>
   );
 }
@@ -54,6 +52,7 @@ export function PermissionsLevelPart({ ctx }: { ctx: BotPanelCtx }) {
           <div id="bot-setting-level" data-setting="bot.permissions.level" className="empty:hidden"><BotPermissionDefault
             botId={bot.id}
             botName={bot.name}
+            color={bot.color}
             bot={permissionBot}
             change={levelChange}
             onThisComputer={bot.computer === "local"}
@@ -65,6 +64,8 @@ export function PermissionsLevelPart({ ctx }: { ctx: BotPanelCtx }) {
           />
 
           </div>
+
+          <PermissionPeers ctx={ctx} />
 
           <div id="bot-setting-images" data-setting="bot.permissions.images" className="empty:hidden"><BotImageApproval
             bot={bot}

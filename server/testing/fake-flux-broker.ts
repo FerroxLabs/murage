@@ -9,7 +9,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 export const FAKE_FLUX_BROKER_TOKEN = "b".repeat(64);
 export const FAKE_FLUX_BROKER_PREFIX = "/composio";
 
-export interface FakeBrokerAccount { id: string; alias: string; status: string; toolkit: { slug: string } }
+export interface FakeBrokerAccount { id: string; alias: string; status: string; statusReason?: string; toolkit: { slug: string } }
 export interface FakeBrokerFixture {
   accounts: FakeBrokerAccount[];
   links: unknown[];
@@ -17,6 +17,8 @@ export interface FakeBrokerFixture {
   /** Refuse a sign-in under a label a live account on that app holds, with
    *  the broker's own 409 sentence. Off unless a test asks for it. */
   refuseTakenLabels?: boolean;
+  authorizeError?: string;
+  authorizeStatus?: number;
   /** How long the broker takes before it refuses a taken label. */
   refuseAfterMs?: number;
   /** How long a status read takes before it answers. */
@@ -24,7 +26,7 @@ export interface FakeBrokerFixture {
   /** How long the connected-apps list read takes before it answers. */
   connectedAfterMs?: number;
   /** Override the response to tools/call at the provider boundary. */
-  replyToMcpCall?: (id: unknown) => unknown;
+  replyToMcpCall?: (id: unknown, params: unknown) => unknown;
 }
 
 function servicesFrom(accounts: FakeBrokerAccount[], only?: string[]) {
@@ -35,7 +37,7 @@ function servicesFrom(accounts: FakeBrokerAccount[], only?: string[]) {
     const entry = (services[slug] ??= { connected: false, pending: false, status: "not_connected", accounts: [] }) as {
       connected: boolean; pending: boolean; status: string; accounts: unknown[];
     };
-    entry.accounts.push({ id: account.id, alias: account.alias, status: account.status });
+    entry.accounts.push({ id: account.id, alias: account.alias, status: account.status, statusReason: account.statusReason });
     if (/^active$/i.test(account.status)) { entry.connected = true; entry.status = "ACTIVE"; }
     else if (/^(initiated|initializing|pending)$/i.test(account.status)) { entry.pending = true; if (!entry.connected) entry.status = account.status; }
     else if (!entry.connected && !entry.pending) entry.status = account.status;
@@ -63,7 +65,7 @@ export async function handleFakeFluxBroker(req: IncomingMessage, res: ServerResp
   if (path === "/v1/catalog") return send(200, { items: [] });
   if (path === "/v1/mcp") {
     if (body.method === "tools/list") return send(200, { jsonrpc: "2.0", id: body.id, result: { tools: [] } });
-    const reply = body.method === "tools/call" ? fixture?.replyToMcpCall?.(body.id) : undefined;
+    const reply = body.method === "tools/call" ? fixture?.replyToMcpCall?.(body.id, body.params) : undefined;
     return send(200, reply ?? { jsonrpc: "2.0", id: body.id, result: { content: [{ type: "text", text: "{}" }] } });
   }
   if (fixture) fixture.calls += 1;
@@ -79,6 +81,7 @@ export async function handleFakeFluxBroker(req: IncomingMessage, res: ServerResp
   }
   const authorize = path.match(/^\/v1\/connectors\/([^/]+)\/authorize$/);
   if (authorize && req.method === "POST") {
+    if (fixture?.authorizeError) return send(fixture.authorizeStatus ?? 403, { error: fixture.authorizeError });
     const slug = decodeURIComponent(authorize[1]);
     const label = typeof body.alias === "string" ? body.alias.trim().toLowerCase() : "";
     if (fixture?.refuseTakenLabels && label && accounts.some((account) =>

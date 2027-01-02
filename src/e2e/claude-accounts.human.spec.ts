@@ -31,7 +31,7 @@ async function launch() {
       load(id) {
         if (id === "\0accounts-store") return `export * from '/src/state/store.tsx?original';import {useSyncExternalStore} from 'react';export function useStoreIfAny(){return useStore();} export function useStore(){return useSyncExternalStore(window.subscribeFixture,()=>window.fixtureStore)}`;
         if (id !== "\0accounts-fixture") return;
-        return `import React from 'react';import {createRoot} from 'react-dom/client';import {api} from '/src/state/store.tsx?original';import {ClaudeAccountsSettings} from '/src/components/ClaudeAccountsSettings.tsx';import '/src/styles.css';
+        return `import React from 'react';import {createRoot} from 'react-dom/client';import {api} from '/src/state/store.tsx?original';import {ClaudeAccountsSettings} from '/src/components/ClaudeAccountsSettings.tsx';import '/src/lib/settings-copy.ts';import '/src/styles.css';
 document.documentElement.dataset.skin=new URLSearchParams(location.search).get('skin')||'light';window.copied=[];Object.defineProperty(navigator,'clipboard',{value:{writeText:async value=>window.copied.push(value)},configurable:true});
 const listeners=new Set();window.subscribeFixture=fn=>{listeners.add(fn);return()=>listeners.delete(fn)};window.dispatched=[];window.fleetRefreshes=0;
 const state={config:{profile:{name:'Fixture',email:'fixture@example.com'},composio:{mode:'unavailable',configured:false},features:{},browserProfiles:[],rooms:{turnTimeoutMinutes:5}},bots:[],groups:[],routines:[],routineRuns:[],webhooks:[],appSettingsSection:'general',instances:[]};
@@ -305,6 +305,20 @@ test("the accounts section stays usable while the engine list re-probes", async 
   await expect(others).toHaveCount(0);
   expect(((await api("/api/instances")).instances as Array<{ instanceId: string }>).some(entry => entry.instanceId === created.instanceId)).toBe(false);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+});
+
+test("the engine accounts page shows an unverified sign-in while the probe is pending", async ({ page }) => {
+  await page.route(url => url.pathname === "/api/instances", async route => {
+    const response = await route.fetch();
+    const json = await response.json();
+    const engine = json.instances.find((instance: { instanceId: string }) => instance.instanceId === "verification");
+    expect(engine).toBeDefined();
+    Object.assign(engine.snapshot, { state: "available", authenticated: true, authUnverified: true, signInAnswerIsLocalHint: false });
+    await route.fulfill({ response, json });
+  });
+  await page.goto(origin + "/__accounts?component=engines");
+  await expect(page.getByText("Checking Verification fixture's sign-in…", { exact: true })).toBeVisible();
+  await expect(page.getByRole("region", { name: "Claude accounts" }).getByRole("button", { name: "Add Claude account" })).toBeEnabled();
 });
 
 // The store's refreshInstances used to swallow its own failure, so the

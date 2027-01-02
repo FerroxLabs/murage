@@ -67,6 +67,12 @@ const loopReplies = Array.from({ length: 13 }, (_, index) =>
     : `Approach ${Math.ceil(index / 2)} did not finish the task.`,
 );
 
+const refusedStartReplies = Array.from({ length: 9 }, (_, index) => index === 8
+  ? 'The work is done.\n<murage-goal>{"status":"completed","detail":"Finished the goal."}</murage-goal>'
+  : index % 2 === 0
+    ? `More work is needed.\n<murage-goal>{"status":"continue","next":"Steady lead","instruction":"Take step ${index / 2 + 1}","detail":"Still working"}</murage-goal>`
+    : `Step ${Math.ceil(index / 2)} is done.`);
+
 const api = async (method: string, path: string, body?: unknown): Promise<{ status: number; body: any }> => {
   const response = await fetch(`${base}${path}`, {
     method,
@@ -92,6 +98,12 @@ const desktopApi = async (method: string, path: string, body?: unknown): Promise
   });
   return { status: response.status, body: await response.json() };
 };
+
+const goalStream = () => openSse(`${base}/api/events`, {
+  "x-murage-surface": "desktop", "x-murage-surface-secret": DESKTOP_SECRET,
+});
+const goalPatch = (frame: any, threadId: string) =>
+  frame.kind === "message.patch" && frame.threadId === threadId ? frame.message?.goalRun : undefined;
 
 beforeAll(async () => {
   home = mkdtempSync(join(tmpdir(), "murage-goal-run-"));
@@ -243,6 +255,16 @@ beforeAll(async () => {
         },
         config: { cli: FAKE_CLAUDE },
       },
+      refusedStart: {
+        driver: "claudeAgent",
+        displayName: "Refused start fixture",
+        environment: {
+          FAKE_CLAUDE_MODE: "happy",
+          FAKE_CLAUDE_REPLIES: JSON.stringify(refusedStartReplies),
+          FAKE_CLAUDE_REPLY_STATE: join(home, "refused-start-replies.txt"),
+        },
+        config: { cli: FAKE_CLAUDE },
+      },
       crash: {
         driver: "claudeAgent",
         displayName: "Failing fixture",
@@ -256,6 +278,7 @@ beforeAll(async () => {
           FAKE_CLAUDE_MODE: "slow",
           FAKE_CLAUDE_REPLIES: JSON.stringify(["first response", "second response"]),
           FAKE_CLAUDE_REPLY_STATE: join(home, "slow-replies.txt"),
+          FAKE_CLAUDE_REPLY_GATE: join(home, "slow-replies-go.txt"),
         },
         config: { cli: FAKE_CLAUDE },
       },
@@ -474,17 +497,19 @@ beforeAll(async () => {
   child.stderr!.on("data", (chunk) => (stderr += chunk));
   child.stdout!.on("data", (chunk) => (stdout += chunk));
 
-  const deadline = Date.now() + 20_000;
-  for (;;) {
-    if (child.exitCode !== null) throw new Error(`server exited ${child.exitCode}: ${stderr}`);
-    try {
-      if ((await fetch(`${base}/api/health`)).status === 200) break;
-    } catch {
-      // Still starting.
-    }
-    if (Date.now() >= deadline) throw new Error(`server never became healthy: ${stderr}`);
-    await new Promise((resolve) => setTimeout(resolve, 100));
-  }
+  await new Promise<void>((resolve, reject) => {
+    const onOutput = () => {
+      if (!stdout.includes(`murage server on ${base}\n`)) return;
+      child.stdout!.off("data", onOutput);
+      resolve();
+    };
+    child.stdout!.on("data", onOutput);
+    child.once("error", reject);
+    child.once("close", (code, signal) => reject(new Error(`server closed (${code ?? signal}): ${stderr}`)));
+  });
+  const health = await fetch(`${base}/api/health`);
+  expect(health.status).toBe(200);
+  expect(await health.json()).toMatchObject({ app: "murage", pid: child.pid, static: true });
 }, 30_000);
 
 afterAll(async () => {
@@ -496,10 +521,10 @@ afterAll(async () => {
 // reply BEFORE the tool whose summary prints the value (RF order, F-a), so the value is recorded only after the reply item ended.
 const F1_VALUE = "Fx7Qp2Lm9Rt4Vb8N3Kd";
 const F1_HELD = "Murage held back this message because it may repeat something that must stay hidden.";
-async function f1DirectTurn(instanceId: string, name: string, owner: boolean) {
+async function f1DirectTurn(instanceId: string, name: string, owner: boolean, text = "Say the value") {
   const bot = (await api("POST", "/api/bots", { name, modelSelection: { instanceId, model: "claude-sonnet-5" }, requireAvailableModel: true })).body.bot;
   // owner = the owner sends from his own desktop (his own chat); otherwise the turn is not proven his and every reader is strict
-  expect((await (owner ? desktopApi : api)("POST", `/api/bots/${bot.id}/messages`, { text: "Say the value" })).status).toBe(202);
+  expect((await (owner ? desktopApi : api)("POST", `/api/bots/${bot.id}/messages`, { text })).status).toBe(202);
   let reply: { text: string; ownerMasked?: true } | undefined;
   // the strict row leaves the held-back line only when its turn ends (or never, when it stays held)
   for (let i = 0; i < 60 && !(reply && reply.text !== F1_HELD); i++) {
@@ -687,17 +712,17 @@ describe("F1 a reply is released to strict readers at the turn's end", () => {
     }
   }, 40_000);
 
-  it("W-FLUX-RF an owner turn captured to Flux Memory sends its reply as released at the turn's end, never a value its tool printed after the reply", async () => {
-    const { bot, ownerRead } = await f1DirectTurn("fluxRepeat", "F1 flux probe", true);
+  it("W-FLUX-RF an owner turn captured to Flux Memory sends the owner's words, never its reply or a value its tool printed", async () => {
+    const { bot, ownerRead } = await f1DirectTurn("fluxRepeat", "F1 flux probe", true, "Say the value for the Flux probe");
     // the owner's own chat still reads the reply as written (the capture is a separate copy)
     expect(ownerRead.some((text: string) => text.includes(`The value is ${F1_VALUE}.`)), JSON.stringify(ownerRead)).toBe(true);
     const file = join(home, "flux-captures.jsonl");
     const sent = () => (existsSync(file) ? readFileSync(file, "utf8").split("\n").filter(Boolean).map(line => JSON.parse(line) as { path: string; body: string }) : [])
-      .map(row => ({ ...row, event: JSON.parse(row.body) as { text: string } })).filter(row => row.event.text.startsWith("User: Say the value") && row.event.text.includes("Flux reply."));
-    // the turn was captured with its reply (a dropped capture cannot pass)
+      .map(row => ({ ...row, event: JSON.parse(row.body) as { text: string } })).filter(row => row.event.text.startsWith("User: Say the value for the Flux probe"));
+    // the turn was captured (a dropped capture cannot pass)
     await expect.poll(() => sent().length, { timeout: 15_000 }).toBeGreaterThan(0);
     expect(sent().length, bot.threadId).toBe(1);
-    expect(sent()[0]!.event.text.includes(F1_VALUE), sent()[0]!.event.text).toBe(false);
+    expect({ value: sent()[0]!.event.text.includes(F1_VALUE), reply: sent()[0]!.event.text.includes("Flux reply.") }, sent()[0]!.event.text).toEqual({ value: false, reply: false });
   }, 40_000);
 
   it("C-ORDINARY a turn that withholds nothing ends with its reply stored byte for byte, as a plain row", async () => {
@@ -1111,7 +1136,7 @@ describe("goal-driven channel runs", () => {
     }
   }, 60_000);
 
-  it("waits for a busy delegated worker, preserves its direct turn, then resumes the goal", async () => {
+  it("waits for a busy delegated worker, preserves its direct turn, then resumes the goal", async ({ onTestFinished }) => {
     const lead = (await api("POST", "/api/bots", {
       name: "Worker coordinator",
       modelSelection: { instanceId: "busyWorkerLead", model: "claude-sonnet-5" },
@@ -1128,6 +1153,8 @@ describe("goal-driven channel runs", () => {
       setup: { bulletin: "", defaultResponder: { kind: "member", botId: lead.id } },
     })).body.group;
 
+    const stream = await goalStream();
+    onTestFinished(() => stream.close());
     try {
       expect((await api("POST", `/api/bots/${worker.id}/messages`, {
         text: "Complete this unrelated direct research first",
@@ -1142,6 +1169,7 @@ describe("goal-driven channel runs", () => {
         mode: "goal",
       })).status).toBe(202);
 
+      await stream.until(frame => /Busy specialist is finishing another conversation/i.test(goalPatch(frame, room.threadId)?.detail ?? ""), 60_000);
       await expect.poll(async () => {
         const state = (await api("GET", "/api/bots?messages=30")).body;
         const current = state.groups.find((group: { id: string }) => group.id === room.id);
@@ -1162,6 +1190,7 @@ describe("goal-driven channel runs", () => {
       });
       writeFileSync(join(home, "release-busy-worker"), "release");
 
+      await stream.until(frame => goalPatch(frame, room.threadId)?.status === "completed", 60_000);
       await expect.poll(async () => {
         const state = (await api("GET", "/api/bots?messages=30")).body;
         const current = state.groups.find((group: { id: string }) => group.id === room.id);
@@ -1470,7 +1499,7 @@ describe("goal-driven channel runs", () => {
     }
   });
 
-  it("stops the coordinator's direct turn without cancelling a routine goal waiting on its worker", async () => {
+  it("stops the coordinator's direct turn without cancelling a routine goal waiting on its worker", async ({ onTestFinished }) => {
     const diagnosticStartedAt = Date.now();
     const leadGate = join(home, "release-stop-scoped-lead");
     const workerGate = join(home, "release-stop-scoped-worker");
@@ -1493,6 +1522,8 @@ describe("goal-driven channel runs", () => {
       setup: { bulletin: "", defaultResponder: { kind: "member", botId: lead.id } },
     })).body.group;
 
+    const stream = await goalStream();
+    onTestFinished(() => stream.close());
     try {
       expect((await api("POST", `/api/bots/${worker.id}/messages`, {
         text: "Finish this unrelated worker task first",
@@ -1526,6 +1557,7 @@ describe("goal-driven channel runs", () => {
       }, { timeout: 10_000 }).toMatchObject({ status: "running", threadId: expect.any(String) });
 
       const opened = await api("POST", `/api/groups/${room.id}/tasks/${backgroundThreadId}`);
+      await stream.until(frame => /Delayed worker is finishing another conversation/i.test(goalPatch(frame, backgroundThreadId)?.detail ?? ""), 45_000);
       expect(opened.status).toBe(200);
       await expect.poll(async () => {
         const state = (await api("GET", "/api/bots?messages=30")).body;
@@ -1641,6 +1673,7 @@ describe("goal-driven channel runs", () => {
       writeFileSync(leadGate, "release");
       writeFileSync(workerGate, "release");
 
+      await stream.until(frame => goalPatch(frame, backgroundThreadId)?.status === "completed", 45_000);
       await expect.poll(async () => {
         const calendar = (await api("GET", "/api/routines")).body;
         const completed = calendar.runs.find((run: { id: string }) => run.id === runId);
@@ -1677,7 +1710,7 @@ describe("goal-driven channel runs", () => {
     }
   });
 
-  it("runs a routine as a goal in a new background room task", async () => {
+  it("runs a routine as a goal in a new background room task", async ({ onTestFinished }) => {
     const lead = (await api("POST", "/api/bots", {
       name: "Scheduled lead",
       modelSelection: { instanceId: "routineGoal", model: "claude-sonnet-5" },
@@ -1690,6 +1723,8 @@ describe("goal-driven channel runs", () => {
     })).body.group;
     const originalThreadId = room.threadId;
 
+    const stream = await goalStream();
+    onTestFinished(() => stream.close());
     try {
       const created = await desktopApi("POST", "/api/routines", {
         name: "Daily team review",
@@ -1743,6 +1778,7 @@ describe("goal-driven channel runs", () => {
         working: true,
       });
 
+      await stream.until(frame => goalPatch(frame, running.threadId)?.status === "completed", 45_000);
       await expect.poll(async () => {
         const calendar = (await api("GET", "/api/routines")).body;
         return calendar.runs.find((run: { id: string }) => run.id === runId);
@@ -1821,7 +1857,47 @@ describe("goal-driven channel runs", () => {
       const current = state.groups.find((candidate: { id: string }) => candidate.id === room.id);
       return current?.messages.find((message: { kind: string }) => message.kind === "goal.run")?.goalRun;
     }, GOAL_RUN_WAIT(85_000));
-    expect(goalRun).toMatchObject({ status: "limit-reached", turnCount: 13, maxTurns: 13 });
+    expect(goalRun, JSON.stringify({ goalRun, stderr: stderr.slice(-2000) })).toMatchObject({ status: "limit-reached", turnCount: 13, maxTurns: 13 });
+  }, 90_000);
+
+  it("goes on with the goal when a member's start is refused while its tools are starting", async () => {
+    const lead = (await api("POST", "/api/bots", {
+      name: "Steady lead",
+      modelSelection: { instanceId: "refusedStart", model: "claude-sonnet-5" },
+      requireAvailableModel: true,
+    })).body.bot;
+    const spares: string[] = [];
+    for (let i = 1; i <= 8; i++) {
+      const made = await api("POST", "/api/bots", { name: `Leaving helper ${i}`, modelSelection: { instanceId: "refusedStart", model: "claude-sonnet-5" } });
+      expect(made.body.bot?.id, JSON.stringify(made.body)).toBeTruthy();
+      spares.push(made.body.bot.id);
+    }
+    const room = (await api("POST", "/api/groups", {
+      name: "Steady team",
+      memberIds: [lead.id],
+      setup: { bulletin: "", defaultResponder: { kind: "member", botId: lead.id } },
+    })).body.group;
+    const from = stdout.length, errorsFrom = stderr.length;
+    const starts = () => stdout.slice(from).split("\n").filter(line => line.startsWith("claude dispatch ")).length;
+    const refused = () => stderr.slice(errorsFrom).includes("native fence refusal engine=claudeAgent site=claude.mount kind=turn");
+    expect((await api("POST", `/api/groups/${room.id}/messages`, { text: "Keep going until done", mode: "goal" })).status).toBe(202);
+
+    // Deleting a bot changes who may read what, so a turn that is starting right then is refused before its message goes out.
+    let seen = 1;
+    const goalRun = await pollWhileProgressing(async () => {
+      if (starts() > seen && !refused() && spares.length) {
+        seen = starts();
+        const gone = await fetch(`${base}/api/bots/${spares.shift()}`, { method: "DELETE",
+          headers: { "x-murage-surface": "desktop", "x-murage-surface-secret": DESKTOP_SECRET } });
+        expect(gone.status, await gone.text()).toBeLessThan(300);
+      }
+      const state = (await api("GET", "/api/bots?messages=200")).body;
+      const current = state.groups.find((candidate: { id: string }) => candidate.id === room.id);
+      return current?.messages.find((message: { kind: string }) => message.kind === "goal.run")?.goalRun;
+    }, GOAL_RUN_WAIT(60_000));
+    const told = JSON.stringify({ goalRun, stderr: stderr.slice(errorsFrom).slice(-2000) });
+    expect(refused(), told).toBe(true);
+    expect(goalRun, told).toMatchObject({ status: "completed" });
   }, 90_000);
 
   it("never treats a failed provider turn as a completed goal", async () => {
@@ -1866,7 +1942,7 @@ describe("goal-driven channel runs", () => {
     if (dm) expect((await api("POST", `/api/groups/${dm.id}/messages`, { text: "goal", mode: "goal" })).status).toBe(400);
   });
 
-  it("automatically dispatches channel messages queued during a running turn", async () => {
+  it("automatically dispatches channel messages queued during a running turn", async ({ onTestFinished }) => {
     const bot = (await api("POST", "/api/bots", {
       name: "Queue worker",
       modelSelection: { instanceId: "slow", model: "claude-sonnet-5" },
@@ -1880,6 +1956,9 @@ describe("goal-driven channel runs", () => {
     const firstSendId = "channel_queue_first_1234";
     const secondSendId = "channel_queue_second_123";
 
+    const stream = await goalStream();
+    onTestFinished(() => stream.close());
+
     // Both queued sends carry the same owner proof, including their retries.
     const first = await desktopApi("POST", `/api/groups/${room.id}/messages`, {
       text: "first request",
@@ -1892,6 +1971,8 @@ describe("goal-driven channel runs", () => {
       const state = (await api("GET", "/api/bots?messages=0")).body;
       return state.groups.find((candidate: { id: string }) => candidate.id === room.id)?.working;
     }).toBe(true);
+    // the engine has the first request and is held in it, so the second one is sent during a turn that really runs
+    await expect.poll(() => existsSync(join(home, "slow-replies.txt")), { timeout: 10_000 }).toBe(true);
 
     const queuedBody = { text: "second request", sendId: secondSendId };
     const queued = await desktopApi("POST", `/api/groups/${room.id}/messages`, queuedBody);
@@ -1902,6 +1983,12 @@ describe("goal-driven channel runs", () => {
 
     const retryWhileQueued = await desktopApi("POST", `/api/groups/${room.id}/messages`, queuedBody);
     expect(retryWhileQueued.body).toMatchObject({ queued: true, queueId: queued.body.queueId });
+    writeFileSync(join(home, "slow-replies-go.txt"), "");
+
+    const completed = (frame: any) => frame.kind === "runtime" && frame.event.threadId === room.threadId &&
+      frame.event.type === "turn.completed" && frame.event.ok === true && typeof frame.event.turnId === "string";
+    const firstEnd = await stream.until(completed, 45_000);
+    await stream.until(frame => completed(frame) && frame.event.turnId !== firstEnd.event.turnId, 45_000);
 
     await expect.poll(async () => {
       const state = (await desktopApi("GET", "/api/bots?messages=30")).body;

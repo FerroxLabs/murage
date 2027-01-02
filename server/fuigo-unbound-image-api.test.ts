@@ -72,7 +72,8 @@ async function bootServer(homeDir: string, port: number): Promise<{ child: Child
       instances: {
         fuigo: {
           driver: "fuigoAgent",
-          environment: { FAKE_ACP_PROMPT_DUMP: promptDump, FAKE_ACP_RPC_DUMP: rpcDump },
+          // The fake does not support the MCP status list, so it must prove readiness through the mounts.
+          environment: { FAKE_ACP_PROMPT_DUMP: promptDump, FAKE_ACP_RPC_DUMP: rpcDump, FAKE_ACP_MCP_CONNECT: "1" },
           config: { cli: FAKE_ACP, fullAuto: false },
         },
       },

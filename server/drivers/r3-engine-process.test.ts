@@ -12,7 +12,9 @@ import * as procs from "../procs.ts";
 import { fixtureBoundTurn } from "../testing/mcp-admission-fixture.ts";
 import { consumingFixture } from "../testing/consuming-fixture.ts";
 import { removeTempDir } from "../testing/cleanup.ts";
+import { holdWindowsStop } from "../testing/hold-windows-stop.ts";
 import { recordEvents } from "../testing/events.ts";
+import { fixtureFileReceipt } from "../testing/fixture-file-receipt.ts";
 import { AntigravityDriver } from "./antigravity.ts";
 import { PiDriver } from "./pi.ts";
 import { createAcpDriver } from "./acp/core.ts";
@@ -106,9 +108,15 @@ describe("R3 real engine acceptance windows", () => {
         let lease: ReturnType<typeof createLedgerLease>;
         f = consumingFixture(undefined, { threadId, onRefused: verdict => lease.onLedgerRefused(verdict) });
         const interrupt = vi.fn(async (turnId: string) => {
+          const release = holdWindowsStop();
           const stopped = instance!.adapter.interruptTurn(threadId, turnId);
-          // interruptTurn synchronously requests Stop before its first await.
-          writeFileSync(`${gate}.release`, "revoked");
+          try {
+            // interruptTurn synchronously requests Stop before its first await.
+            writeFileSync(`${gate}.release`, "revoked");
+            if (process.platform === "win32") {
+              await expect.poll(() => journal().some(row => row.event === "output-attempt"), { timeout: procs.CLI_TERM_GRACE_MS }).toBe(true);
+            }
+          } finally { release(); }
           const result = await stopped;
           return result?.closeConfirmed === true;
         });
@@ -129,8 +137,7 @@ describe("R3 real engine acceptance windows", () => {
           if (opened.type !== "request.opened") throw Error("missing Pi card");
           await instance!.adapter.respondToRequest(threadId, opened.requestId!, { behavior: "allow" });
         }
-        await expect.poll(() => existsSync(`${gate}.waiting`)).toBe(true);
-        const pid = Number(readFileSync(`${gate}.waiting`, "utf8"));
+        const pid = Number(await fixtureFileReceipt(`${gate}.waiting`, text => text.length > 0));
         const child = children.find(child => procs.engineProcessPid(child) === pid)!;
         expect(child, "barrier belongs to the adapter's original engine process").toBeDefined();
         expect(child.exitCode).toBeNull();
@@ -229,8 +236,7 @@ describe("R3 real engine acceptance windows", () => {
         const opened = await records.until(e => e.type === "request.opened" && e.requestId === "ask-host");
         if (opened.type !== "request.opened") throw Error("missing Pi card");
         await instance!.adapter.respondToRequest("r3-filter", opened.requestId!, { behavior: "allow" });
-        await expect.poll(() => existsSync(`${gate}.waiting`)).toBe(true);
-        const pid = Number(readFileSync(`${gate}.waiting`, "utf8"));
+        const pid = Number(await fixtureFileReceipt(`${gate}.waiting`, text => text.length > 0));
         const child = children.find(child => procs.engineProcessPid(child) === pid)!;
         expect(child).toBeDefined();
         let statusAtExit: string | undefined;
@@ -250,7 +256,10 @@ describe("R3 real engine acceptance windows", () => {
           expect(existsSync(`${gate}.accepted`)).toBe(true);
           expect(journal().filter(row => row.event === "filter-return")).toHaveLength(1);
         } else {
-          expect(child.signalCode).toBe("SIGKILL");
+          if (process.platform === "win32") {
+            expect(journal().filter(row => row.event === "self-kill")).toEqual([{ pid, event: "self-kill", detail: "SIGKILL" }]);
+            expect(child.exitCode).toBe(1);
+          } else expect(child.signalCode).toBe("SIGKILL");
           expect(statusAtExit).toBe("refuse.pi.filter");
           expect(existsSync(`${gate}.accepted`)).toBe(false);
           expect(journal().filter(row => row.event === "filter-return" || row.event === "output-attempt")).toEqual([]);

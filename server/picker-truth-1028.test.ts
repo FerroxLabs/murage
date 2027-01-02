@@ -117,10 +117,16 @@ describe("only what Murage wrote itself is taken out of an engine's settings", (
       expect((await ask(handle, "DELETE", `/servers/${server.id}`)).status).toBe(200);
       expect(read().provider).toStrictEqual({ [id]: mine });
     } else {
-      expect(ensureOpenCodeInjectModel(pick, env())).toBe(`${id}/${MODEL}`);
-      expect(read().provider[id]).toStrictEqual(mine);
-      expect(ensureOpenCodeInjectModel(`${id}::second`, env())).toBe(`${id}/second`);
-      expect(read().provider[id]).toStrictEqual({ ...mine, models: { ...mine.models, second: { name: `second (${original.name})` } } });
+      const before = readFileSync(path, "utf8");
+      for (const model of [MODEL, "second"]) {
+        const turn = { ...env(), OPENCODE_CONFIG_CONTENT: "{}" };
+        expect(ensureOpenCodeInjectModel(`${id}::${model}`, turn)).toBe(`${id}-2/${model}`);
+        const chosen = JSON.parse(turn.OPENCODE_CONFIG_CONTENT).provider[`${id}-2`];
+        expect(chosen.models[model]).toStrictEqual({ name: `${model} (${original.name})` });
+        expect(chosen.options).toStrictEqual({ baseURL: server.address, apiKey: KEY });
+        expect(read().provider[id]).toStrictEqual(mine);
+        expect(readFileSync(path, "utf8")).toBe(before);
+      }
     }
   });
   it("OpenCode uses a free provider for a turn when the original and a numbered copy belong to the owner", async () => {
@@ -182,8 +188,12 @@ describe("only what Murage wrote itself is taken out of an engine's settings", (
     mkdirSync(join(home, ".factory"));
     writeFileSync(path, JSON.stringify({ customModels: [mine] }));
     const rows = () => JSON.parse(readFileSync(path, "utf8")).customModels;
-    ensureDroidInjectModel(`${server.id}::${MODEL}`, env());
-    expect.soft(rows()).toEqual([mine]);
+    const selected = ensureDroidInjectModel(`${server.id}::${MODEL}`, env());
+    expect(selected).not.toBe(mine.id);
+    expect(rows()).toStrictEqual([mine, {
+      id: selected, model: MODEL, displayName: `${MODEL} (${server.label})`, provider: "generic-chat-completion-api",
+      baseUrl: server.address, apiKey: KEY,
+    }]);
     expect((await ask(handle, "DELETE", `/servers/${server.id}`)).status).toBe(200);
     expect(rows()).toEqual([mine]);
   });

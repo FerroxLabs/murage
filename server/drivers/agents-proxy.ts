@@ -1,4 +1,6 @@
 import "../../shared/win-hide-child-process.mjs";
+import { BOT_PROFILE_LIMITS } from "../../shared/bot-profile.ts";
+import { toolArgumentProblem } from "../mcp-tool-schema.ts";
 import { isSkillSwitchAction } from "../../shared/skill-request.ts";
 import {exitEntryWithChildIoReceipt} from "../io-child-receipts.ts";
 import { NotModelRequest } from "../../shared/engine-transport.ts";
@@ -43,6 +45,7 @@ import { request as httpsRequest } from "node:https";
 import { CREDENTIAL_TARGETS, isCredentialTargetId, isMcpCredentialId } from "../../shared/credential-request.ts";
 import { ASK_USER_TOOL_DESCRIPTION, SHOW_WIDGET_TOOL_DESCRIPTION, UPDATE_WIDGET_TOOL_DESCRIPTION } from "../../shared/ask-wording.ts";
 import { QUESTION_LIMITS } from "../../shared/questions.ts";
+import { REPEAT_TIMEOUT_MINUTES } from "../../shared/routine-request.ts";
 import { plainTimeZone } from "../../shared/plain-time-zone.ts";
 // Pure, dependency-free, and compiled in: the help corpus is a generated
 // module under shared/, so murage_help answers identically in a packaged build
@@ -275,11 +278,11 @@ const ROUTINE_FIELDS_SCHEMA = {
     minimum: 5,
     maximum: 240,
     description:
-      "Optional safety limit for active work, from 5 to 240 minutes. Omit for no limit.",
+      `Active work limit, 5 to 240 minutes. Omit unless the owner specifies a limit. New repeating routines default to ${REPEAT_TIMEOUT_MINUTES} minutes, one-time routines and file watches have no default limit, and updates keep the saved limit.`,
   },
   clear_timeout: {
     type: "boolean",
-    description: "Only for updates: set true to remove an existing safety limit. Do not combine with timeout_minutes.",
+    description: "Set true on creation or update only when the owner explicitly asks for no run limit. Do not combine with timeout_minutes.",
   },
 } as const;
 
@@ -417,12 +420,16 @@ const TOOLS = [
   {
     name: "ask_bot",
     description:
-      `Brief synchronous consultation: send a short question to another bot. Quick replies return inline; slow replies become asynchronous delegations and return automatically after you finish your turn. Use only when that reply is required to write your current response. Do not use for assigning work, background tasks, or potentially long work; use ${murageToolOnThisServer("delegate_bot")} for those. Returns promptly with a note if that bot is busy.`,
+      `Brief synchronous consultation: send a short question to another bot. For a routine report, include up to three more questions in also_ask. They run together. Use the returned answers in the final note. Quick replies return inline; slow replies become asynchronous delegations and return automatically after you finish your turn. Use only when that reply is required to write your current response. Do not use for assigning work, background tasks, or potentially long work; use ${murageToolOnThisServer("delegate_bot")} for those. Returns promptly with a note if that bot is busy.`,
     inputSchema: {
       type: "object",
       properties: {
         bot_id: { type: "string", description: `The stable Murage bot ID from ${murageToolOnThisServer("list_bots")}, or a unique exact display name in your authorized roster. Never use a native provider session address.` },
         message: { type: "string", description: "What to say / ask the bot." },
+        also_ask: { type: "array", maxItems: 3, items: {
+          type: "object", properties: { bot_id: { type: "string" }, message: { type: "string" } },
+          required: ["bot_id", "message"], additionalProperties: false,
+        } },
       },
       required: ["bot_id", "message"],
     },
@@ -507,7 +514,7 @@ const TOOLS = [
     description: `Update a subordinate bot's name, role, instructions or model. Read ${murageToolOnThisServer("get_bot")} first and pass its revision. Instructions apply next turn; model changes wait for active work. Cannot change permissions or the Chief of Staff.`,
     inputSchema: { type: "object", properties: {
       bot_id: { type: "string" }, revision: { type: "string" },
-      name: { type: "string", maxLength: 80 }, role: { type: "string", maxLength: 120 }, instructions: { type: "string", maxLength: 8000 },
+      name: { type: "string", maxLength: 80 }, role: { type: "string", maxLength: 120 }, instructions: { type: "string", maxLength: BOT_PROFILE_LIMITS.description },
       model_selection: { type: "object", properties: { instanceId: { type: "string" }, model: { type: "string" }, effort: { type: "string" }, connectionId: { type: "string" } }, required: ["instanceId", "model"], additionalProperties: false },
     }, required: ["bot_id", "revision"], additionalProperties: false },
   },
@@ -532,7 +539,7 @@ const TOOLS = [
       properties: {
         name: { type: "string", description: "Short, unique display name for the specialist." },
         role: { type: "string", description: "The specialist's job title or role." },
-        instructions: { type: "string", maxLength: 8000, description: "What this specialist is responsible for and how it should work." },
+        instructions: { type: "string", maxLength: BOT_PROFILE_LIMITS.description, description: "What this specialist is responsible for and how it should work." },
         model_selection: { type: "object", properties: { instanceId: { type: "string" }, model: { type: "string" }, effort: { type: "string" }, connectionId: { type: "string" } }, required: ["instanceId", "model"], additionalProperties: false },
         section: {
           type: "string",
@@ -802,12 +809,8 @@ const TOOLS = [
 ];
 
 const PROJECT_TOOL_ROUTES: Record<string, { route: string; body: (args: Json) => Json }> = {
-  // Everything the model sent: the server names the fields it does not take
-  // and accepts one card without the list (AFTER-PF: guessed shapes).
-  project_assign: { route: "assign", body: args => ({ ...args }) },
   project_accept: { route: "accept", body: args => ({ cardId: args.card_id }) },
-  project_card_manage: { route: "card-manage", body: args => ({ cardId: args.card_id, action: args.action, assigneeBotId: args.assignee_bot_id, note: args.note, writes: args.writes, workRoot: args.work_root }) },
-  project_review_assign: { route: "review-assign", body: args => ({ cardId: args.card_id, reviewer: args.reviewer_bot_id }) },
+  project_card_manage: { route: "card-manage", body: args => ({ cardId: args.card_id, action: args.action }) },
   project_criteria: { route: "criteria", body: args => ({ propose: args.propose, met: args.met }) },
   project_done: { route: "done", body: args => ({ detail: args.detail }) },
   project_blocked: { route: "blocked", body: args => ({ detail: args.detail }) },
@@ -833,7 +836,7 @@ const PROJECT_PROPOSE_TOOL = {
   description: "Send your New project proposal to the owner. It creates nothing: the owner reviews it, edits it and decides. Use member ids from the list you were given. If it is refused, fix the field it names and send it again.",
   inputSchema: { type: "object", additionalProperties: false, required: ["members", "mode", "brief", "budget", "planOutline"], properties: {
     members: { type: "array", maxItems: 32, items: { type: "string", maxLength: 80 }, description: "Member bot ids." },
-    leadBotId: { type: "string", maxLength: 80, description: "One of the members, or omit for no lead." },
+    leadBotId: { type: ["string", "null"], maxLength: 80, description: "One of the members, or null or omitted for no lead." },
     mode: { type: "string", enum: ["goal", "chat", "ongoing", "bots"], description: "goal: get something done; chat: a chat room; ongoing: ongoing work; bots: a group of bots on a thing." },
     brief: { type: "object", additionalProperties: false, required: ["summary", "doneMeans", "rules"], properties: {
       summary: { type: "string", maxLength: 200 }, doneMeans: { type: "string", maxLength: 4000 }, rules: { type: "string", maxLength: 12000 },
@@ -978,8 +981,7 @@ function plainError(value: unknown): string {
 
 /** What a refused call said, in words the model can act on. Project tool
  * refusals (SPEC-P 11.3) carry the why in `reason`, `blockers` and a per-card
- * `refused` list; reading only `error` handed the AFTER-PF lead "HTTP 409"
- * for every project_assign, so it never learned why. */
+ * `refused` list; expose those details as well as the error. */
 function refusalText(body: Json, status: number): string {
   const parts: string[] = [];
   const error = plainError(body.error);
@@ -1157,13 +1159,17 @@ async function toolSwitches(): Promise<{ cfg: Parameters<typeof admitTool>[0]; b
   }
 }
 
-async function callTool(name: string, args: Json): Promise<{ text: string; isError?: boolean }> {
+async function callTool(name: string, args: Json, problem: string | undefined): Promise<{ text: string; isError?: boolean }> {
   const switches = toolForName(name) ? await toolSwitches() : null;
   if (switches === "unavailable") return { text: JSON.stringify({ error: "Murage could not read the tool switches just now, so this tool was not run. Try again.", code: "tool-switches-unavailable" }), isError: true };
   if (switches) {
     const verdict = admitTool(switches.cfg, switches.bot, name, args);
     if (!verdict.ok) return { text: JSON.stringify({ error: verdict.error, code: verdict.code, settingRef: verdict.settingRef }), isError: true };
   }
+  if (name === "generate_image" && (typeof args.request_id !== "string" || !/^[\w-]{1,80}$/.test(args.request_id))) {
+    return { text: `${murageToolOnThisServer("generate_image")} needs request_id: a short name you choose for this request, 1 to 80 letters, digits, "-" or "_", such as "harbor-sunset-1". Call it again with request_id and the same prompt, and keep that request_id if you ask for this same image again.`, isError: true };
+  }
+  if (problem) return { text: problem, isError: true };
   if (name === "search_library" || name === "propose_library_add") {
     const path = name === "search_library" ? "/api/internal/library/search" : "/api/internal/library-proposals";
     const result = await api(path, { method: "POST", body: JSON.stringify(args) });
@@ -1248,12 +1254,6 @@ async function callTool(name: string, args: Json): Promise<{ text: string; isErr
     // The harness holds this request open while the owner's approval card
     // waits (it never expires) and then while the provider renders. Giving up here first would close the
     // request, which cancels the card under the owner as "not answered".
-    // An engine that does not enforce required fields (Fuigo's use_tool) can
-    // leave request_id out: say so in the tool's own words, not the harness's
-    // requestId.
-    if (typeof args.request_id !== "string" || !/^[\w-]{1,80}$/.test(args.request_id)) {
-      return { text: `${murageToolOnThisServer("generate_image")} needs request_id: a short name you choose for this request, 1 to 80 letters, digits, "-" or "_", such as "harbor-sunset-1". Call it again with request_id and the same prompt, and keep that request_id if you ask for this same image again.`, isError: true };
-    }
     const result = await apiLong("/api/internal/generate-image", JSON.stringify({
       requestId: args.request_id, prompt: args.prompt, promptBlocks: args.prompt_blocks, referencePack: args.reference_pack, operation: args.operation, connectionId: args.connection_id,
       model: args.model, quality: args.quality, size: args.size, aspectRatio: args.aspect_ratio, resolution: args.resolution,
@@ -1366,6 +1366,24 @@ async function callTool(name: string, args: Json): Promise<{ text: string; isErr
     const toBotId = teammateSelector(args);
     const message = String(args.message ?? "").trim();
     if (!toBotId || !message) return { text: needsTeammate("ask_bot"), isError: true };
+    if (args.also_ask !== undefined) {
+      const others = args.also_ask;
+      if (!Array.isArray(others) || others.length > 3 || others.some(q =>
+        typeof q?.bot_id !== "string" || !q.bot_id.trim() || typeof q.message !== "string" || !q.message.trim())) {
+        return { text: "also_ask takes up to three more bot_id and message pairs.", isError: true };
+      }
+      const questions = [{ bot_id: toBotId, message }, ...others];
+      const replies = await Promise.all(questions.map(async ({ bot_id, message }) => {
+        try {
+          const result = await callTool("ask_bot", { bot_id, message }, undefined);
+          return result.isError ? `${bot_id}: ${result.text}` : result.text;
+        } catch (error) {
+          if (!(error instanceof Error && "status" in error)) throw error;
+          return `${bot_id}: ${error.message}`;
+        }
+      }));
+      return { text: replies.join("\n\n") };
+    }
     const r = await api(`/api/internal/ask-bot`, {
       method: "POST",
       body: JSON.stringify({ fromBotId: BOT_ID, fromThreadId: THREAD_ID, toBotId, message }),
@@ -1836,11 +1854,19 @@ async function handle(msg: Json, req: McpRequest) {
       return;
     case "tools/call": {
       const name = params.name as string;
-      if (!AVAILABLE_TOOLS.some((t) => t.name === name)) return rpcErr(req, id, -32602, `Unknown tool: ${name}`);
+      if (PROJECT_ROLE !== "proposal" && (name === "project_assign" || name === "project_review_assign")) {
+        return textResult(req, id, "Use delegate_bot to hand work to a teammate in a project thread.", true);
+      }
+      const tool = AVAILABLE_TOOLS.find(t => t.name === name);
+      if (!tool) return rpcErr(req, id, -32602, `Unknown tool: ${name}`);
+      // These handlers check their own fields, including alternate teammate selectors and path corrections.
+      const schema = ["ask_bot", "delegate_bot", "register_artifact"].includes(name) ? undefined : tool.inputSchema;
+      const args = (params.arguments ?? {}) as Json;
+      const problem = toolArgumentProblem(params.arguments, schema);
       const cancel = new AbortController();
       callsInFlight.set(id, cancel);
       try {
-        const { text, isError } = await callCancel.run(cancel.signal, () => callTool(name, (params.arguments ?? {}) as Json));
+        const { text, isError } = await callCancel.run(cancel.signal, () => callTool(name, args, problem));
         // tool_result_read is already bounded by the harness, and capping its
         // own output would park a page of a page.
         textResult(req, id, ["tool_result_read", "web_read"].includes(name) ? text : await capResult(text, cancel.signal), isError);

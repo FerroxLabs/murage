@@ -1,0 +1,1575 @@
+{
+  "version": 1,
+  "reviewer": {
+    "kind": "agent",
+    "name": "setlookd-copy-reader",
+    "account": "Independent reviewer of the five Settings pages, verdict relayed by MAIN in r2015"
+  },
+  "author": "cl-1029-setlookd",
+  "date": "2026-12-31",
+  "base": "92a251652f012dd468382f6e40fa044b2df663e8",
+  "scope": "Approved Settings pages for devices, messaging, Voice and calls, and Connected apps",
+  "strings": {
+    "en:settings.devices.tile.stays.title": {
+      "text": "Nothing moves away",
+      "en": "Nothing moves away",
+      "verdict": "pass"
+    },
+    "en:settings.devices.tile.stays.body": {
+      "text": "The phone shows your chats. The work and files stay on this computer.",
+      "en": "The phone shows your chats. The work and files stay on this computer.",
+      "verdict": "pass"
+    },
+    "en:settings.devices.laptop.openBody": {
+      "text": "Chrome, Edge or any other browser.",
+      "en": "Chrome, Edge or any other browser.",
+      "verdict": "pass"
+    },
+    "en:settings.devices.laptop.code": {
+      "text": "Show the code on this computer",
+      "en": "Show the code on this computer",
+      "verdict": "pass"
+    },
+    "en:settings.devices.phone.reachReady": {
+      "text": "This computer is ready for your phone",
+      "en": "This computer is ready for your phone",
+      "verdict": "pass"
+    },
+    "en:settings.devices.phone.reachReadyBody": {
+      "text": "For access away from home, sign in to Tailscale on your phone with the same account.",
+      "en": "For access away from home, sign in to Tailscale on your phone with the same account.",
+      "verdict": "pass"
+    },
+    "en:settings.devices.connectionDetails": {
+      "text": "Details of the connection",
+      "en": "Details of the connection",
+      "verdict": "pass"
+    },
+    "en:settings.calls.dictation": {
+      "text": "Dictation and voice notes",
+      "en": "Dictation and voice notes",
+      "verdict": "pass"
+    },
+    "en:settings.calls.speed": {
+      "text": "Speaking speed",
+      "en": "Speaking speed",
+      "verdict": "pass"
+    },
+    "en:settings.calls.slower": {
+      "text": "Slower",
+      "en": "Slower",
+      "verdict": "pass"
+    },
+    "en:settings.calls.normal": {
+      "text": "Normal",
+      "en": "Normal",
+      "verdict": "pass"
+    },
+    "en:settings.calls.faster": {
+      "text": "Faster",
+      "en": "Faster",
+      "verdict": "pass"
+    },
+    "en:settings.calls.readAloud": {
+      "text": "Read aloud",
+      "en": "Read aloud",
+      "verdict": "pass"
+    },
+    "en:settings.calls.botVoice": {
+      "text": "Each bot’s voice",
+      "en": "Each bot’s voice",
+      "verdict": "pass"
+    },
+    "en:settings.calls.botVoiceBody": {
+      "text": "Choose a bot, then open Voice and alerts.",
+      "en": "Choose a bot, then open Voice and alerts.",
+      "verdict": "pass"
+    },
+    "en:settings.calls.statusReady": {
+      "text": "Dictation and read aloud are set up.",
+      "en": "Dictation and read aloud are set up.",
+      "verdict": "pass"
+    },
+    "en:settings.calls.statusPartial": {
+      "text": "Check dictation and read aloud below.",
+      "en": "Check dictation and read aloud below.",
+      "verdict": "pass"
+    },
+    "en:settings.calls.withBots": {
+      "text": "Calls with your bots",
+      "en": "Calls with your bots",
+      "verdict": "pass"
+    },
+    "en:settings.calls.history": {
+      "text": "Past calls",
+      "en": "Past calls",
+      "verdict": "pass"
+    },
+    "en:settings.calls.transcriptionKey": {
+      "text": "Your own transcription key",
+      "en": "Your own transcription key",
+      "verdict": "pass"
+    },
+    "en:settings.calls.yourNumber": {
+      "text": "Your phone number",
+      "en": "Your phone number",
+      "verdict": "pass"
+    },
+    "en:settings.channels.remoteTitle": {
+      "text": "Remote control from messaging apps",
+      "en": "Remote control from messaging apps",
+      "verdict": "pass"
+    },
+    "en:settings.channels.remoteAll": {
+      "text": "Remote control from every app",
+      "en": "Remote control from every app",
+      "verdict": "pass"
+    },
+    "en:settings.channels.remoteApp": {
+      "text": "{app} may control your bots",
+      "en": "{app} may control your bots",
+      "verdict": "pass"
+    },
+    "en:settings.channels.remoteOff": {
+      "text": "If you turn this off, {app} messages still arrive, but commands do not run.",
+      "en": "If you turn this off, {app} messages still arrive, but commands do not run.",
+      "verdict": "pass"
+    },
+    "en:settings.channels.pauseAll": {
+      "text": "Pause all",
+      "en": "Pause all",
+      "verdict": "pass"
+    },
+    "en:settings.channels.resumeAll": {
+      "text": "Resume all",
+      "en": "Resume all",
+      "verdict": "pass"
+    },
+    "en:settings.channels.statusOn": {
+      "text": "Connected: {apps}",
+      "en": "Connected: {apps}",
+      "verdict": "pass"
+    },
+    "en:settings.channels.statusOff": {
+      "text": "Not connected: {apps}",
+      "en": "Not connected: {apps}",
+      "verdict": "pass"
+    },
+    "en:settings.channels.apps": {
+      "text": "Apps",
+      "en": "Apps",
+      "verdict": "pass"
+    },
+    "en:settings.channels.setup": {
+      "text": "Set up",
+      "en": "Set up",
+      "verdict": "pass"
+    },
+    "en:settings.apps.manage": {
+      "text": "Manage",
+      "en": "Manage",
+      "verdict": "pass"
+    },
+    "en:settings.channels.contacts": {
+      "text": "Allowed contacts and pairing requests",
+      "en": "Allowed contacts and pairing requests",
+      "verdict": "pass"
+    },
+    "en:settings.channels.email": {
+      "text": "Email for bots",
+      "en": "Email for bots",
+      "verdict": "pass"
+    },
+    "en:settings.channels.signalCheck": {
+      "text": "Check Signal settings",
+      "en": "Check Signal settings",
+      "verdict": "pass"
+    },
+    "en:settings.apps.accountTotal": {
+      "text": "Connected accounts: {accounts} in {apps} apps",
+      "en": "Connected accounts: {accounts} in {apps} apps",
+      "verdict": "pass"
+    },
+    "en:settings.apps.catalogTotal": {
+      "text": "{count} apps",
+      "en": "{count} apps",
+      "verdict": "pass"
+    },
+    "en:settings.apps.search": {
+      "text": "Search apps by name, or say what you need",
+      "en": "Search apps by name, or say what you need",
+      "verdict": "pass"
+    },
+    "en:settings.apps.browse": {
+      "text": "Browse all apps, A to Z",
+      "en": "Browse all apps, A to Z",
+      "verdict": "pass"
+    },
+    "de:settings.devices.tile.stays.title": {
+      "text": "Alles bleibt auf diesem Computer",
+      "en": "Nothing moves away",
+      "verdict": "pass"
+    },
+    "de:settings.devices.tile.stays.body": {
+      "text": "Auf dem Handy siehst du deine Chats. Die Arbeit und die Dateien bleiben auf diesem Computer.",
+      "en": "The phone shows your chats. The work and files stay on this computer.",
+      "verdict": "pass"
+    },
+    "de:settings.devices.laptop.openBody": {
+      "text": "Chrome, Edge oder ein anderer Browser.",
+      "en": "Chrome, Edge or any other browser.",
+      "verdict": "pass"
+    },
+    "de:settings.devices.laptop.code": {
+      "text": "Code auf diesem Computer anzeigen",
+      "en": "Show the code on this computer",
+      "verdict": "pass"
+    },
+    "de:settings.devices.phone.reachReady": {
+      "text": "Dieser Computer ist für dein Handy bereit",
+      "en": "This computer is ready for your phone",
+      "verdict": "pass"
+    },
+    "de:settings.devices.phone.reachReadyBody": {
+      "text": "Melde dich für den Zugriff von unterwegs auf deinem Handy mit demselben Konto bei Tailscale an.",
+      "en": "For access away from home, sign in to Tailscale on your phone with the same account.",
+      "verdict": "pass"
+    },
+    "de:settings.devices.connectionDetails": {
+      "text": "Verbindungsdetails",
+      "en": "Details of the connection",
+      "verdict": "pass"
+    },
+    "de:settings.calls.dictation": {
+      "text": "Diktieren und Sprachnachrichten",
+      "en": "Dictation and voice notes",
+      "verdict": "pass"
+    },
+    "de:settings.calls.speed": {
+      "text": "Sprechtempo",
+      "en": "Speaking speed",
+      "verdict": "pass"
+    },
+    "de:settings.calls.slower": {
+      "text": "Langsamer",
+      "en": "Slower",
+      "verdict": "pass"
+    },
+    "de:settings.calls.normal": {
+      "text": "Standard",
+      "en": "Normal",
+      "verdict": "pass"
+    },
+    "de:settings.calls.faster": {
+      "text": "Schneller",
+      "en": "Faster",
+      "verdict": "pass"
+    },
+    "de:settings.calls.readAloud": {
+      "text": "Vorlesen",
+      "en": "Read aloud",
+      "verdict": "pass"
+    },
+    "de:settings.calls.botVoice": {
+      "text": "Die Stimme jedes Bots",
+      "en": "Each bot’s voice",
+      "verdict": "pass"
+    },
+    "de:settings.calls.botVoiceBody": {
+      "text": "Wähle einen Bot und öffne dann „Stimme und Benachrichtigungen“.",
+      "en": "Choose a bot, then open Voice and alerts.",
+      "verdict": "pass"
+    },
+    "de:settings.calls.statusReady": {
+      "text": "Diktieren und Vorlesen sind eingerichtet.",
+      "en": "Dictation and read aloud are set up.",
+      "verdict": "pass"
+    },
+    "de:settings.calls.statusPartial": {
+      "text": "Prüfe unten Diktieren und Vorlesen.",
+      "en": "Check dictation and read aloud below.",
+      "verdict": "pass"
+    },
+    "de:settings.calls.withBots": {
+      "text": "Anrufe mit deinen Bots",
+      "en": "Calls with your bots",
+      "verdict": "pass"
+    },
+    "de:settings.calls.history": {
+      "text": "Bisherige Anrufe",
+      "en": "Past calls",
+      "verdict": "pass"
+    },
+    "de:settings.calls.transcriptionKey": {
+      "text": "Dein eigener Transkriptionsschlüssel",
+      "en": "Your own transcription key",
+      "verdict": "pass"
+    },
+    "de:settings.calls.yourNumber": {
+      "text": "Deine Telefonnummer",
+      "en": "Your phone number",
+      "verdict": "pass"
+    },
+    "de:settings.channels.remoteTitle": {
+      "text": "Fernsteuerung über Messenger-Apps",
+      "en": "Remote control from messaging apps",
+      "verdict": "pass"
+    },
+    "de:settings.channels.remoteAll": {
+      "text": "Fernsteuerung über alle Apps",
+      "en": "Remote control from every app",
+      "verdict": "pass"
+    },
+    "de:settings.channels.remoteApp": {
+      "text": "{app} darf deine Bots steuern",
+      "en": "{app} may control your bots",
+      "verdict": "pass"
+    },
+    "de:settings.channels.remoteOff": {
+      "text": "Wenn du das ausschaltest, kommen Nachrichten von {app} weiter an, aber Befehle werden nicht ausgeführt.",
+      "en": "If you turn this off, {app} messages still arrive, but commands do not run.",
+      "verdict": "pass"
+    },
+    "de:settings.channels.pauseAll": {
+      "text": "Alle pausieren",
+      "en": "Pause all",
+      "verdict": "pass"
+    },
+    "de:settings.channels.resumeAll": {
+      "text": "Alle fortsetzen",
+      "en": "Resume all",
+      "verdict": "pass"
+    },
+    "de:settings.channels.statusOn": {
+      "text": "Verbunden: {apps}",
+      "en": "Connected: {apps}",
+      "verdict": "pass"
+    },
+    "de:settings.channels.statusOff": {
+      "text": "Nicht verbunden: {apps}",
+      "en": "Not connected: {apps}",
+      "verdict": "pass"
+    },
+    "de:settings.channels.apps": {
+      "text": "Messenger-Apps",
+      "en": "Apps",
+      "verdict": "pass"
+    },
+    "de:settings.channels.setup": {
+      "text": "Einrichten",
+      "en": "Set up",
+      "verdict": "pass"
+    },
+    "de:settings.apps.manage": {
+      "text": "Verwalten",
+      "en": "Manage",
+      "verdict": "pass"
+    },
+    "de:settings.channels.contacts": {
+      "text": "Erlaubte Kontakte und Kopplungsanfragen",
+      "en": "Allowed contacts and pairing requests",
+      "verdict": "pass"
+    },
+    "de:settings.channels.email": {
+      "text": "E-Mail für Bots",
+      "en": "Email for bots",
+      "verdict": "pass"
+    },
+    "de:settings.channels.signalCheck": {
+      "text": "Prüfe die Signal-Einstellungen",
+      "en": "Check Signal settings",
+      "verdict": "pass"
+    },
+    "de:settings.apps.accountTotal": {
+      "text": "Verbundene Konten: {accounts} in {apps} Apps",
+      "en": "Connected accounts: {accounts} in {apps} apps",
+      "verdict": "pass"
+    },
+    "de:settings.apps.catalogTotal": {
+      "text": "{count} Apps",
+      "en": "{count} apps",
+      "verdict": "pass"
+    },
+    "de:settings.apps.search": {
+      "text": "Suche Apps nach Namen oder sag, was du brauchst",
+      "en": "Search apps by name, or say what you need",
+      "verdict": "pass"
+    },
+    "de:settings.apps.browse": {
+      "text": "Alle Apps von A bis Z ansehen",
+      "en": "Browse all apps, A to Z",
+      "verdict": "pass"
+    },
+    "es:settings.devices.tile.stays.title": {
+      "text": "Todo se queda en este ordenador",
+      "en": "Nothing moves away",
+      "verdict": "pass"
+    },
+    "es:settings.devices.tile.stays.body": {
+      "text": "En tu teléfono ves tus chats. El trabajo y los archivos se quedan en este ordenador.",
+      "en": "The phone shows your chats. The work and files stay on this computer.",
+      "verdict": "pass"
+    },
+    "es:settings.devices.laptop.openBody": {
+      "text": "Chrome, Edge o cualquier otro navegador.",
+      "en": "Chrome, Edge or any other browser.",
+      "verdict": "pass"
+    },
+    "es:settings.devices.laptop.code": {
+      "text": "Muestra el código en este ordenador",
+      "en": "Show the code on this computer",
+      "verdict": "pass"
+    },
+    "es:settings.devices.phone.reachReady": {
+      "text": "Este ordenador está listo para tu teléfono",
+      "en": "This computer is ready for your phone",
+      "verdict": "pass"
+    },
+    "es:settings.devices.phone.reachReadyBody": {
+      "text": "Para acceder desde fuera de casa, inicia sesión en Tailscale en tu teléfono con la misma cuenta.",
+      "en": "For access away from home, sign in to Tailscale on your phone with the same account.",
+      "verdict": "pass"
+    },
+    "es:settings.devices.connectionDetails": {
+      "text": "Detalles de la conexión",
+      "en": "Details of the connection",
+      "verdict": "pass"
+    },
+    "es:settings.calls.dictation": {
+      "text": "Dictado y notas de voz",
+      "en": "Dictation and voice notes",
+      "verdict": "pass"
+    },
+    "es:settings.calls.speed": {
+      "text": "Velocidad de lectura",
+      "en": "Speaking speed",
+      "verdict": "pass"
+    },
+    "es:settings.calls.slower": {
+      "text": "Más lenta",
+      "en": "Slower",
+      "verdict": "pass"
+    },
+    "es:settings.calls.normal": {
+      "text": "Estándar",
+      "en": "Normal",
+      "verdict": "pass"
+    },
+    "es:settings.calls.faster": {
+      "text": "Más rápida",
+      "en": "Faster",
+      "verdict": "pass"
+    },
+    "es:settings.calls.readAloud": {
+      "text": "Lectura en voz alta",
+      "en": "Read aloud",
+      "verdict": "pass"
+    },
+    "es:settings.calls.botVoice": {
+      "text": "La voz de cada bot",
+      "en": "Each bot’s voice",
+      "verdict": "pass"
+    },
+    "es:settings.calls.botVoiceBody": {
+      "text": "Elige un bot y abre Voz y alertas.",
+      "en": "Choose a bot, then open Voice and alerts.",
+      "verdict": "pass"
+    },
+    "es:settings.calls.statusReady": {
+      "text": "El dictado y la lectura en voz alta están configurados.",
+      "en": "Dictation and read aloud are set up.",
+      "verdict": "pass"
+    },
+    "es:settings.calls.statusPartial": {
+      "text": "Revisa abajo el dictado y la lectura en voz alta.",
+      "en": "Check dictation and read aloud below.",
+      "verdict": "pass"
+    },
+    "es:settings.calls.withBots": {
+      "text": "Llamadas con tus bots",
+      "en": "Calls with your bots",
+      "verdict": "pass"
+    },
+    "es:settings.calls.history": {
+      "text": "Llamadas anteriores",
+      "en": "Past calls",
+      "verdict": "pass"
+    },
+    "es:settings.calls.transcriptionKey": {
+      "text": "Tu propia clave de transcripción",
+      "en": "Your own transcription key",
+      "verdict": "pass"
+    },
+    "es:settings.calls.yourNumber": {
+      "text": "Tu número de teléfono",
+      "en": "Your phone number",
+      "verdict": "pass"
+    },
+    "es:settings.channels.remoteTitle": {
+      "text": "Control remoto desde aplicaciones de mensajería",
+      "en": "Remote control from messaging apps",
+      "verdict": "pass"
+    },
+    "es:settings.channels.remoteAll": {
+      "text": "Control remoto desde todas las aplicaciones",
+      "en": "Remote control from every app",
+      "verdict": "pass"
+    },
+    "es:settings.channels.remoteApp": {
+      "text": "{app} puede controlar tus bots",
+      "en": "{app} may control your bots",
+      "verdict": "pass"
+    },
+    "es:settings.channels.remoteOff": {
+      "text": "Si lo desactivas, los mensajes de {app} siguen llegando, pero las órdenes no se ejecutan.",
+      "en": "If you turn this off, {app} messages still arrive, but commands do not run.",
+      "verdict": "pass"
+    },
+    "es:settings.channels.pauseAll": {
+      "text": "Pausar todo",
+      "en": "Pause all",
+      "verdict": "pass"
+    },
+    "es:settings.channels.resumeAll": {
+      "text": "Reanudar todo",
+      "en": "Resume all",
+      "verdict": "pass"
+    },
+    "es:settings.channels.statusOn": {
+      "text": "Conectadas: {apps}",
+      "en": "Connected: {apps}",
+      "verdict": "pass"
+    },
+    "es:settings.channels.statusOff": {
+      "text": "No conectadas: {apps}",
+      "en": "Not connected: {apps}",
+      "verdict": "pass"
+    },
+    "es:settings.channels.apps": {
+      "text": "Aplicaciones",
+      "en": "Apps",
+      "verdict": "pass"
+    },
+    "es:settings.channels.setup": {
+      "text": "Configurar",
+      "en": "Set up",
+      "verdict": "pass"
+    },
+    "es:settings.apps.manage": {
+      "text": "Gestionar",
+      "en": "Manage",
+      "verdict": "pass"
+    },
+    "es:settings.channels.contacts": {
+      "text": "Contactos permitidos y solicitudes de vinculación",
+      "en": "Allowed contacts and pairing requests",
+      "verdict": "pass"
+    },
+    "es:settings.channels.email": {
+      "text": "Correo para bots",
+      "en": "Email for bots",
+      "verdict": "pass"
+    },
+    "es:settings.channels.signalCheck": {
+      "text": "Revisa los ajustes de Signal",
+      "en": "Check Signal settings",
+      "verdict": "pass"
+    },
+    "es:settings.apps.accountTotal": {
+      "text": "Cuentas conectadas: {accounts} en {apps} aplicaciones",
+      "en": "Connected accounts: {accounts} in {apps} apps",
+      "verdict": "pass"
+    },
+    "es:settings.apps.catalogTotal": {
+      "text": "{count} aplicaciones",
+      "en": "{count} apps",
+      "verdict": "pass"
+    },
+    "es:settings.apps.search": {
+      "text": "Busca aplicaciones por nombre o di qué necesitas",
+      "en": "Search apps by name, or say what you need",
+      "verdict": "pass"
+    },
+    "es:settings.apps.browse": {
+      "text": "Ver todas las aplicaciones de la A a la Z",
+      "en": "Browse all apps, A to Z",
+      "verdict": "pass"
+    },
+    "fr:settings.devices.tile.stays.title": {
+      "text": "Tout reste sur cet ordinateur",
+      "en": "Nothing moves away",
+      "verdict": "pass"
+    },
+    "fr:settings.devices.tile.stays.body": {
+      "text": "Ton téléphone affiche tes discussions. Le travail et les fichiers restent sur cet ordinateur.",
+      "en": "The phone shows your chats. The work and files stay on this computer.",
+      "verdict": "pass"
+    },
+    "fr:settings.devices.laptop.openBody": {
+      "text": "Chrome, Edge ou tout autre navigateur.",
+      "en": "Chrome, Edge or any other browser.",
+      "verdict": "pass"
+    },
+    "fr:settings.devices.laptop.code": {
+      "text": "Afficher le code sur cet ordinateur",
+      "en": "Show the code on this computer",
+      "verdict": "pass"
+    },
+    "fr:settings.devices.phone.reachReady": {
+      "text": "Cet ordinateur est prêt pour ton téléphone",
+      "en": "This computer is ready for your phone",
+      "verdict": "pass"
+    },
+    "fr:settings.devices.phone.reachReadyBody": {
+      "text": "Pour y accéder en dehors de chez toi, connecte-toi à Tailscale sur ton téléphone avec le même compte.",
+      "en": "For access away from home, sign in to Tailscale on your phone with the same account.",
+      "verdict": "pass"
+    },
+    "fr:settings.devices.connectionDetails": {
+      "text": "Détails de la connexion",
+      "en": "Details of the connection",
+      "verdict": "pass"
+    },
+    "fr:settings.calls.dictation": {
+      "text": "Dictée et notes vocales",
+      "en": "Dictation and voice notes",
+      "verdict": "pass"
+    },
+    "fr:settings.calls.speed": {
+      "text": "Vitesse de lecture",
+      "en": "Speaking speed",
+      "verdict": "pass"
+    },
+    "fr:settings.calls.slower": {
+      "text": "Plus lente",
+      "en": "Slower",
+      "verdict": "pass"
+    },
+    "fr:settings.calls.normal": {
+      "text": "Normale",
+      "en": "Normal",
+      "verdict": "pass"
+    },
+    "fr:settings.calls.faster": {
+      "text": "Plus rapide",
+      "en": "Faster",
+      "verdict": "pass"
+    },
+    "fr:settings.calls.readAloud": {
+      "text": "Lecture à voix haute",
+      "en": "Read aloud",
+      "verdict": "pass"
+    },
+    "fr:settings.calls.botVoice": {
+      "text": "La voix de chaque bot",
+      "en": "Each bot’s voice",
+      "verdict": "pass"
+    },
+    "fr:settings.calls.botVoiceBody": {
+      "text": "Choisis un bot, puis ouvre Voix et alertes.",
+      "en": "Choose a bot, then open Voice and alerts.",
+      "verdict": "pass"
+    },
+    "fr:settings.calls.statusReady": {
+      "text": "La dictée et la lecture à voix haute sont configurées.",
+      "en": "Dictation and read aloud are set up.",
+      "verdict": "pass"
+    },
+    "fr:settings.calls.statusPartial": {
+      "text": "Vérifie la dictée et la lecture à voix haute ci-dessous.",
+      "en": "Check dictation and read aloud below.",
+      "verdict": "pass"
+    },
+    "fr:settings.calls.withBots": {
+      "text": "Appels avec tes bots",
+      "en": "Calls with your bots",
+      "verdict": "pass"
+    },
+    "fr:settings.calls.history": {
+      "text": "Appels précédents",
+      "en": "Past calls",
+      "verdict": "pass"
+    },
+    "fr:settings.calls.transcriptionKey": {
+      "text": "Ta propre clé de transcription",
+      "en": "Your own transcription key",
+      "verdict": "pass"
+    },
+    "fr:settings.calls.yourNumber": {
+      "text": "Ton numéro de téléphone",
+      "en": "Your phone number",
+      "verdict": "pass"
+    },
+    "fr:settings.channels.remoteTitle": {
+      "text": "Contrôle à distance depuis les applis de messagerie",
+      "en": "Remote control from messaging apps",
+      "verdict": "pass"
+    },
+    "fr:settings.channels.remoteAll": {
+      "text": "Contrôle à distance depuis toutes les applis",
+      "en": "Remote control from every app",
+      "verdict": "pass"
+    },
+    "fr:settings.channels.remoteApp": {
+      "text": "{app} peut contrôler tes bots",
+      "en": "{app} may control your bots",
+      "verdict": "pass"
+    },
+    "fr:settings.channels.remoteOff": {
+      "text": "Si tu désactives cette option, les messages de {app} arrivent toujours, mais les commandes ne s’exécutent plus.",
+      "en": "If you turn this off, {app} messages still arrive, but commands do not run.",
+      "verdict": "pass"
+    },
+    "fr:settings.channels.pauseAll": {
+      "text": "Tout mettre en pause",
+      "en": "Pause all",
+      "verdict": "pass"
+    },
+    "fr:settings.channels.resumeAll": {
+      "text": "Tout reprendre",
+      "en": "Resume all",
+      "verdict": "pass"
+    },
+    "fr:settings.channels.statusOn": {
+      "text": "Applis connectées : {apps}",
+      "en": "Connected: {apps}",
+      "verdict": "pass"
+    },
+    "fr:settings.channels.statusOff": {
+      "text": "Applis non connectées : {apps}",
+      "en": "Not connected: {apps}",
+      "verdict": "pass"
+    },
+    "fr:settings.channels.apps": {
+      "text": "Applis",
+      "en": "Apps",
+      "verdict": "pass"
+    },
+    "fr:settings.channels.setup": {
+      "text": "Configurer",
+      "en": "Set up",
+      "verdict": "pass"
+    },
+    "fr:settings.apps.manage": {
+      "text": "Gérer",
+      "en": "Manage",
+      "verdict": "pass"
+    },
+    "fr:settings.channels.contacts": {
+      "text": "Contacts autorisés et demandes d’association",
+      "en": "Allowed contacts and pairing requests",
+      "verdict": "pass"
+    },
+    "fr:settings.channels.email": {
+      "text": "E-mail pour les bots",
+      "en": "Email for bots",
+      "verdict": "pass"
+    },
+    "fr:settings.channels.signalCheck": {
+      "text": "Vérifie les réglages de Signal",
+      "en": "Check Signal settings",
+      "verdict": "pass"
+    },
+    "fr:settings.apps.accountTotal": {
+      "text": "Comptes connectés : {accounts} dans {apps} applis",
+      "en": "Connected accounts: {accounts} in {apps} apps",
+      "verdict": "pass"
+    },
+    "fr:settings.apps.catalogTotal": {
+      "text": "{count} applis",
+      "en": "{count} apps",
+      "verdict": "pass"
+    },
+    "fr:settings.apps.search": {
+      "text": "Cherche une appli par son nom ou dis ce qu’il te faut",
+      "en": "Search apps by name, or say what you need",
+      "verdict": "pass"
+    },
+    "fr:settings.apps.browse": {
+      "text": "Voir toutes les applis de A à Z",
+      "en": "Browse all apps, A to Z",
+      "verdict": "pass"
+    },
+    "hi:settings.devices.tile.stays.title": {
+      "text": "सब कुछ इसी कंप्यूटर पर रहता है",
+      "en": "Nothing moves away",
+      "verdict": "pass"
+    },
+    "hi:settings.devices.tile.stays.body": {
+      "text": "फ़ोन पर आपकी चैट दिखती हैं। काम और फ़ाइलें इसी कंप्यूटर पर रहती हैं।",
+      "en": "The phone shows your chats. The work and files stay on this computer.",
+      "verdict": "pass"
+    },
+    "hi:settings.devices.laptop.openBody": {
+      "text": "Chrome, Edge या कोई दूसरा ब्राउज़र।",
+      "en": "Chrome, Edge or any other browser.",
+      "verdict": "pass"
+    },
+    "hi:settings.devices.laptop.code": {
+      "text": "इस कंप्यूटर पर कोड दिखाएँ",
+      "en": "Show the code on this computer",
+      "verdict": "pass"
+    },
+    "hi:settings.devices.phone.reachReady": {
+      "text": "यह कंप्यूटर आपके फ़ोन के लिए तैयार है",
+      "en": "This computer is ready for your phone",
+      "verdict": "pass"
+    },
+    "hi:settings.devices.phone.reachReadyBody": {
+      "text": "घर से बाहर कनेक्ट करने के लिए फ़ोन पर उसी खाते से Tailscale में साइन इन करें।",
+      "en": "For access away from home, sign in to Tailscale on your phone with the same account.",
+      "verdict": "pass"
+    },
+    "hi:settings.devices.connectionDetails": {
+      "text": "कनेक्शन की जानकारी",
+      "en": "Details of the connection",
+      "verdict": "pass"
+    },
+    "hi:settings.calls.dictation": {
+      "text": "बोलकर लिखना और वॉइस नोट",
+      "en": "Dictation and voice notes",
+      "verdict": "pass"
+    },
+    "hi:settings.calls.speed": {
+      "text": "पढ़ने की गति",
+      "en": "Speaking speed",
+      "verdict": "pass"
+    },
+    "hi:settings.calls.slower": {
+      "text": "धीमी",
+      "en": "Slower",
+      "verdict": "pass"
+    },
+    "hi:settings.calls.normal": {
+      "text": "सामान्य",
+      "en": "Normal",
+      "verdict": "pass"
+    },
+    "hi:settings.calls.faster": {
+      "text": "तेज़",
+      "en": "Faster",
+      "verdict": "pass"
+    },
+    "hi:settings.calls.readAloud": {
+      "text": "ज़ोर से पढ़ना",
+      "en": "Read aloud",
+      "verdict": "pass"
+    },
+    "hi:settings.calls.botVoice": {
+      "text": "हर बॉट की आवाज़",
+      "en": "Each bot’s voice",
+      "verdict": "pass"
+    },
+    "hi:settings.calls.botVoiceBody": {
+      "text": "कोई बॉट चुनें, फिर आवाज़ और अलर्ट खोलें।",
+      "en": "Choose a bot, then open Voice and alerts.",
+      "verdict": "pass"
+    },
+    "hi:settings.calls.statusReady": {
+      "text": "बोलकर लिखने और ज़ोर से पढ़ने की सुविधा सेट है।",
+      "en": "Dictation and read aloud are set up.",
+      "verdict": "pass"
+    },
+    "hi:settings.calls.statusPartial": {
+      "text": "नीचे बोलकर लिखने और ज़ोर से पढ़ने की सेटिंग देखें।",
+      "en": "Check dictation and read aloud below.",
+      "verdict": "pass"
+    },
+    "hi:settings.calls.withBots": {
+      "text": "आपके बॉट से कॉल",
+      "en": "Calls with your bots",
+      "verdict": "pass"
+    },
+    "hi:settings.calls.history": {
+      "text": "पुरानी कॉल",
+      "en": "Past calls",
+      "verdict": "pass"
+    },
+    "hi:settings.calls.transcriptionKey": {
+      "text": "आपकी अपनी ट्रांसक्रिप्शन कुंजी",
+      "en": "Your own transcription key",
+      "verdict": "pass"
+    },
+    "hi:settings.calls.yourNumber": {
+      "text": "आपका फ़ोन नंबर",
+      "en": "Your phone number",
+      "verdict": "pass"
+    },
+    "hi:settings.channels.remoteTitle": {
+      "text": "मैसेजिंग ऐप से रिमोट कंट्रोल",
+      "en": "Remote control from messaging apps",
+      "verdict": "pass"
+    },
+    "hi:settings.channels.remoteAll": {
+      "text": "सभी ऐप से रिमोट कंट्रोल",
+      "en": "Remote control from every app",
+      "verdict": "pass"
+    },
+    "hi:settings.channels.remoteApp": {
+      "text": "{app} आपके बॉट कंट्रोल कर सकता है",
+      "en": "{app} may control your bots",
+      "verdict": "pass"
+    },
+    "hi:settings.channels.remoteOff": {
+      "text": "इसे बंद करने पर {app} के संदेश आते रहेंगे, लेकिन कमांड नहीं चलेंगे।",
+      "en": "If you turn this off, {app} messages still arrive, but commands do not run.",
+      "verdict": "pass"
+    },
+    "hi:settings.channels.pauseAll": {
+      "text": "सभी रोकें",
+      "en": "Pause all",
+      "verdict": "pass"
+    },
+    "hi:settings.channels.resumeAll": {
+      "text": "सभी फिर चालू करें",
+      "en": "Resume all",
+      "verdict": "pass"
+    },
+    "hi:settings.channels.statusOn": {
+      "text": "जुड़े हुए ऐप: {apps}",
+      "en": "Connected: {apps}",
+      "verdict": "pass"
+    },
+    "hi:settings.channels.statusOff": {
+      "text": "जुड़े नहीं हैं: {apps}",
+      "en": "Not connected: {apps}",
+      "verdict": "pass"
+    },
+    "hi:settings.channels.apps": {
+      "text": "ऐप",
+      "en": "Apps",
+      "verdict": "pass"
+    },
+    "hi:settings.channels.setup": {
+      "text": "सेट अप करें",
+      "en": "Set up",
+      "verdict": "pass"
+    },
+    "hi:settings.apps.manage": {
+      "text": "प्रबंधित करें",
+      "en": "Manage",
+      "verdict": "pass"
+    },
+    "hi:settings.channels.contacts": {
+      "text": "अनुमति वाले संपर्क और पेयरिंग अनुरोध",
+      "en": "Allowed contacts and pairing requests",
+      "verdict": "pass"
+    },
+    "hi:settings.channels.email": {
+      "text": "बॉट के लिए ईमेल",
+      "en": "Email for bots",
+      "verdict": "pass"
+    },
+    "hi:settings.channels.signalCheck": {
+      "text": "Signal की सेटिंग देखें",
+      "en": "Check Signal settings",
+      "verdict": "pass"
+    },
+    "hi:settings.apps.accountTotal": {
+      "text": "जुड़े खाते: {apps} ऐप में {accounts}",
+      "en": "Connected accounts: {accounts} in {apps} apps",
+      "verdict": "pass"
+    },
+    "hi:settings.apps.catalogTotal": {
+      "text": "{count} ऐप",
+      "en": "{count} apps",
+      "verdict": "pass"
+    },
+    "hi:settings.apps.search": {
+      "text": "ऐप का नाम खोजें या बताएं कि आपको क्या चाहिए",
+      "en": "Search apps by name, or say what you need",
+      "verdict": "pass"
+    },
+    "hi:settings.apps.browse": {
+      "text": "सभी ऐप A से Z तक देखें",
+      "en": "Browse all apps, A to Z",
+      "verdict": "pass"
+    },
+    "ja:settings.devices.tile.stays.title": {
+      "text": "データはこのコンピューターに残ります",
+      "en": "Nothing moves away",
+      "verdict": "pass"
+    },
+    "ja:settings.devices.tile.stays.body": {
+      "text": "スマートフォンではチャットを表示できます。作業とファイルはこのコンピューターに残ります。",
+      "en": "The phone shows your chats. The work and files stay on this computer.",
+      "verdict": "pass"
+    },
+    "ja:settings.devices.laptop.openBody": {
+      "text": "Chrome、Edge などのブラウザーを使えます。",
+      "en": "Chrome, Edge or any other browser.",
+      "verdict": "pass"
+    },
+    "ja:settings.devices.laptop.code": {
+      "text": "このコンピューターでコードを表示",
+      "en": "Show the code on this computer",
+      "verdict": "pass"
+    },
+    "ja:settings.devices.phone.reachReady": {
+      "text": "このコンピューターはスマートフォンと接続できます",
+      "en": "This computer is ready for your phone",
+      "verdict": "pass"
+    },
+    "ja:settings.devices.phone.reachReadyBody": {
+      "text": "外出先から使うには、スマートフォンで同じアカウントを使って Tailscale にログインしてください。",
+      "en": "For access away from home, sign in to Tailscale on your phone with the same account.",
+      "verdict": "pass"
+    },
+    "ja:settings.devices.connectionDetails": {
+      "text": "接続の詳細",
+      "en": "Details of the connection",
+      "verdict": "pass"
+    },
+    "ja:settings.calls.dictation": {
+      "text": "音声入力とボイスメモ",
+      "en": "Dictation and voice notes",
+      "verdict": "pass"
+    },
+    "ja:settings.calls.speed": {
+      "text": "読み上げ速度",
+      "en": "Speaking speed",
+      "verdict": "pass"
+    },
+    "ja:settings.calls.slower": {
+      "text": "ゆっくり",
+      "en": "Slower",
+      "verdict": "pass"
+    },
+    "ja:settings.calls.normal": {
+      "text": "標準",
+      "en": "Normal",
+      "verdict": "pass"
+    },
+    "ja:settings.calls.faster": {
+      "text": "速い",
+      "en": "Faster",
+      "verdict": "pass"
+    },
+    "ja:settings.calls.readAloud": {
+      "text": "読み上げ",
+      "en": "Read aloud",
+      "verdict": "pass"
+    },
+    "ja:settings.calls.botVoice": {
+      "text": "各ボットの声",
+      "en": "Each bot’s voice",
+      "verdict": "pass"
+    },
+    "ja:settings.calls.botVoiceBody": {
+      "text": "ボットを選び、「音声と通知」を開いてください。",
+      "en": "Choose a bot, then open Voice and alerts.",
+      "verdict": "pass"
+    },
+    "ja:settings.calls.statusReady": {
+      "text": "音声入力と読み上げは設定済みです。",
+      "en": "Dictation and read aloud are set up.",
+      "verdict": "pass"
+    },
+    "ja:settings.calls.statusPartial": {
+      "text": "下の音声入力と読み上げの設定を確認してください。",
+      "en": "Check dictation and read aloud below.",
+      "verdict": "pass"
+    },
+    "ja:settings.calls.withBots": {
+      "text": "ボットとの通話",
+      "en": "Calls with your bots",
+      "verdict": "pass"
+    },
+    "ja:settings.calls.history": {
+      "text": "通話履歴",
+      "en": "Past calls",
+      "verdict": "pass"
+    },
+    "ja:settings.calls.transcriptionKey": {
+      "text": "自分の文字起こしキー",
+      "en": "Your own transcription key",
+      "verdict": "pass"
+    },
+    "ja:settings.calls.yourNumber": {
+      "text": "あなたの電話番号",
+      "en": "Your phone number",
+      "verdict": "pass"
+    },
+    "ja:settings.channels.remoteTitle": {
+      "text": "メッセージアプリからの遠隔操作",
+      "en": "Remote control from messaging apps",
+      "verdict": "pass"
+    },
+    "ja:settings.channels.remoteAll": {
+      "text": "すべてのアプリからの遠隔操作",
+      "en": "Remote control from every app",
+      "verdict": "pass"
+    },
+    "ja:settings.channels.remoteApp": {
+      "text": "{app} からボットを操作できます",
+      "en": "{app} may control your bots",
+      "verdict": "pass"
+    },
+    "ja:settings.channels.remoteOff": {
+      "text": "オフにしても {app} のメッセージは届きますが、コマンドは実行されません。",
+      "en": "If you turn this off, {app} messages still arrive, but commands do not run.",
+      "verdict": "pass"
+    },
+    "ja:settings.channels.pauseAll": {
+      "text": "すべて一時停止",
+      "en": "Pause all",
+      "verdict": "pass"
+    },
+    "ja:settings.channels.resumeAll": {
+      "text": "すべて再開",
+      "en": "Resume all",
+      "verdict": "pass"
+    },
+    "ja:settings.channels.statusOn": {
+      "text": "接続済みのアプリ：{apps}",
+      "en": "Connected: {apps}",
+      "verdict": "pass"
+    },
+    "ja:settings.channels.statusOff": {
+      "text": "未接続のアプリ：{apps}",
+      "en": "Not connected: {apps}",
+      "verdict": "pass"
+    },
+    "ja:settings.channels.apps": {
+      "text": "アプリ",
+      "en": "Apps",
+      "verdict": "pass"
+    },
+    "ja:settings.channels.setup": {
+      "text": "設定する",
+      "en": "Set up",
+      "verdict": "pass"
+    },
+    "ja:settings.apps.manage": {
+      "text": "管理する",
+      "en": "Manage",
+      "verdict": "pass"
+    },
+    "ja:settings.channels.contacts": {
+      "text": "許可した連絡先とペアリングのリクエスト",
+      "en": "Allowed contacts and pairing requests",
+      "verdict": "pass"
+    },
+    "ja:settings.channels.email": {
+      "text": "ボット用メール",
+      "en": "Email for bots",
+      "verdict": "pass"
+    },
+    "ja:settings.channels.signalCheck": {
+      "text": "Signal の設定を確認してください",
+      "en": "Check Signal settings",
+      "verdict": "pass"
+    },
+    "ja:settings.apps.accountTotal": {
+      "text": "接続済みのアカウント：{apps} 個のアプリで {accounts} 件",
+      "en": "Connected accounts: {accounts} in {apps} apps",
+      "verdict": "pass"
+    },
+    "ja:settings.apps.catalogTotal": {
+      "text": "{count} 個のアプリ",
+      "en": "{count} apps",
+      "verdict": "pass"
+    },
+    "ja:settings.apps.search": {
+      "text": "アプリ名や必要なことから検索",
+      "en": "Search apps by name, or say what you need",
+      "verdict": "pass"
+    },
+    "ja:settings.apps.browse": {
+      "text": "すべてのアプリを名前順に見る",
+      "en": "Browse all apps, A to Z",
+      "verdict": "pass"
+    },
+    "pt-br:settings.devices.tile.stays.title": {
+      "text": "Tudo fica neste computador",
+      "en": "Nothing moves away",
+      "verdict": "pass"
+    },
+    "pt-br:settings.devices.tile.stays.body": {
+      "text": "O celular mostra suas conversas. O trabalho e os arquivos ficam neste computador.",
+      "en": "The phone shows your chats. The work and files stay on this computer.",
+      "verdict": "pass"
+    },
+    "pt-br:settings.devices.laptop.openBody": {
+      "text": "Chrome, Edge ou qualquer outro navegador.",
+      "en": "Chrome, Edge or any other browser.",
+      "verdict": "pass"
+    },
+    "pt-br:settings.devices.laptop.code": {
+      "text": "Mostrar o código neste computador",
+      "en": "Show the code on this computer",
+      "verdict": "pass"
+    },
+    "pt-br:settings.devices.phone.reachReady": {
+      "text": "Este computador está pronto para o seu celular",
+      "en": "This computer is ready for your phone",
+      "verdict": "pass"
+    },
+    "pt-br:settings.devices.phone.reachReadyBody": {
+      "text": "Para acessar fora de casa, entre no Tailscale no celular com a mesma conta.",
+      "en": "For access away from home, sign in to Tailscale on your phone with the same account.",
+      "verdict": "pass"
+    },
+    "pt-br:settings.devices.connectionDetails": {
+      "text": "Detalhes da conexão",
+      "en": "Details of the connection",
+      "verdict": "pass"
+    },
+    "pt-br:settings.calls.dictation": {
+      "text": "Ditado e notas de voz",
+      "en": "Dictation and voice notes",
+      "verdict": "pass"
+    },
+    "pt-br:settings.calls.speed": {
+      "text": "Velocidade da fala",
+      "en": "Speaking speed",
+      "verdict": "pass"
+    },
+    "pt-br:settings.calls.slower": {
+      "text": "Mais lenta",
+      "en": "Slower",
+      "verdict": "pass"
+    },
+    "pt-br:settings.calls.normal": {
+      "text": "Padrão",
+      "en": "Normal",
+      "verdict": "pass"
+    },
+    "pt-br:settings.calls.faster": {
+      "text": "Mais rápida",
+      "en": "Faster",
+      "verdict": "pass"
+    },
+    "pt-br:settings.calls.readAloud": {
+      "text": "Ler em voz alta",
+      "en": "Read aloud",
+      "verdict": "pass"
+    },
+    "pt-br:settings.calls.botVoice": {
+      "text": "A voz de cada bot",
+      "en": "Each bot’s voice",
+      "verdict": "pass"
+    },
+    "pt-br:settings.calls.botVoiceBody": {
+      "text": "Escolha um bot e abra Voz e alertas.",
+      "en": "Choose a bot, then open Voice and alerts.",
+      "verdict": "pass"
+    },
+    "pt-br:settings.calls.statusReady": {
+      "text": "O ditado e a leitura em voz alta estão configurados.",
+      "en": "Dictation and read aloud are set up.",
+      "verdict": "pass"
+    },
+    "pt-br:settings.calls.statusPartial": {
+      "text": "Confira abaixo o ditado e a leitura em voz alta.",
+      "en": "Check dictation and read aloud below.",
+      "verdict": "pass"
+    },
+    "pt-br:settings.calls.withBots": {
+      "text": "Chamadas com seus bots",
+      "en": "Calls with your bots",
+      "verdict": "pass"
+    },
+    "pt-br:settings.calls.history": {
+      "text": "Chamadas anteriores",
+      "en": "Past calls",
+      "verdict": "pass"
+    },
+    "pt-br:settings.calls.transcriptionKey": {
+      "text": "Sua própria chave de transcrição",
+      "en": "Your own transcription key",
+      "verdict": "pass"
+    },
+    "pt-br:settings.calls.yourNumber": {
+      "text": "Seu número de telefone",
+      "en": "Your phone number",
+      "verdict": "pass"
+    },
+    "pt-br:settings.channels.remoteTitle": {
+      "text": "Controle remoto pelos apps de mensagens",
+      "en": "Remote control from messaging apps",
+      "verdict": "pass"
+    },
+    "pt-br:settings.channels.remoteAll": {
+      "text": "Controle remoto por todos os apps",
+      "en": "Remote control from every app",
+      "verdict": "pass"
+    },
+    "pt-br:settings.channels.remoteApp": {
+      "text": "{app} pode controlar seus bots",
+      "en": "{app} may control your bots",
+      "verdict": "pass"
+    },
+    "pt-br:settings.channels.remoteOff": {
+      "text": "Se você desligar esta opção, as mensagens do {app} continuam chegando, mas os comandos não são executados.",
+      "en": "If you turn this off, {app} messages still arrive, but commands do not run.",
+      "verdict": "pass"
+    },
+    "pt-br:settings.channels.pauseAll": {
+      "text": "Pausar todos",
+      "en": "Pause all",
+      "verdict": "pass"
+    },
+    "pt-br:settings.channels.resumeAll": {
+      "text": "Retomar todos",
+      "en": "Resume all",
+      "verdict": "pass"
+    },
+    "pt-br:settings.channels.statusOn": {
+      "text": "Apps conectados: {apps}",
+      "en": "Connected: {apps}",
+      "verdict": "pass"
+    },
+    "pt-br:settings.channels.statusOff": {
+      "text": "Apps não conectados: {apps}",
+      "en": "Not connected: {apps}",
+      "verdict": "pass"
+    },
+    "pt-br:settings.channels.apps": {
+      "text": "Apps",
+      "en": "Apps",
+      "verdict": "pass"
+    },
+    "pt-br:settings.channels.setup": {
+      "text": "Configurar",
+      "en": "Set up",
+      "verdict": "pass"
+    },
+    "pt-br:settings.apps.manage": {
+      "text": "Gerenciar",
+      "en": "Manage",
+      "verdict": "pass"
+    },
+    "pt-br:settings.channels.contacts": {
+      "text": "Contatos permitidos e pedidos de pareamento",
+      "en": "Allowed contacts and pairing requests",
+      "verdict": "pass"
+    },
+    "pt-br:settings.channels.email": {
+      "text": "E-mail para bots",
+      "en": "Email for bots",
+      "verdict": "pass"
+    },
+    "pt-br:settings.channels.signalCheck": {
+      "text": "Confira as configurações do Signal",
+      "en": "Check Signal settings",
+      "verdict": "pass"
+    },
+    "pt-br:settings.apps.accountTotal": {
+      "text": "Contas conectadas: {accounts} em {apps} apps",
+      "en": "Connected accounts: {accounts} in {apps} apps",
+      "verdict": "pass"
+    },
+    "pt-br:settings.apps.catalogTotal": {
+      "text": "{count} apps",
+      "en": "{count} apps",
+      "verdict": "pass"
+    },
+    "pt-br:settings.apps.search": {
+      "text": "Busque apps pelo nome ou diga do que precisa",
+      "en": "Search apps by name, or say what you need",
+      "verdict": "pass"
+    },
+    "pt-br:settings.apps.browse": {
+      "text": "Ver todos os apps de A a Z",
+      "en": "Browse all apps, A to Z",
+      "verdict": "pass"
+    },
+    "zh:settings.devices.tile.stays.title": {
+      "text": "所有内容都留在这台电脑上",
+      "en": "Nothing moves away",
+      "verdict": "pass"
+    },
+    "zh:settings.devices.tile.stays.body": {
+      "text": "手机上可以看到聊天。工作和文件仍留在这台电脑上。",
+      "en": "The phone shows your chats. The work and files stay on this computer.",
+      "verdict": "pass"
+    },
+    "zh:settings.devices.laptop.openBody": {
+      "text": "可以使用 Chrome、Edge 或其他浏览器。",
+      "en": "Chrome, Edge or any other browser.",
+      "verdict": "pass"
+    },
+    "zh:settings.devices.laptop.code": {
+      "text": "在这台电脑上显示代码",
+      "en": "Show the code on this computer",
+      "verdict": "pass"
+    },
+    "zh:settings.devices.phone.reachReady": {
+      "text": "这台电脑已准备好连接你的手机",
+      "en": "This computer is ready for your phone",
+      "verdict": "pass"
+    },
+    "zh:settings.devices.phone.reachReadyBody": {
+      "text": "要在外使用，请在手机上用同一个账号登录 Tailscale。",
+      "en": "For access away from home, sign in to Tailscale on your phone with the same account.",
+      "verdict": "pass"
+    },
+    "zh:settings.devices.connectionDetails": {
+      "text": "连接详情",
+      "en": "Details of the connection",
+      "verdict": "pass"
+    },
+    "zh:settings.calls.dictation": {
+      "text": "听写和语音消息",
+      "en": "Dictation and voice notes",
+      "verdict": "pass"
+    },
+    "zh:settings.calls.speed": {
+      "text": "朗读速度",
+      "en": "Speaking speed",
+      "verdict": "pass"
+    },
+    "zh:settings.calls.slower": {
+      "text": "较慢",
+      "en": "Slower",
+      "verdict": "pass"
+    },
+    "zh:settings.calls.normal": {
+      "text": "正常",
+      "en": "Normal",
+      "verdict": "pass"
+    },
+    "zh:settings.calls.faster": {
+      "text": "较快",
+      "en": "Faster",
+      "verdict": "pass"
+    },
+    "zh:settings.calls.readAloud": {
+      "text": "朗读",
+      "en": "Read aloud",
+      "verdict": "pass"
+    },
+    "zh:settings.calls.botVoice": {
+      "text": "每个机器人的声音",
+      "en": "Each bot’s voice",
+      "verdict": "pass"
+    },
+    "zh:settings.calls.botVoiceBody": {
+      "text": "选择一个机器人，然后打开“语音和提醒”。",
+      "en": "Choose a bot, then open Voice and alerts.",
+      "verdict": "pass"
+    },
+    "zh:settings.calls.statusReady": {
+      "text": "听写和朗读已设置。",
+      "en": "Dictation and read aloud are set up.",
+      "verdict": "pass"
+    },
+    "zh:settings.calls.statusPartial": {
+      "text": "请在下方查看听写和朗读设置。",
+      "en": "Check dictation and read aloud below.",
+      "verdict": "pass"
+    },
+    "zh:settings.calls.withBots": {
+      "text": "与机器人的通话",
+      "en": "Calls with your bots",
+      "verdict": "pass"
+    },
+    "zh:settings.calls.history": {
+      "text": "以往通话",
+      "en": "Past calls",
+      "verdict": "pass"
+    },
+    "zh:settings.calls.transcriptionKey": {
+      "text": "你自己的转写密钥",
+      "en": "Your own transcription key",
+      "verdict": "pass"
+    },
+    "zh:settings.calls.yourNumber": {
+      "text": "你的电话号码",
+      "en": "Your phone number",
+      "verdict": "pass"
+    },
+    "zh:settings.channels.remoteTitle": {
+      "text": "通过消息应用远程控制",
+      "en": "Remote control from messaging apps",
+      "verdict": "pass"
+    },
+    "zh:settings.channels.remoteAll": {
+      "text": "通过所有应用远程控制",
+      "en": "Remote control from every app",
+      "verdict": "pass"
+    },
+    "zh:settings.channels.remoteApp": {
+      "text": "{app} 可以控制你的机器人",
+      "en": "{app} may control your bots",
+      "verdict": "pass"
+    },
+    "zh:settings.channels.remoteOff": {
+      "text": "关闭后，仍会收到 {app} 的消息，但不会执行命令。",
+      "en": "If you turn this off, {app} messages still arrive, but commands do not run.",
+      "verdict": "pass"
+    },
+    "zh:settings.channels.pauseAll": {
+      "text": "暂停全部",
+      "en": "Pause all",
+      "verdict": "pass"
+    },
+    "zh:settings.channels.resumeAll": {
+      "text": "恢复全部",
+      "en": "Resume all",
+      "verdict": "pass"
+    },
+    "zh:settings.channels.statusOn": {
+      "text": "已连接：{apps}",
+      "en": "Connected: {apps}",
+      "verdict": "pass"
+    },
+    "zh:settings.channels.statusOff": {
+      "text": "未连接：{apps}",
+      "en": "Not connected: {apps}",
+      "verdict": "pass"
+    },
+    "zh:settings.channels.apps": {
+      "text": "应用",
+      "en": "Apps",
+      "verdict": "pass"
+    },
+    "zh:settings.channels.setup": {
+      "text": "设置",
+      "en": "Set up",
+      "verdict": "pass"
+    },
+    "zh:settings.apps.manage": {
+      "text": "管理",
+      "en": "Manage",
+      "verdict": "pass"
+    },
+    "zh:settings.channels.contacts": {
+      "text": "允许的联系人和配对请求",
+      "en": "Allowed contacts and pairing requests",
+      "verdict": "pass"
+    },
+    "zh:settings.channels.email": {
+      "text": "机器人邮件",
+      "en": "Email for bots",
+      "verdict": "pass"
+    },
+    "zh:settings.channels.signalCheck": {
+      "text": "检查 Signal 设置",
+      "en": "Check Signal settings",
+      "verdict": "pass"
+    },
+    "zh:settings.apps.accountTotal": {
+      "text": "已连接的账号：{apps} 个应用中共有 {accounts} 个",
+      "en": "Connected accounts: {accounts} in {apps} apps",
+      "verdict": "pass"
+    },
+    "zh:settings.apps.catalogTotal": {
+      "text": "{count} 个应用",
+      "en": "{count} apps",
+      "verdict": "pass"
+    },
+    "zh:settings.apps.search": {
+      "text": "按名称搜索应用，或说出你的需求",
+      "en": "Search apps by name, or say what you need",
+      "verdict": "pass"
+    },
+    "zh:settings.apps.browse": {
+      "text": "按名称浏览所有应用",
+      "en": "Browse all apps, A to Z",
+      "verdict": "pass"
+    }
+  },
+  "files": {}
+}

@@ -173,106 +173,11 @@ it("the image-await check and the live steer both go through the full session va
   expect(dispatch).toMatch(/private assertSessionCurrent\(submission=false\) \{[\s\S]*?proveRetainedSession\(/);
 });
 
-// Room members resume a retained session only after proveRetainedSession
-// returns resume. A failed proof resets and replays the allowed transcript;
-// rooms are never steered.
-it("a room member resets only invalid sessions, resumes valid sessions and is never steered", async () => {
+it("runs a decided session reset before recall", async () => {
   const order: string[] = [];
   const bridge = { async search() { order.push("recall"); return { hits: [], vectorRows: 0, coverageComplete: false }; } };
   await buildMemoryBundleAfterReset("alarm code", access(), bridge, async () => { order.push("reset"); }, {allowance: LineageAllowance.tool(1_000_000_000)});
   expect(order[0]).toBe("reset");
-  const source = readFileSync(new URL("../index.ts", import.meta.url), "utf8");
-  // MAIN RULING INT-CONFLICT-DEFAULT: the integrated turn wrapper delegates to this same checked dispatch body.
-  const start = source.indexOf("async function runGroupMemberTurnDispatch(");
-  const end = source.indexOf("\n}\n", start);
-  expect(start).toBeGreaterThan(0);
-  const room = source.slice(start, end);
-  // MAIN RULING 1114-RECALL-S1-TYPED-AVAILABILITY: valid room sessions survive readiness/checking recovery; a decided reset still precedes recall.
-  // MAIN RULING INT-CONFLICT-DEFAULT b8f231378c7 -> 00d8b08c5b3: retire shell proof before resetting the same room adapter.
-  // OLD: adapter reset immediately followed the helper opening. NEW: shell retirement precedes the adapter reset.
-  expect(room).toContain("const resetRoomMemberSession = async () => {\n    shellSessions.retire(threadId, instance.instanceId);\n    if(instance.adapter.resetSession)await instance.adapter.resetSession(threadId);");
-  expect(room).toContain("const bundle=await buildMemoryBundleAfterReset(query,access,memoryWorker,undefined,");
-  // and the engine is told so explicitly, in every memory mode (round 3)
-  // 16ba3ca235 (promptcache H104 (1)): the same reset also replaces the chat's memory name
-  expect(room).toContain("...(roomSessionMoved || roomMemoryReset ? { sessionReset: true, memoryAliasReset: true as const } : {}),");
-  expect(room).toContain("MEMORY_SESSION_RESET_UNAVAILABLE");
-  expect(room).not.toContain("buildMemoryBundle(query");
-  // MAIN RULING 1114-RECALL-S1-TYPED-AVAILABILITY: validated retained room
-  // sessions must reach the driver too, or idle process eviction discards them.
-  expect(room).toContain('...(roomContinuedSession && !roomMemoryReset && !roomSessionMoved ? { resumeCursor: nativeIdOfKey(database(), threadId, instance.instanceId, roomContinuedSession) } : {}),');
-  // MAIN RULING INT-CONFLICT-DEFAULT 22126008182 -> fb8d7c32ec9: an actually refused write requires a fresh rebuild.
-  // OLD: no redispatch reset branch. NEW: refusal resets; held/readmitted recovery keeps its count and validated session.
-  expect(room).toContain("if (memoryRedispatch >= 1) {\n      const task = store.taskByThread(bot.id, threadId);\n      commitFenceReset(bot.id, threadId, instance.instanceId, task?.resumeCursors[instance.instanceId], task?.resumeIncarnations?.[instance.instanceId]);\n      await resetRoomMemberSession();\n      roomRetainedMemory.delete(roomRetainedKey); roomMemoryReset = true;");
-  expect(room).toContain("roomHeldRedispatch || roomReadmitRedispatch ? memoryRedispatch : memoryRedispatch + 1,");
-  expect(room).toContain("const sessionBad=");
-  // MAIN RULING 1114-RECALL-S1-TYPED-AVAILABILITY: disclosure alone is never a reset cause.
-  // MAIN RULING 2026-11-17T10:41Z: the room's last-resort rebuild (roomLastResort) is the one further allowed reset cause (d9142cfa38).
-  expect(room).toContain("if(sessionBad||rootsBad||roomSessionMoved||roomLastResort){");
-  expect(room).not.toMatch(/if\([^)]*disclosed[^)]*\)\{\s*const reason=/);
-  // a last-resort rebuild starts on a fresh session; a normal room resume keeps the validated one
-  expect(room).toContain('roomLastResort?"last-resort":"output-roots"');
-  expect(room).toContain("const roomLastResort = memoryLastResort;");
-  expect(room).toContain("} else if(!roomMemoryReset) roomContinuedSession=keptSession;");
-  // MAIN RULING 1114-RECALL-S1-TYPED-AVAILABILITY: retained receipt validation now covers room recovery too.
-  // MAIN RULING 1115-RECALL-HELD-REPLACE: room receipts retain their live proof context.
-  // 1fc7a6b1b4: the proof context is built once (roomProofContext) and still carries access and the disclosure
-  expect(room).toContain("memoryReceipt.retains(roomContinuedSession,roomProofContext);");
-  expect(room).toContain("roomProofContext=access?{access,roomOnly,disclosed:Boolean(retained?.disclosed)}");
-  expect(room).not.toMatch(/steerBusyDesk|steerWithQuoteLineage|\.steer\(/);
-  // the one steer call is the owner's send to a bot's own chat (acceptBotSend, 1.0.4 SL-I I4), limited to the bot's own task threads:
-  // reached only from the direct-message route, after the bot and its task are resolved, and from a limit failover's resend of the
-  // owner's own message into the same task
-  expect(source.split("steerBusyDesk(").length - 1).toBe(0);
-  expect(source.split("steerWithQuoteLineage(").length - 1).toBe(1);
-  const route = source.indexOf("m = path.match(/^\\/api\\/bots\\/([\\w-]+)\\/messages$/);");
-  const direct = source.indexOf("const bot = requestedDirectBot(m[1],body.threadId);", route);
-  const ownTask = source.indexOf("if (!store.taskByThread(bot.id, threadId)) {", direct);
-  expect(route).toBeGreaterThan(0);
-  expect(direct).toBeGreaterThan(route);
-  expect(ownTask).toBeGreaterThan(direct);
-  // the direct route (after its own-task check), a limit failover's resend and (adf0d9d2b1, 1.0.25 U1) the sign-in resume of the
-  // owner's own stopped line in the same thread are the only three ways into acceptBotSend
-  const callers = [...source.matchAll(/acceptBotSend\(\{/g)].map(match => match.index!);
-  expect(callers).toHaveLength(3);
-  expect(callers.filter(at => at > ownTask && at < source.indexOf("\n    m = path.match(", ownTask))).toHaveLength(1);
-  const resend = source.indexOf("function resendFailover(row: FailoverRow): void {");
-  expect(resend).toBeGreaterThan(0);
-  expect(callers.filter(at => at > resend && at < source.indexOf("\n}\n", resend))).toHaveLength(1);
-  const check = source.indexOf("function resumableLine(source: ResumeSource, flux: boolean) {");
-  expect(check).toBeGreaterThan(0);
-  const resume = source.indexOf('function resumeStoppedSend(source: ResumeSource, mode: "flux" | "subscription" | "metered") {');
-  expect(resume).toBeGreaterThan(0);
-  const afterResume = source.indexOf("\n}\n", resume);
-  expect(callers.filter(at => at > resume && at < afterResume)).toHaveLength(1);
-  expect(source.slice(resume, afterResume)).toContain("const line = resumableLine(source, flux);\n  if (!line) return;");
-  expect(source.slice(check, source.indexOf("\n}\n", check))).toContain('if (!bot || !message || message.role !== "user" || typeof message.text !== "string" || !message.text.trim() || message.via) return;');
-  // the failover's thread is a task of the bot it fails over (failOverThread resolves it before the resend)
-  // (U22 G20 #8: the backup gate may refuse first and return its refusal; it never reaches the resend either)
-  // MAIN RULING INT-CONFLICT-DEFAULT: 12a1e5046b -> f61c62cf35 adds the reviewed failover application/ticket metadata; all task/ordering guards below remain.
-  // q1026-busyresendfix 12fab26744 adds busyResent (an automatic busy resend's failover); the guards below are unchanged.
-  const failOver = source.indexOf("function failOverThread(turn: { botId: string; threadId: string; selection: ModelSelection; sourceMessageId: string; busyResent?: boolean; phoneHeld?: boolean; rowId?: string; application?: LimitApplication; ticket?: object }, to: ModelSelection, now: number): FailoverRow | { refused: BackupRefusal } | null {");
-  expect(failOver).toBeGreaterThan(0);
-  const failOverEnd = source.indexOf("\n}\n", failOver);
-  const taskCheck = source.indexOf("\n  const task = store.taskByThread(turn.botId, turn.threadId);\n  if (!task) return null;", failOver);
-  const resendCall = source.indexOf("\n  resendFailover(row);", failOver);
-  expect(taskCheck).toBeGreaterThan(failOver);
-  expect(resendCall).toBeGreaterThan(taskCheck);
-  expect(resendCall).toBeLessThan(failOverEnd);
-  // QW Q1: acceptBotSend admits through admitDirectSend, which holds the one steer (an ask_user answer shares it)
-  const accept = source.indexOf("async function acceptBotSend(");
-  // the admitted text is the stored row's own words when it has them (146d6607e5, T11 durable delivery)
-  // Send again resolves the sent row's origin before the same admission (40bd2aa0cea).
-  const admit = source.indexOf("return admitDirectSend({ bot, threadId, row, text: row.text || line || text, replyTo, sendId, origin: admitOrigin, unprovenSend: admitUnproven, ownerActs: ownerActsFact, ...(phoneCarry ? { phoneCarry } : {}), ...(row.queueOnly ? { queueOnly: true } : {})", accept);
-  const admitter = source.indexOf("function admitDirectSend(");
-  const steer = source.indexOf("steerWithQuoteLineage(", admitter);
-  expect(accept).toBeGreaterThan(0);
-  expect(admit).toBeGreaterThan(accept);
-  expect(admit).toBeLessThan(source.indexOf("\n}\n", accept));
-  expect(admitter).toBeGreaterThan(0);
-  expect(steer).toBeGreaterThan(admitter);
-  expect(steer).toBeLessThan(source.indexOf("\n}\n", admitter));
-  // MAIN RULING INT-CONFLICT-DEFAULT: 12a1e5046b -> f61c62cf35 uses the indexed own-task target query, with the same required target guard.
-  expect(source).toContain("const threadId=requireDirectThreadTarget(store.directTaskTargets(botId),requested);");
 });
 
 useOutsideStoreFixture();

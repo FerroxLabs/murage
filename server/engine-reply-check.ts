@@ -15,6 +15,7 @@ import { redactSecretsForSink } from "./redact.ts";
 import { DATA_DIR } from "./config.ts";
 import { environmentProbeProgram } from "./env-path.ts";
 import { execCliSync } from "./procs.ts";
+import { loadExclusionAddon } from "./engine-exclusion.ts";
 import { windowsFolder, windowsWhoamiPath } from "./windows-token-elevation.ts";
 import { ENGINE_REPLY_PROMPT } from "./drivers/cli-memory-learning.ts";
 import { CLAUDE_MANAGED_MCP_CONFLICT } from "./drivers/claude-guards.ts";
@@ -108,12 +109,19 @@ export const engineCheckHost = {
   icacls: (args: string[]): string => execFileSync(win32.join(windowsFolder(), "System32", "icacls.exe"), [...args], { encoding: "utf8", windowsHide: true, timeout: 15_000 }),
   /** A folder's DACL by SID (`icacls /save`), null when it cannot be read. */
   aclSddl: (folder: string): string | null => savedAcl(folder),
-  /** The owner SID of a folder on Windows (null when it cannot be read). The path travels in the environment, never in a command string. */
+  /** The owner SID of a folder on Windows (null when it cannot be read). The path travels in the environment, never in a command string.
+   *  Murage's own Windows module answers it. Only a source checkout without that module starts Windows PowerShell, and asks through .NET, not
+   *  Get-Acl: a Murage started from PowerShell 7 hands on that version's modules, which Windows PowerShell cannot load. */
   owner: (folder: string): string | null => {
     try {
+      const native = loadExclusionAddon();
+      if (native?.fileOwnerSid) {
+        const sid = native.fileOwnerSid(folder);
+        return sid && /^S-1-[0-9-]+$/.test(sid) ? sid : null;
+      }
       const executable = environmentProbeProgram("powershell.exe", "win32");
       if (!executable) return null;
-      const result = execCliSync(executable, ["-NoProfile", "-NonInteractive", "-Command", "(Get-Acl -LiteralPath $env:MURAGE_CHECK_PATH).GetOwner([System.Security.Principal.SecurityIdentifier]).Value"],
+      const result = execCliSync(executable, ["-NoProfile", "-NonInteractive", "-Command", "[System.IO.Directory]::GetAccessControl($env:MURAGE_CHECK_PATH).GetOwner([System.Security.Principal.SecurityIdentifier]).Value"],
         withHideInherit({ windowsHide: true, timeout: 20_000, maxBuffer: 1024 * 1024, env: { ...process.env, MURAGE_CHECK_PATH: folder } }));
       if (result.error || result.status !== 0) return null;
       const out = result.stdout.toString("utf8").trim();
@@ -250,7 +258,8 @@ export function sddlWritersOutside(text: string | null, allowed: readonly string
     const ace = body!.split(";");
     if (ace.length !== 6 || (ace[0] !== "A" && ace[0] !== "D")) { outside.push(`unreadable entry: ${body!.slice(0, 80)}`); continue; }
     if (ace[0] === "D") continue;
-    const who = ace[5] === "SY" ? "S-1-5-18" : ace[5]!.toUpperCase();
+    // Windows writes the computer's own built-in Administrator as LA, never as the SID whoami gives that person (RID 500).
+    const who = ace[5] === "SY" ? "S-1-5-18" : ace[5] === "LA" && /^S-1-5-21-\d+-\d+-\d+-500$/i.test(user) ? user.toUpperCase() : ace[5]!.toUpperCase();
     if (who === user.toUpperCase() && ace[2] && !/^0x0+$/i.test(ace[2])) granted = true; // an empty mask grants nothing
     if (sddlWrites(ace[2]!) && !known.has(who)) outside.push(who);
   }

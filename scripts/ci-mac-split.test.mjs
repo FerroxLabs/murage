@@ -194,10 +194,17 @@ it('every planned mac-full shard fits the 45-minute cap, files added since the p
 it('ubuntu and Windows keep the full gate in per-change CI, and the release gate expects the Mac shards ci.yml runs', () => {
   const vitest = workflow('ci.yml').jobs.vitest;
   const step = vitest.steps.find(s => s.name === 'Run Vitest shard');
+  const standardUser = vitest.steps.find(s => s.name === 'Round trip as a standard Windows user');
+  const hookCanon = 'server/hook-canon-windows.test.ts';
+  expect(standardUser.if).toBe("${{ !cancelled() && matrix.os == 'windows-latest' && matrix.vitest_shard == 1 }}");
+  expect(standardUser.run).toContain('scripts\\ci-windows-standard-user.ps1');
+  const launcher = readFileSync(join(ROOT, 'scripts/ci-windows-standard-user.ps1'), 'utf8');
+  expect(launcher).toContain(`$hookCanon = '${hookCanon}'`);
+  expect(launcher).toContain('$files += $hookCanon');
   for (const [runner, os] of [['ubuntu-24.04', 'linux'], ['windows-latest', 'windows']]) {
     const count = countFor(step.env.SHARD, runner);
     const files = Array.from({ length: count }, (_, i) => select(listOptions(step.run, { os, SHARD: `${i + 1}/${count}` })).files).flat().sort();
-    expect(files).toEqual(select({ tier: 'gate', os, skip: SKIPS }).files);
+    expect(files).toEqual(select({ tier: 'gate', os, skip: [...SKIPS, hookCanon] }).files);
   }
   expect(VITEST_SHARDS['macos-latest']).toBe(perChangeMacShards().length);
 });

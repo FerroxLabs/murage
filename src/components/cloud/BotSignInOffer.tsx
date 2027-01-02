@@ -4,6 +4,7 @@
 // (it holds the pairing), through the same per-bot vendor sign-in the Connect panel uses. No token is ever copied.
 import { t } from "@/lib/i18n";
 import { Notice } from "../ui/Notice";
+import { defaultSelectionId } from "../../../shared/model-selection.ts";
 import { Suspense, lazy, useCallback, useEffect, useState, type ReactNode } from "react";
 
 import { BROWSER_SIGNIN_ENGINES, CREATE_STEP_SKIP, FUIGO_SLOW_AFTER_MS, fuigoReadyLines, ownSignInNeeded, signInOfferHere, type HomeBot, OFFER_DISMISS, botOfferButton, createStepBody, createStepButton, createStepTitle, type CreateStep } from "@/lib/cloud-signin-status";
@@ -30,7 +31,7 @@ export const browserSignInHere = (engine: string, env: { homePage: boolean; brid
   env.homePage && !env.bridge && BROWSER_SIGNIN_ENGINES.includes(engine);
 
 /** The browser's sign-in: the vendor's own flow on the home, one tab to the vendor and one paste back. Closing it ends the sign-in. */
-export function BrowserSignInDialog({ target, onClose }: { target: BrowserSignInTarget; onClose(): void }) {
+export function BrowserSignInDialog({ target, onClose, onDone }: { target: BrowserSignInTarget; onClose(): void; onDone?(): void }) {
   const homeId = typeof document === "undefined" ? "home" : (homeMeta(document).homeId ?? "home");
   // Antigravity asks first, naming the bot and the home, before any relay opens.
   const [confirmed, setConfirmed] = useState(target.engine !== "antigravityAgent");
@@ -39,7 +40,7 @@ export function BrowserSignInDialog({ target, onClose }: { target: BrowserSignIn
       <div className="max-h-full w-full max-w-lg overflow-y-auto overscroll-contain rounded-xl bg-card p-5 shadow-2xl">
         {confirmed ? (
           <Suspense fallback={<p role="status">Opening the sign-in...</p>}>
-            <EngineLoginTerminal homeId={homeId} engine={target.engine as EngineLoginEngine} action="login" bot={target.bot} onClose={onClose} />
+            <EngineLoginTerminal homeId={homeId} engine={target.engine as EngineLoginEngine} action="login" bot={target.bot} onClose={onClose} onDone={onDone} />
           </Suspense>
         ) : (
           <section aria-label="Confirm the Antigravity sign-in" className="flex flex-col gap-3">
@@ -259,7 +260,7 @@ export async function switchBotEngine(botId: string, engine: string, call: (path
   const answer = await call("/api/instances");
   const target = (answer?.instances ?? []).find((item: { driverKind?: string; enabled?: boolean; snapshot?: { state?: string }; models?: { default?: string } }) => item.driverKind === engine && item.enabled !== false && item.snapshot?.state === "available" && item.models?.default);
   if (!target) return false;
-  await call(`/api/bots/${encodeURIComponent(botId)}`, { method: "PATCH", body: JSON.stringify({ modelSelection: { instanceId: target.instanceId, model: target.models.default }, settingsScope: "defaults" }) });
+  await call(`/api/bots/${encodeURIComponent(botId)}`, { method: "PATCH", body: JSON.stringify({ modelSelection: { instanceId: target.instanceId, model: defaultSelectionId(target.models) }, settingsScope: "defaults" }) });
   return true;
 }
 

@@ -67,6 +67,15 @@ describe("setup reads the Chief's tasks by index", () => {
     expect(readSetupThreadFacts(db, "seeded")).toMatchObject({ ownerSpoke: false, hasMessages: true });
   });
 
+  it.each(["unresolved", "creditReview"])("Flux credit setup after a newer %s", reason => {
+    const { db } = seed(1);
+    const message = { id: "latest", at: HISTORY + 6, role: "bot", kind: "activity",
+      tool: { providerError: { httpStatus: 402, provider: "flux-router", fluxDecision: { action: "STOP", reason } } } } as const;
+    db.prepare("INSERT INTO messages(thread_id,id,at,role,kind,text,json) VALUES(?,?,?,?,?,?,?)")
+      .run("task0", message.id, message.at, message.role, message.kind, null, JSON.stringify(message));
+    expect([readSetupThreadFacts(db, "task0").refusal, setupThreadFacts([message]).refusal]).toEqual([null, null]);
+  });
+
   it("costs the same at 10 and 2,000 task conversations, and nothing on a repeat poll", () => {
     const results: Array<{ cold: number; warm: number; reading: unknown }> = [];
     for (const tasks of [10, 2_000]) {

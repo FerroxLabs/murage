@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, readdirSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { execFile } from "node:child_process";
@@ -79,7 +79,7 @@ describe("S5 phase 2 moved data folder", () => {
     add.run("s5-artifact", "a", "a", join(old, "workspaces", "bot-s5", "threads", "thread-s5"));
     add.run("s5-user-artifact", "b", "b", "/user/chosen-folder");
     expect(rebaseArtifactSourceRoots(db, row => cwdConstructors({ id: row.botId }, row.threadId))).toBe(1);
-    expect(db.prepare("SELECT source_root FROM artifacts WHERE id='s5-artifact'").get()?.source_root).toBe(join(DATA_DIR, "workspaces", "bot-s5", "threads", "thread-s5"));
+    expect(db.prepare("SELECT source_root FROM artifacts WHERE id='s5-artifact'").get()?.source_root).toBe(join(realpathSync.native(DATA_DIR), "workspaces", "bot-s5", "threads", "thread-s5"));
     expect(db.prepare("SELECT source_root FROM artifacts WHERE id='s5-user-artifact'").get()?.source_root).toBe("/user/chosen-folder");
     expect(rebaseArtifactSourceRoots(db, row => cwdConstructors({ id: row.botId }, row.threadId))).toBe(0);
   });

@@ -30,6 +30,16 @@ import type { UnseenFs } from "./always-ask.ts";
 import { removeTempDirSync } from "./testing/cleanup.ts";
 import { nlh0 } from "./testing/marks-nlh0.ts";
 
+// Some Windows runners have a real directory at the synthetic POSIX home.
+vi.mock("node:fs", async importOriginal => {
+  const fs = await importOriginal<typeof import("node:fs")>();
+  return { ...fs, lstatSync: (...args: Parameters<typeof fs.lstatSync>) => {
+    if (process.platform !== "win32" || !/^\/home(?:\/|$)/.test(String(args[0]))) return fs.lstatSync(...args);
+    if (args[1]?.throwIfNoEntry === false) return undefined;
+    throw Object.assign(new Error("No such fixture path"), { code: "ENOENT" });
+  } };
+});
+
 process.env.HOME = "/home/tester";
 process.env.USERPROFILE = "/home/tester";
 vi.resetModules();
@@ -430,8 +440,6 @@ describe("on disk (section 9): the exact file and folder as they are now", () =>
   const at: At = { cwd: work, home, platform: windows ? "win32" : "posix" };
 
   it("an ordinary file, or a link to one, runs", () => {
-    // MARKS r9 CODE-NEEDED: `node ./alias.mjs | head -c 3000` (a link to an ordinary file) ran at Full access on b18 (unseenScript) and
-    // now cards at Full access (fix4: rule unreadable, no unseenScript). It is listed last so the other rows still run.
     for (const cmd of ["node tool.mjs | head", "node runner.mjs", "bash ./build.sh", "source ./env.sh", "node ./alias.mjs | head -c 3000"]) runs(cmd, at);
     if (windows) asks(`cd ${quote(plain.replaceAll("\\", "/"))} && node tool.mjs`, "cd-form", at);
     else runs(`cd ${quote(plain)} && node tool.mjs`, at);

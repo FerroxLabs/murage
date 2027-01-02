@@ -157,7 +157,7 @@ describe("J4 order: snapshots, edit lines, a fresh session, a superseding open",
     expect(reload(path)).toBe(true);
     const edits = sessionEdits("t1", "i1");
     expect(edits.has(SESSION_EDITS_OVERFLOW)).toBe(true);
-    expect(edits.has(`${root}/link/f1`)).toBe(true);
+    expect(edits.has(join(root, "link", "f1"))).toBe(true);
   });
   it("J4e wrote and taint snapshots in the middle of the edits lose none", () => {
     const path = newJournal();
@@ -242,7 +242,7 @@ describe("J6 durability: an edit line is on disk when the call returns, and a fa
     edit(spelled(root, 2));
     expect(outsideReady()).toBe(false);
     expect(openOutsideTurn("t1", "i1")).toBe(false);
-    expect(sessionEdits("t1", "i1").has(`${root}/real/f2`)).toBe(true);
+    expect(sessionEdits("t1", "i1").has(join(root, "real", "f2"))).toBe(true);
   });
   it("J6e a failed snapshot after edits closes relief the same way", () => {
     const path = newJournal();
@@ -253,7 +253,7 @@ describe("J6 durability: an edit line is on disk when the call returns, and a fa
     noteSessionWrote("t1", "i1");
     expect(outsideReady()).toBe(false);
     expect(openOutsideTurn("t1", "i1")).toBe(false);
-    expect(sessionEdits("t1", "i1").has(`${root}/real/f1`)).toBe(true);
+    expect(sessionEdits("t1", "i1").has(join(root, "real", "f1"))).toBe(true);
   });
 });
 

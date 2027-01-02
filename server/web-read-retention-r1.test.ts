@@ -1,8 +1,10 @@
-import { mkdtempSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { expect, it } from 'vitest';
+import { launchVerificationServer, type VerificationServer } from '../scripts/control-murage.ts';
+import { windowsDirectoryInheritCheck } from './win-acl.ts';
 import { WebDocuments } from './web-documents.ts';
 import { WebDocumentBudget } from './web-document-budget.ts';
 import { BrowserExtensionExecutor } from './browser-extension-executor.ts';
@@ -57,3 +59,84 @@ it('startup sweeps reservations from exited readers', () => {
     finally { budget.release('new'); budget.close(); }
   } finally { removeTempDirSync(root); }
 });
+
+// Exercise the Windows choice of budget directory even on Unix, where the normal ledger ignores TMPDIR.
+const windowsBudget = `
+  import { sharedWebDocumentBudget as open } from ${JSON.stringify(new URL('./web-document-budget.ts', import.meta.url).href)};
+  export function sharedWebDocumentBudget() {
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform');
+    Object.defineProperty(process, 'platform', { ...platform, value: 'win32' });
+    try { return open(); } finally { Object.defineProperty(process, 'platform', platform); }
+  }
+`;
+it.each(['missing', 'unusable', 'both unavailable', 'shared fallback'])('server starts with a %s temporary path', async kind => {
+  const root = mkdtempSync(join(tmpdir(), 'web-budget-boot-'));
+  const parent = join(root, 'parent'), requested = join(parent, 'temp');
+  if (kind !== 'missing') writeFileSync(parent, 'keep');
+  let server: VerificationServer | undefined;
+  try {
+    const start = launchVerificationServer(process.env, undefined, { instrumentationSource: `
+      const { mkdirSync, chmodSync } = await import('node:fs');
+      const { join } = await import('node:path');
+      const data = process.env.MURAGE_DATA_DIR;
+      const folders = [data, join(data, 'run'), join(data, 'run', 'tmp')];
+      if (${kind === 'unusable' || kind === 'shared fallback'}) {
+        mkdirSync(folders[2], {recursive:true, mode:0o700});
+        if (process.platform === 'win32') {
+          const { windowsAclRestrict } = await import(${JSON.stringify(new URL('./win-acl.ts', import.meta.url).href)});
+          for (const folder of folders) if (!windowsAclRestrict(folder)) throw Error('private fixture unavailable');
+        }
+      }
+      if (process.platform !== 'win32') {
+        const { registerHooks } = await import('node:module');
+        registerHooks({ resolve(name, context, next) {
+          if (context.parentURL?.endsWith('/web-documents.ts') && name === './web-document-budget.ts')
+            return { shortCircuit: true, url: ${JSON.stringify('data:text/javascript,' + encodeURIComponent(windowsBudget))} };
+          return next(name, context);
+        }});
+      }
+      if (${kind === 'shared fallback'}) {
+        const folder = folders[2];
+        if (process.platform === 'win32') {
+          const { execFileSync } = await import('node:child_process');
+          execFileSync(join(process.env.SystemRoot, 'System32', 'icacls.exe'), [folder, '/grant', '*S-1-1-0:(OI)(CI)RX'], {windowsHide:true});
+        } else chmodSync(folder, 0o755);
+      }
+      if (${kind === 'both unavailable'}) {
+        const { writeFileSync } = await import('node:fs');
+        const run = join(process.env.MURAGE_DATA_DIR, 'run');
+        mkdirSync(run, {recursive:true, mode:0o700});
+        writeFileSync(join(run, 'tmp'), 'keep');
+      }
+      if (process.platform === 'win32' && ${kind === 'unusable' || kind === 'shared fallback'}) {
+        // Start the interpreter during setup. Startup still reads the real ACLs under its own deadline.
+        const { realpathSync } = await import('node:fs');
+        const { windowsSecurityReadSync } = await import(${JSON.stringify(new URL('./channels/signal/storage.ts', import.meta.url).href)});
+        const paths = folders.map(path => realpathSync.native(path));
+        if (windowsSecurityReadSync(paths, undefined, process.env, 'paths')?.length !== paths.length) throw Error('private fixture ACL read unavailable');
+      }
+      process.env.TEMP = process.env.TMP = process.env.TMPDIR = ${JSON.stringify(requested)};
+    ` });
+    await expect(start).resolves.toBeDefined();
+    server = await start;
+    expect((await fetch(server.info.url + '/api/health')).ok).toBe(true);
+    if (kind !== 'missing') expect(readFileSync(parent, 'utf8')).toBe('keep');
+    const fallback = join(server.info.dataDir, 'run', 'tmp');
+    if (kind === 'shared fallback') expect(readdirSync(fallback)).toEqual([]);
+    const { secret } = await (await fetch(server.info.url + '/api/desktop-secret')).json() as { secret: string };
+    const headers = { 'x-murage-surface': 'desktop', 'x-murage-surface-secret': secret };
+    const config = await (await fetch(server.info.url + '/api/config', { headers })).json() as { tempUnavailable?: boolean };
+    expect(config.tempUnavailable).toBe(kind === 'shared fallback' || kind === 'both unavailable' ? true : undefined);
+    if (kind === 'shared fallback') return;
+    if (kind === 'both unavailable') {
+      expect(readFileSync(fallback, 'utf8')).toBe('keep');
+      return;
+    }
+    const temp = kind === 'missing' ? requested : fallback;
+    const ledger = join(temp, 'murage-web-budget-' + (process.getuid?.() ?? 'user'));
+    expect(existsSync(join(ledger, 'reservations.sqlite'))).toBe(true);
+    expect(readdirSync(temp).some(name => name.startsWith('murage-pi-roots-'))).toBe(true);
+    if (process.platform !== 'win32') expect(statSync(temp).mode & 0o077).toBe(0);
+    else if (kind === 'unusable') expect(windowsDirectoryInheritCheck(temp)).toBe('owner-only');
+  } finally { await server?.close(); removeTempDirSync(root); }
+}, 150_000);

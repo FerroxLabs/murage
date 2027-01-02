@@ -10,7 +10,7 @@ import { useFrameDraft } from "@/lib/settings-drafts";
 import { flushSync } from "react-dom";
 import { DraftConflict } from "./DraftConflict";
 import { editConflict, shownDraft, startDraft, useMemoryDrafts, useMemoryRows } from "@/lib/memory-rows";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
 
 import { api, useStore, type Bot } from "@/state/store";
 import { screenText as s } from "@/lib/learning-screen";
@@ -25,6 +25,9 @@ import { fetchLearningCounts, monthLine, type LearningCountsAnswer } from "@/lib
 import type { LearningPage } from "@/lib/memory-learning";
 import { learningEventLabel } from "@/lib/memory-learning-text";
 import { Switch } from "./SettingsPrimitives";
+import { BotAvatar } from "./Avatar";
+import { EMBER_COLORS } from "@/lib/mascot";
+import { botSettingsWord as word } from "./settings/bot-settings-words";
 import { Disclosure } from "./MemoryLearningControls";
 import { allHeldTasks } from "@/lib/task-window";
 import { escapeCancels } from "@/lib/composer-enter";
@@ -89,6 +92,7 @@ type Notice = { tone: "ok" | "error"; text: string } | null;
 export interface LearningViewProps {
   botId?: string;
   botName: string;
+  bot?: Bot;
   data: LearningData;
   tasks: ReadonlyArray<{ threadId: string; title: string }>;
   handlers: LearningHandlers;
@@ -100,7 +104,7 @@ export interface LearningViewProps {
   defaultConfirmRestore?: boolean;
 }
 
-export function LearningView({ botId, botName, data, handlers, now: fixedNow, defaultMoreOpen = false, defaultExpanded = false, defaultConfirmRestore = false }: LearningViewProps) {
+export function LearningView({ botId, botName, bot, data, handlers, now: fixedNow, defaultMoreOpen = false, defaultExpanded = false, defaultConfirmRestore = false }: LearningViewProps) {
   const [clock, setClock] = useState(() => Date.now());
   const now = fixedNow ?? clock;
   const [busy, setBusy] = useState(false);
@@ -167,7 +171,11 @@ export function LearningView({ botId, botName, data, handlers, now: fixedNow, de
   const marks = data.outcomes ? marksLine(data.outcomes) : null;
   const needMore = data.outcomes ? needMoreLine(data.outcomes) : null;
   const usage = usageLine(data.memory);
-  const month = data.counts ? monthWithUndone(monthLine(data.counts.counts), data.counts.counts.undone) : null;
+  const counts = data.counts?.counts;
+  const monthSummary = counts && (counts.lessons > 0 && counts.memories > 0 ? monthLine(counts) :
+    counts.lessons > 0 ? word("learningThisMonth", { count: String(counts.lessons) }) :
+    counts.memories > 0 ? word("rememberedThisMonth", { count: String(counts.memories) }) : null);
+  const month = monthSummary && counts ? monthWithUndone(monthSummary, counts.undone) : null;
 
   const editForm = (max: number, label: string, onSave: (text: string, version: number) => Promise<unknown>, key: string, current: { version: number; text: string }, entry?: MemoryEntry) => {
     const draft = shownDraft(drafts.get(key)!, current);
@@ -199,20 +207,11 @@ export function LearningView({ botId, botName, data, handlers, now: fixedNow, de
   };
 
   return (
-    <div ref={root} data-testid="learning-settings" className="min-w-0 space-y-6">
-      <div className="space-y-2">
-        <div className="flex items-center justify-between gap-3">
-          <span id="learning-switch-label" data-learning-focus="heading:top" tabIndex={-1} className={`text-[15px] font-medium text-ink ${FOCUS}`}>{s("switch.label")}</span>
-          <Switch checked={settings.enabled} disabled={busy} aria-labelledby="learning-switch-label" className={FOCUS} onClick={() => void run(() => handlers.setEnabled(!settings.enabled), "switch")} data-learning-focus="switch" />
-        </div>
-        <p className={MUTED}>{s("intro", { bot: botName })}</p>
-        {month && <p className={MUTED}>{month}</p>}
-        {notice && <p role="status" className={`text-[12.5px] ${notice.tone === "error" ? "text-danger" : "text-ink-secondary"}`}>{notice.text}</p>}
-      </div>
-
-      <section aria-labelledby="learning-tell" className="space-y-2">
-        <h3 id="learning-tell" className={HEADING}>{s("tell.heading")}</h3>
-        <form className="flex flex-wrap items-center gap-2" onSubmit={event => {
+    <div ref={root} data-testid="learning-settings" className="min-w-0 space-y-4" style={{ "--bot-wash": bot && EMBER_COLORS[bot.color] } as CSSProperties}>
+      {notice && <p role="status" className={`text-[12.5px] ${notice.tone === "error" ? "text-danger" : "text-ink-secondary"}`}>{notice.text}</p>}
+      <section aria-labelledby="learning-tell" className="bot-look-card p-3">
+        <h3 id="learning-tell" className="sr-only">{s("tell.heading")}</h3>
+        <form className="flex items-center gap-2" onSubmit={event => {
           event.preventDefault();
           const text = tell.trim();
           if (!text) return;
@@ -222,19 +221,21 @@ export function LearningView({ botId, botName, data, handlers, now: fixedNow, de
             async error => setTellNote(await failText(error)),
           ).finally(() => setBusy(false));
         }}>
+          {bot && <span aria-hidden="true"><BotAvatar bot={bot} state="listening" size={38} trackPointer={false} /></span>}
           <input value={tell} maxLength={LESSON_MAX} disabled={busy} placeholder={s("tell.placeholder")} aria-label={s("tell.label", { bot: botName })} data-learning-focus="tell"
             onChange={event => setTell(event.target.value)} className={FIELD} />
-          <button type="submit" disabled={busy || !tell.trim()} className={PRIMARY}>{s("tell.add")}</button>
+          <button type="submit" disabled={busy || !tell.trim()} className={`min-h-11 rounded-lg bg-control px-4 text-[13px] font-medium text-ink disabled:opacity-50 ${FOCUS}`}>{s("tell.add")}</button>
         </form>
         {tellNote && <p role="status" className="text-[12.5px] text-danger">{tellNote}</p>}
       </section>
 
       <section aria-labelledby="learning-learned" className="space-y-2">
-        <h3 id="learning-learned" data-learning-focus="heading:learned" tabIndex={-1} className={HEADING}>{s("learned.heading", { count: learnedCount })}</h3>
+        <h3 id="learning-learned" data-learning-focus="heading:learned" tabIndex={-1} className={HEADING}>{learnedCount > 0 ? s("learned.heading", { count: learnedCount }) : word("learnedHeading")}</h3>
         {rows.length === 0 && <p className={MUTED}>{s("learned.empty")}</p>}
-        <ul className="divide-y divide-hairline/40">
+        <ul className="bot-learned-grid">
           {shown.map(({ lesson, undone }) => (
-            <li key={lesson.id} className="flex flex-wrap items-start gap-x-3 gap-y-1 py-2" data-learning-row={lesson.id}>
+            <li key={lesson.id} data-learning-row={lesson.id} className="min-w-0">
+            <article aria-label={undone ? s("undone") : lesson.text} className="bot-look-card bot-learned-note flex h-full flex-wrap items-start gap-x-3 gap-y-2 p-4">
               {drafts.has(`edit:${lesson.id}`) ? editForm(LESSON_MAX, s("edit.lessonLabel"), (text, version) => handlers.editLesson({ ...lesson, version }, text), `edit:${lesson.id}`, lesson) : undone ? (
                 <>
                   <p className="min-w-0 flex-1 basis-48 break-words text-[13.5px] text-ink-secondary">{s("undone")}</p>
@@ -243,14 +244,15 @@ export function LearningView({ botId, botName, data, handlers, now: fixedNow, de
               ) : (
                 <>
                   <div className="min-w-0 flex-1 basis-48"><p className="break-words text-[13.5px] text-ink">{lesson.text}</p><p className={MUTED}>{lessonSource(lesson, now)}</p>{conflictLine(lesson) && <p className={MUTED} data-learning-conflict={lesson.id}>{conflictLine(lesson)}</p>}</div>
-                  <div className="flex flex-wrap gap-1">
-                    {canEditLesson(lesson) && <button type="button" disabled={busy} data-learning-focus={`edit:${lesson.id}`} className={ACTION} onClick={() => write(`edit:${lesson.id}`, startDraft(lesson))}>{s("edit")}</button>}
-                    {canWiden(lesson) && <button type="button" disabled={busy} data-learning-focus={`widen:${lesson.id}`} className={ACTION} onClick={() => void run(() => handlers.widenLesson(lesson), `widen:${lesson.id}`)}>{s("widen")}</button>}
-                    <button type="button" disabled={busy} className={ACTION} onClick={() => void run(() => handlers.undoLesson(lesson), `keep:${lesson.id}`)}>{s("undo")}</button>
+                  <div className="flex w-full flex-wrap items-center gap-1.5">
+                    {canEditLesson(lesson) && <button type="button" disabled={busy} data-learning-focus={`edit:${lesson.id}`} className={`bot-look-action min-h-11 ${FOCUS}`} onClick={() => write(`edit:${lesson.id}`, startDraft(lesson))}>{s("edit")}</button>}
+                    {canWiden(lesson) && <button type="button" disabled={busy} data-learning-focus={`widen:${lesson.id}`} className={`bot-look-action min-h-11 ${FOCUS}`} onClick={() => void run(() => handlers.widenLesson(lesson), `widen:${lesson.id}`)}>{s("widen")}</button>}
+                    <button type="button" disabled={busy} className={`${ACTION} ms-auto underline underline-offset-2`} onClick={() => void run(() => handlers.undoLesson(lesson), `keep:${lesson.id}`)}>{s("undo")}</button>
                   </div>
                 </>
               )}
               {!drafts.get(`edit:${lesson.id}`)?.conflict && <DraftConflict copies={copies(`edit:${lesson.id}`)} />}
+            </article>
             </li>
           ))}
         </ul>
@@ -278,9 +280,18 @@ export function LearningView({ botId, botName, data, handlers, now: fixedNow, de
         )}
       </section>
 
+      <div className="bot-look-card space-y-2 p-4">
+        <div className="flex items-center justify-between gap-3">
+          <span id="learning-switch-label" data-learning-focus="heading:top" tabIndex={-1} className={`text-[15px] font-medium text-ink ${FOCUS}`}>{s("switch.label")}</span>
+          <Switch checked={settings.enabled} disabled={busy} aria-labelledby="learning-switch-label" className={`settings-switch ${FOCUS}`} onClick={() => void run(() => handlers.setEnabled(!settings.enabled), "switch")} data-learning-focus="switch" />
+        </div>
+        <p className={MUTED}>{s("intro", { bot: botName })}</p>
+        {month && <p className={MUTED}>{month}</p>}
+      </div>
+
       <section aria-labelledby="learning-remembers" className="space-y-2">
         <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
-          <h3 id="learning-remembers" data-learning-focus="heading:remembers" tabIndex={-1} className={HEADING}>{exactCount ? s("remembers.headingCount", { count: entries.length }) : s("remembers.heading")}</h3>
+          <h3 id="learning-remembers" data-learning-focus="heading:remembers" tabIndex={-1} className={HEADING}>{exactCount && entries.length > 0 ? s("remembers.headingCount", { count: entries.length }) : s("remembers.heading")}</h3>
           {memoryIsOff(data.memory)
             ? <span className={MUTED}>{s("memory.off")}</span>
             : data.memory && <span className={MUTED}>{s("memory.on")}</span>}
@@ -368,7 +379,7 @@ export function LearningView({ botId, botName, data, handlers, now: fixedNow, de
         <div className="space-y-5 pb-3 pt-2">
           <div className="flex items-center justify-between gap-3">
             <span id="learning-ask-label" className="min-w-0 text-[13.5px] text-ink">{s("askFirst.label")}</span>
-            <Switch checked={settings.askFirst} disabled={busy} aria-labelledby="learning-ask-label" className={FOCUS} onClick={() => void run(() => handlers.setAskFirst(!settings.askFirst), "askFirst")} data-learning-focus="askFirst" />
+            <Switch checked={settings.askFirst} disabled={busy} aria-labelledby="learning-ask-label" className={`settings-switch ${FOCUS}`} onClick={() => void run(() => handlers.setAskFirst(!settings.askFirst), "askFirst")} data-learning-focus="askFirst" />
           </div>
 
           {/* Tier 1 does not use customer or audience messages yet, so the switch is not offered (T1-17).
@@ -510,5 +521,5 @@ export function LearningSettings({ bot }: { bot: Bot }) {
     await load();
   }
 
-  return <LearningView botId={bot.id} botName={bot.name} data={data} tasks={allHeldTasks(bot)} handlers={handlers} />;
+  return <LearningView botId={bot.id} botName={bot.name} bot={bot} data={data} tasks={allHeldTasks(bot)} handlers={handlers} />;
 }
