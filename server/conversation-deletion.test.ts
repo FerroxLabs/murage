@@ -3,7 +3,7 @@ import { Worker } from "node:worker_threads";
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { spawn } from "node:child_process";
 import { monitorEventLoopDelay } from "node:perf_hooks";
-import { chmodSync, closeSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync, writeSync } from "node:fs";
+import { chmodSync, closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync, writeSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path, { basename, dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -15,6 +15,7 @@ import { realEngineFs } from "./engine-fs.ts";
 import { privateScopeHome, scopeIdOf } from "./engine-closed.ts";
 import { keepOut } from "./testing/keep-out.ts";
 import { isCleared, JSONL_FORMAT, rowSkeleton, type Step } from "./engine-plan-core.ts";
+import { indexAttachmentNamesChunk, notifyAttachmentIndexComplete } from "./transcript-backfill.ts";
 
 import {
   ConversationDeletions,
@@ -48,6 +49,19 @@ const touch = (file: string, text = "x") => {
 };
 
 const MARKER_TEXT = "private-words-8841";
+
+function quietWindowsHistoryWorker(): void {
+  if (process.platform !== "win32") return;
+  // Model an idle process census while keeping the worker's native file operations.
+  const source = `
+    import { exclOps } from ${JSON.stringify(new URL("./engine-fs.ts", import.meta.url).href)};
+    import idle from ${JSON.stringify(new URL("./testing/engine-exclusion-stub.cjs", import.meta.url).href)};
+    exclOps.processes = idle.processes;
+  `;
+  engineHistoryTestHooks.createWorker = worker => new Worker(worker, {
+    execArgv: [...process.execArgv, "--import", "data:text/javascript," + encodeURIComponent(source)],
+  });
+}
 
 /** The steps a plan lists for Fuigo's session search index, run by the executor (the way a deletion runs them): the rows of these
  * sessions and folders deleted, the index merged, the file vacuumed (always when rows were deleted) and the log checkpointed. */
@@ -674,6 +688,42 @@ describe("ConversationDeletions", () => {
     expect(restarted.pending()).toEqual([]);
   });
 
+  it.each([["after startup", false], ["after a manual try while indexing", true]] as const)("index completion settles a live attachment debt and keeps an interrupted record missed at triage %s", async (_label, manuallyTried) => {
+    const data = fresh("attachment-recovery"), db = messagesDb(data);
+    db.exec(`CREATE TABLE transcript_index_state(name TEXT PRIMARY KEY, done INTEGER, cursor INTEGER, skipped INTEGER);
+      CREATE TABLE attachment_name(name TEXT, thread_id TEXT, id TEXT, PRIMARY KEY(name,thread_id,id));`);
+    const put = db.prepare("INSERT INTO messages VALUES(?, 'message', 1, 'user', 'text', '', ?)");
+    const drop = db.prepare("DELETE FROM messages WHERE thread_id=?");
+    const interruptedFile = join(data, "attachments", `${THREAD}.txt`), liveFile = join(data, "attachments", `${OTHER}.txt`);
+    touch(interruptedFile, "interrupted attachment"); touch(liveFile, "live attachment");
+    put.run(THREAD, JSON.stringify({ text: basename(interruptedFile) }));
+    put.run(OTHER, JSON.stringify({ text: basename(liveFile) }));
+    const before = new ConversationDeletions({ dataDir: data, database: () => db });
+    const interrupted = before.begin({ threadIds: [THREAD] });
+    expect(interrupted.deferredAttachments).toEqual([basename(interruptedFile)]);
+    drop.run(THREAD);
+    before.dispose();
+    const resumed = new ConversationDeletions({ dataDir: data, database: () => db });
+    try {
+      const saved = `${resumed.journal}.held`;
+      renameSync(resumed.journal, saved);
+      mkdirSync(resumed.journal);
+      const bootIds = resumed.triage(() => false, () => {});
+      expect(bootIds).toEqual([]);
+      renameSync(resumed.journal, `${resumed.journal}.blocked`);
+      renameSync(saved, resumed.journal);
+      await resumed.resumeAfterBoot(bootIds);
+      if (manuallyTried) expect((await resumed.retryNow()).started).toBe(1);
+      await runConversationDeletion(resumed, { threadIds: [OTHER] }, () => { drop.run(OTHER); return true; });
+      expect(existsSync(liveFile)).toBe(true);
+      expect(indexAttachmentNamesChunk(db)).toBe(false);
+      notifyAttachmentIndexComplete();
+      await expect.poll(() => existsSync(liveFile)).toBe(false);
+      expect(resumed.pending().map(entry => entry.id)).toEqual([interrupted.id]);
+      expect(readFileSync(interruptedFile, "utf8")).toBe("interrupted attachment");
+    } finally { resumed.dispose(); }
+  });
+
   // W-D8 (0.1.60 Windows): a workspace keeps read-only skill files in
   // .murage-procedures. The Node inside Electron could not remove them on
   // Windows (EPERM), so Delete left the folder and the boot retry failed the
@@ -785,6 +835,7 @@ describe("engine history off the main thread", () => {
     // fsync then waits behind that worker's writes on the same drive and stalls the loop
     const journal = join(data, "pending-deletions.json");
     const writesWhileRunning: string[] = [];
+    quietWindowsHistoryWorker();
     engineHistoryTestHooks.onWorker = (worker) => {
       threadId = worker.threadId;
       const atStart = atomicWriteCount(journal);
@@ -1289,7 +1340,8 @@ describe("engine cleanup survives an interruption and is never reported done whi
     const page = Number(own.prepare("SELECT rootpage FROM sqlite_master WHERE name = 'owntab'").get()?.rootpage);
     own.close();
     const fd = openSync(file, "r+"), at = (page - 1) * pageSize, good = Buffer.alloc(1);
-    readSync(fd, good, 0, 1, at); writeSync(fd, Buffer.from([0x00]), 0, 1, at); closeSync(fd);
+    try { readSync(fd, good, 0, 1, at); writeSync(fd, Buffer.from([0x00]), 0, 1, at); fsyncSync(fd); }
+    finally { closeSync(fd); }
     expect(residueSaid.filter((word) => fileHas(file, word)).length).toBeGreaterThan(2); // control: the words are in the file
     const first = new ConversationDeletions({ dataDir: data, database: () => db, engineHomes: homes });
     await first.reconcile(() => false, noRows);
@@ -1298,7 +1350,12 @@ describe("engine cleanup survives an interruption and is never reported done whi
     expect(owed[0]!.owed).toBeUndefined(); // never told to the owner
     expect(residueSaid.filter((word) => fileHas(file, word)).length).toBeGreaterThan(2); // control: the VACUUM did not run
     first.dispose();
-    const w = openSync(file, "r+"); writeSync(w, good, 0, 1, at); closeSync(w);
+    const w = openSync(file, "r+");
+    try { writeSync(w, good, 0, 1, at); fsyncSync(w); }
+    finally { closeSync(w); }
+    const repaired = new DatabaseSync(file, { readOnly: true });
+    try { expect(repaired.prepare("SELECT v FROM owntab").get()).toEqual({ v: "engine setting" }); }
+    finally { repaired.close(); }
     const next = new ConversationDeletions({ dataDir: data, database: () => db, engineHomes: homes });
     await next.reconcile(() => false, noRows);
     expect(next.pending()).toEqual([]);
@@ -1470,6 +1527,7 @@ describe("engine cleanup survives an interruption and is never reported done whi
   });
 
   it("finding 2 (ACP engine database): a log that cannot be checkpointed is reported failed, saved as owed, and replayed to completion", async () => {
+    quietWindowsHistoryWorker();
     const data = fresh("data"), home = fresh("opencode"), db = messagesDb(data);
     const desk = join(data, "workspaces", BOT, "threads", THREAD);
     touch(join(desk, "a.md"));

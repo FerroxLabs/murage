@@ -40,7 +40,7 @@ test("every native message box is titled Murage, or names its own title",()=>{
  }
  assert.ok(literal>=9,`found ${literal} message boxes`);
  const main=sources[0][1];
- assert.match(main,/const options=\{type:"info",title:"Murage stays available"/);
+ assert.match(main,/const options=\{type:"info",title:"Murage",message:closeMessage\(\)\}/);
 });
 
 test("Return confirms Restart into Backup mode",()=>{

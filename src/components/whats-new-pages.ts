@@ -480,6 +480,17 @@ export const WHATS_NEW_PAGES: Readonly<Record<string, WhatsNewPageContent>> = {
     more: WHATS_NEW_MORE_1027,
   },
   "1.0.28": page1028(key => english1028[key]),
+  "1.0.29": {
+    hero: { art: "team-hero", alt: "Five orange spheres joined by fine lines", fit: "object-cover", title: "Your day at a glance", body: "See how many bots are working and which requests need your attention. Open Needs you to answer them.", action: "needsYou", button: "Open Needs you" },
+    tilesTitle: "More ways to work",
+    tiles: [
+      { action: "routines", art: "tile-rooms", alt: "Three orange glass pebbles", dot: "bg-[var(--wn-accent)]", title: "Your morning note", body: "Choose whether your lead bot writes a morning note. New notes start at 8. You can change the time in Routines." },
+      { action: "allChats", art: "tile-blocks", alt: "A stack of gold glass plates", dot: "bg-[var(--wn-dot-gold)]", title: "Find a file again", body: "Open a chat and look in Files for the documents and pictures you sent." },
+      { action: "general", art: "tile-chrome", alt: "Two gold rings", dot: "bg-[var(--wn-dot-gold)]", title: "Sidebar tips", body: "Short tips in the sidebar help you discover what your bots can do. You can turn tips off in General." },
+      { action: "backups", art: "tile-engines", alt: "A blue sphere among glass stands", dot: "bg-[var(--wn-dot-blue)]", title: "Check a backup", body: "Open Backups to see which files Murage left out and why." },
+    ],
+    more: [],
+  },
 };
 
 /** The page for `version`, or null: never another version's words. */

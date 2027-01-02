@@ -862,7 +862,10 @@ describe("pending fence turns in an isolated server", () => {
     const writes = rows("writes").filter(r => r.thread === f.thread);
     expect(writes).toHaveLength(1);
     expect(rows("attempts").filter(r => r.thread === f.thread)).toHaveLength(1);
-    const recoveryLogs = readFileSync(fixture.info.logPath, "utf8").split("\n").filter(line => line.includes("[memory] fence recovery"));
+    const log = readFileSync(fixture.info.logPath, "utf8").split("\n");
+    const recoveryLogs = log.filter(line => line.includes("[memory] fence recovery"));
+    // While a new store's index is still being made, a slow computer's recall can meet its own limit: one more thing left out, if it had not read everything by then.
+    const lateRecalls = log.filter(line => line.includes("[memory] recall caller=turn cause=MEMORY_QUERY_DEADLINE")).length;
     // Train 3 (q1026-t3fix): room=false is a bot handoff since acffeba12b, a live reader, so it logs its one counts-only line like the room.
     // The owner's own direct turn (settled reader, no line; MAIN-RULING 2026-11-27T02:36:43Z q1023-ownerfence) stays pinned by OWNERFENCE-W2.
     // Positive control: the omission hook (__fenceWorking) ran, i.e. this turn built its working context with the forgotten line seeded.
@@ -871,7 +874,9 @@ describe("pending fence turns in an isolated server", () => {
     finally { seeded.close(); }
     expect(recoveryLogs).toHaveLength(1);
     expect(recoveryLogs[0]).toContain("tier=0");
-    expect(recoveryLogs[0]).toContain("omitted=1 cause=changed");
+    const omitted = Number(/ omitted=(\d+) cause=changed$/.exec(recoveryLogs[0]!)?.[1]);
+    expect(omitted, recoveryLogs[0]).toBeGreaterThanOrEqual(1);
+    expect(omitted, recoveryLogs[0]).toBeLessThanOrEqual(1 + lateRecalls);
     for (const secret of ["OMITTED_THREAD_ID_SENTINEL", "OMITTED_MESSAGE_ID_SENTINEL", "OMITTED_REMEMBERED_TEXT_SENTINEL"]) {
       expect(JSON.stringify(notes)).not.toContain(secret);
       expect(recoveryLogs.join("\n")).not.toContain(secret);

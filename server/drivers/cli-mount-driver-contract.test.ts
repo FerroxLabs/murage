@@ -2,11 +2,13 @@ import { relayHoldReleased, resetToldDownServersForTests } from "./cli-mount-rel
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
+import type { ChildProcess } from "node:child_process";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { ClaudeDriver, observeClaudeWarmKeyForTests, resetClaudeMcpReadinessForTests } from "./claude.ts";
+import { FuigoAgentDriver } from "./acp/fuigo.ts";
 import { diffWarmKey, type WarmKey } from "./warm-key.ts";
 import { CodexDriver } from "./codex.ts";
 import { AntigravityDriver } from "./antigravity.ts";
@@ -19,6 +21,10 @@ import { EngineInputRevoked } from "./engine-input.ts";
 import { createLedgerLease, LEDGER_REFUSAL_LINE } from "../ledger-refusal.ts";
 import { consumingFixture } from "../testing/consuming-fixture.ts";
 import * as procs from "../procs.ts";
+import * as chatMcp from "./chat-mcp-client.ts";
+import { gate } from "../testing/exec-check-spy.ts";
+import { setWarmAcpReuseSource } from "./warm-acp-reuse-flag.ts";
+import { setWarmS2rSource } from "./warm-s2r-flag.ts";
 const relayApi = existsSync(new URL("./cli-mount-relay.ts", import.meta.url)) ? await import("./cli-mount-relay.ts") : undefined;
 
 // Observe the actual spawn boundary, not a subsequent prompt-time dump. The
@@ -511,3 +517,136 @@ it("T-NO-PING-RELIANCE: the shared mounted transport contains no awaited ping ba
     expect(text).not.toContain("murage-fence:");
   }
 });
+
+const holdCases = (["fuigo", "claude"] as const).flatMap(engine => [false, true].map(stopping => ({ engine, stopping })));
+for (const { engine, stopping } of holdCases) {
+  it.skipIf(!stopping && process.platform === "win32")(
+    stopping ? `${engine} confirms Stop after the children from an interrupted mount build are gone`
+      : `${engine} keeps the agents mount when another chat finishes during launch`, async () => {
+    const scratch = mkdtempSync(join(tmpdir(), "mount-hold-chats-"));
+    const answer = join(scratch, "answer"), release = join(scratch, "release"), ready = join(scratch, "ready");
+    const family = join(scratch, "family");
+    const releaseFirst = gate(), releaseSecond = gate(), closingSecond = gate();
+    const byChild = new WeakMap<chatMcp.ChatMcpDescendants, ChildProcess>();
+    const realTeardown = chatMcp.chatMcpTeardown;
+    const teardown = vi.spyOn(chatMcp, "chatMcpTeardown").mockImplementation((child, descendants) => {
+      byChild.set(descendants, child);
+      return realTeardown(child, descendants);
+    });
+    let secondChild: ChildProcess | undefined;
+    const realReady = chatMcp.ChatMcpDescendants.prototype.ready;
+    const snapshot = vi.spyOn(chatMcp.ChatMcpDescendants.prototype, "ready").mockImplementation(async function (this: chatMcp.ChatMcpDescendants) {
+      const child = byChild.get(this);
+      if (stopping && child?.spawnargs.includes(ready)) {
+        if (child.spawnargs.includes("first")) await releaseFirst.promise;
+        else { secondChild = child; closingSecond.open(); await releaseSecond.promise; }
+      }
+      return realReady.call(this);
+    });
+    const cli = fileURLToPath(new URL(engine === "fuigo" ? "../testing/fake-acp-cli.ts" : "../testing/fake-claude-cli.ts", import.meta.url));
+    const driver = engine === "fuigo" ? FuigoAgentDriver : ClaudeDriver;
+    resetClaudeMcpReadinessForTests();
+    setWarmAcpReuseSource(() => ({ warmAcpReuse: false }));
+    setWarmS2rSource(() => ({ warmS2r: false }));
+    const instance = await driver.create({ instanceId: "mount-hold-chats", displayName: "Fixture", enabled: true,
+      config: (engine === "fuigo" ? { cli, fullAuto: false } : { cli, permissionMode: "acceptEdits" }) as never,
+      environment: { FUIGO_API_KEY: "sk-flux-fixture-only", FAKE_ACP_MODE: "gated-result:text", FAKE_ACP_PROMPT_GATE: answer,
+        FAKE_ACP_MODELS: "fixture", FAKE_ACP_MCP_LIST: "all:ready", FAKE_ACP_MCP_CONNECT: "1", FAKE_ACP_MCP_BATCH: "1",
+        FAKE_CLAUDE_MCP_STATUS: "", FAKE_CLAUDE_HOLD_MARKER: "first chat", FAKE_CLAUDE_HOLD_GATE: answer, CLAUDE_CONFIG_DIR: join(scratch, "claude") } });
+    bindFixtureAdapter(instance.adapter);
+    const events = recordEvents(instance.adapter);
+    const mount = `
+const fs = require('node:fs');
+const [name, release, ready, family] = process.argv.slice(1);
+if (family && name === 'second') {
+  const sub = require('node:child_process').spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)']);
+  fs.writeFileSync(family, String(sub.pid));
+}
+if (name === 'first') {
+  process.on('SIGTERM', () => {});
+  setInterval(() => { if (fs.existsSync(release)) process.exit(0); }, 10);
+}
+require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
+  const { id, method } = JSON.parse(line);
+  if (method === 'initialize') {
+    fs.appendFileSync(ready, name + '\\n');
+    console.log(JSON.stringify({ jsonrpc: '2.0', id, result: { protocolVersion: '2024-11-05', capabilities: { tools: {} }, serverInfo: { name, version: '1' } } }));
+  } else if (method === 'tools/list') {
+    console.log(JSON.stringify({ jsonrpc: '2.0', id, result: { tools: [{ name: 'echo', inputSchema: { type: 'object' } }] } }));
+  }
+});`;
+    const send = (name: "first" | "second"): SendTurnInput => ({ threadId: `hold-${name}`, text: `${name} chat`, cwd: scratch,
+      warmIdentity: { botId: "hold-shared-bot", audience: "owner", decidedOwner: true }, hostPowerOwnerTurn: true,
+      integrations: stopping ? {
+        ...(name === "second" ? { agents: { command: process.execPath, args: ["-e", mount, name, release, ready, family], env: {} } } : {}),
+        browser: { command: process.execPath, args: ["-e", mount, "first", release, ready], env: {} },
+      } : { agents: { command: process.execPath, args: ["-e", mount, name, release, ready], env: {} } } });
+    const first = send("first"), second = send("second");
+    let releaseTimer: ReturnType<typeof setTimeout> | undefined;
+    let heldAt = 0, releasedAt = 0;
+    const open = relayApi!.CliMountRelay.create;
+    const hook = vi.spyOn(relayApi!.CliMountRelay, "create").mockImplementation(async (...args) => {
+      if (args[0].threadId === second.threadId && !heldAt) {
+        // The second send has passed the driver wait. Let the first reply finish before its relay builds.
+        writeFileSync(answer, "");
+        await events.until(e => e.type === "turn.completed" && e.threadId === first.threadId, 15_000);
+        await expect.poll(() => relayApi!.relayHeld(first)).toBe(true);
+        heldAt = Date.now();
+        if (!stopping) releaseTimer = setTimeout(() => { releasedAt = Date.now(); writeFileSync(release, ""); }, 900);
+      }
+      return open(...args);
+    });
+    try {
+      await instance.adapter.sendTurn(first);
+      await expect.poll(() => existsSync(ready), { timeout: 15_000 }).toBe(true);
+      const sending = instance.adapter.sendTurn(second);
+      if (stopping) {
+        void sending.catch(() => {});
+        await expect.poll(() => existsSync(family), { timeout: 15_000 }).toBe(true);
+        const descendant = Number(readFileSync(family, "utf8"));
+        const turnId = engine === "fuigo" ? (await sending).turnId : undefined;
+        const lateClose = turnId ? instance.adapter.awaitTurnClose!(second.threadId, turnId)
+          .then(() => "closed", () => "unconfirmed") : undefined;
+        const stopped = instance.adapter.interruptTurn(second.threadId, turnId);
+        void stopped.catch(() => {});
+        await closingSecond.promise;
+        const pending = new Promise(resolve => setTimeout(resolve, 200, "pending"));
+        const early = await Promise.race([stopped, pending]);
+        const late = lateClose && await Promise.race([lateClose, pending]);
+        releaseSecond.open();
+        const result = await stopped;
+        expect(early, "Stop has to join the in-flight mount teardown").toBe("pending");
+        expect(result).toMatchObject({ closeConfirmed: true });
+        if (lateClose) {
+          expect(late).toBe("pending");
+          expect(await lateClose).toBe("closed");
+        }
+        expect(secondChild && (secondChild.exitCode !== null || secondChild.signalCode !== null)).toBe(true);
+        const stat = `/proc/${descendant}/stat`;
+        expect(procs.pidAlive(descendant) && !(process.platform === "linux" && existsSync(stat) &&
+          readFileSync(stat, "utf8").split(") ").at(-1)?.startsWith("Z "))).toBe(false);
+        await sending;
+        return;
+      }
+      const sent = await sending;
+      const done = await events.until(e => e.type === "turn.completed" && e.turnId === sent.turnId, 20_000);
+      console.info("HOLD", engine, { heldMs: releasedAt ? releasedAt - heldAt : null, replyBeforeRelease: releasedAt === 0 });
+      expect(readFileSync(ready, "utf8").split("\n")).toContain("second");
+      expect(done).toMatchObject({ ok: true });
+      expect(noticesOf(events, sent.turnId)).toEqual([]);
+    } finally {
+      clearTimeout(releaseTimer);
+      releaseFirst.open();
+      releaseSecond.open();
+      writeFileSync(release, "");
+      writeFileSync(answer, "");
+      hook.mockRestore();
+      events.stop();
+      try { await instance.dispose(); } finally { snapshot.mockRestore(); teardown.mockRestore(); }
+      resetClaudeMcpReadinessForTests();
+      setWarmAcpReuseSource(() => undefined);
+      setWarmS2rSource(() => undefined);
+      await removeTempDir(scratch);
+    }
+  }, 50_000);
+}

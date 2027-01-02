@@ -10,7 +10,7 @@ import { withLegacyFixtureDb, insertLegacyFixtureMessage } from '../testing/appr
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { afterAll, afterEach, beforeAll, beforeEach, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { thawRootSetWritesForTest } from "./replay-lineage.ts";
 import { markSessionKnown } from "./testing/legacy-file-model.ts";
 import { removeTempDirSync } from "../testing/cleanup.ts";
@@ -277,12 +277,11 @@ it("r8 #5: when the open-card list completes during the descending sweep, the ol
 });
 
 // ── #6: the sweep marks are durable insertion cursors ──────────────────────────────────────────────────────────────────────────
-it("r8 #6: deleting the newest conversation brings the sweep mark down with it, so a card that reuses a freed row number is swept (20,000 and 200,000 rows)", () => {
-  const swept: number[] = [];
-  for (const n of [20_000, 200_000]) {
-    fresh();
-    const db = database();
-    db.prepare("WITH RECURSIVE k(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM k WHERE i<?) INSERT INTO messages(thread_id,id,at,role,kind,text,json) SELECT 'old','o'||i,i,'user','text','x',json_object('id','o'||i,'at',i,'role','user','kind','text','text','x','parentId',NULL) FROM k").run(n);
+describe.each([20_000, 200_000])("r8 #6: %i messages", n => {
+  beforeEach(() => {
+    database().prepare("WITH RECURSIVE k(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM k WHERE i<?) INSERT INTO messages(thread_id,id,at,role,kind,text,json) SELECT 'old','o'||i,i,'user','text','x',json_object('id','o'||i,'at',i,'role','user','kind','text','text','x','parentId',NULL) FROM k").run(n);
+  }, 150_000);
+  it("deleting the newest conversation lowers the sweep mark so a card reusing its row number is swept", () => {
     for (let i = 1; i <= 50; i++) insertMessage("newest", { id: `n${i}`, at: n + i, role: "user", kind: "text", text: "x", parentId: null } as Message);
     keepCardSweepThrough(messagesHighWater()); // a start finished its sweep through the newest row
     deleteThread("newest");
@@ -291,37 +290,44 @@ it("r8 #6: deleting the newest conversation brings the sweep mark down with it, 
     expect(high).toBe(n + 1); // the freed number is reused
     const from = cardSweepThrough(high);
     expect(from).toBe(n);
-    swept.push(openQuestionCardMessages(from, high).length);
-  }
-  console.log(`R8-MARK swept=${JSON.stringify(swept)}`);
-  expect(swept).toEqual([1, 1]);
+    expect(openQuestionCardMessages(from, high)).toHaveLength(1);
+  });
 });
 
 // ── #7: the restart marker of an interrupted direct turn ───────────────────────────────────────────────────────────────────────
 const selection = () => ({ instanceId: "claude", model: "claude-sonnet-5" });
-it("r8 #7: marking an interrupted direct turn reads the branch head and appends without loading the transcript, the same at 20,000 and 200,000 messages", async () => {
+describe("r8 #7: marking an interrupted direct turn reads the branch head and appends without loading the transcript", () => {
   const runs: Array<{ recovered: number; rows: number; loaded: boolean }> = [];
-  for (const n of [20_000, 200_000]) {
+  describe.each([20_000, 200_000])("%i messages", n => {
+  let store: Store, thread: string;
+  // Writing the messages is preparation and has its own limit.
+  beforeEach(() => {
     fresh();
     const db = database();
-    const store = new Store(selection);
+    store = new Store(selection);
     const bot = store.createBot();
-    const thread = store.createTask(bot.id, "Background", false)!.threadId;
+    thread = store.createTask(bot.id, "Background", false)!.threadId;
     db.prepare("WITH RECURSIVE k(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM k WHERE i<?2) INSERT INTO messages(thread_id,id,at,role,kind,text,json) SELECT ?1,'h'||i,i,'bot','text','x',json_object('id','h'||i,'at',i,'role','bot','kind','text','text','x','parentId',CASE WHEN i>1 THEN 'h'||(i-1) END) FROM k").run(thread, n);
     appendMessage(thread, { id: "ask", at: n + 1, role: "user", kind: "text", text: "still there?", parentId: `h${n}` });
     markDirectTurnsWalked();
+  }, 150_000);
+  it("appends the marker", async () => {
     const loaded = (store as unknown as { threads: Map<string, unknown> }).threads;
     loaded.delete(thread);
     const before = tally.rows;
     const recovered = await store.reconcileInterruptedDirectTurnsInBackground("interrupted", Date.now() + 60_000);
     runs.push({ recovered, rows: tally.rows - before, loaded: loaded.has(thread) });
-    const marker = db.prepare("SELECT json FROM messages WHERE thread_id=? ORDER BY rowid DESC LIMIT 1").get(thread) as { json: string };
+    const marker = database().prepare("SELECT json FROM messages WHERE thread_id=? ORDER BY rowid DESC LIMIT 1").get(thread) as { json: string };
     expect(JSON.parse(marker.json)).toMatchObject({ kind: "activity", parentId: "ask" });
-  }
+  });
+  });
+  it("the same at 20,000 and 200,000 messages", () => {
+  expect(runs).toHaveLength(2);
   console.log(`R8-DIRECT ${JSON.stringify(runs)}`);
   for (const run of runs) expect(run).toMatchObject({ recovered: 1, loaded: false });
   expect(runs[0]!.rows).toBeLessThan(200);
   expect(runs[1]!.rows).toBeLessThanOrEqual(runs[0]!.rows + 2);
+  });
 });
 
 // ── the 48 GB rig, STALLS.md rank 3: the output-index slices of the integrity pass are sized by time ─────────────────────────────

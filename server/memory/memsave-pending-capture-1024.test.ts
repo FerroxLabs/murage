@@ -6,7 +6,7 @@
 import { useOutsideStoreFixture } from "../testing/outside-store-fixture.ts";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
-import { Worker } from "node:worker_threads";
+import { DatabaseSync } from "node:sqlite";
 import { afterEach,beforeEach,expect,it,vi } from "vitest";
 import { DATA_DIR } from "../config.ts";
 import { database,closeDatabase } from "../database.ts";
@@ -18,6 +18,8 @@ import { setMemoryMode } from "./repository.ts";
 import { claimMemoryJob,deferStaleMemoryWork,publishMemoryWork } from "./jobs.ts";
 import { captureWork } from "./chunks.ts";
 import { captureSource } from "./capture.ts";
+import { SAVE_CAPTURE_MS } from "./authority.ts";
+import { isDatabaseBusy } from "../db-busy.ts";
 import { setMemoryCaptureRoster } from "./capture-scope.ts";
 import { memoryAgentRoute } from "./routes.ts";
 import { removeTempDirSync } from "../testing/cleanup.ts";
@@ -152,14 +154,27 @@ it("W6 the slice bound is one bound for the whole save: the slice that completes
 });
 it("W7 a held write lock costs the capture step no more than its own bound: it gives up, the save still lands, and the repeat finishes it",async()=>{
   const f=fixture(),input=ownerSays("owner-line","I prefer tea.");
-  // another connection holds the write lock for 700 ms (longer than the capture bound, shorter than a save's own lock wait)
-  const holder=new Worker(`const {DatabaseSync}=require("node:sqlite"),{parentPort,workerData}=require("node:worker_threads");
-    const db=new DatabaseSync(workerData.file);db.exec("PRAGMA busy_timeout=5000");db.exec("BEGIN IMMEDIATE");parentPort.postMessage("held");
-    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,700);db.exec("COMMIT");db.close();`,{eval:true,workerData:{file:join(DATA_DIR,"messages.db")}});
-  const released=new Promise(resolve=>holder.once("exit",resolve));
-  await new Promise(resolve=>holder.once("message",resolve));
-  const saved=await save(f,input);
-  await released;
+  const holder = new DatabaseSync(join(DATA_DIR, "messages.db"));
+  holder.exec("BEGIN IMMEDIATE");
+  const db = database(), nativeExec = db.exec.bind(db);
+  const clock = vi.spyOn(performance, "now").mockReturnValue(performance.now());
+  let heldWait: number | undefined;
+  const exec = vi.spyOn(db, "exec").mockImplementation(sql => {
+    if (sql !== "BEGIN IMMEDIATE" || !holder.isTransaction) return nativeExec(sql);
+    try { return nativeExec(sql); }
+    catch (error) {
+      if (isDatabaseBusy(error)) {
+        heldWait = Number(db.prepare("PRAGMA busy_timeout").get()?.timeout);
+        holder.exec("COMMIT");
+      }
+      throw error;
+    }
+  });
+  let saved: unknown;
+  try { saved = await save(f,input); }
+  finally { exec.mockRestore(); clock.mockRestore(); holder.close(); }
+  expect(heldWait).toBeGreaterThan(0);
+  expect(heldWait).toBeLessThanOrEqual(SAVE_CAPTURE_MS);
   expect(saved).toMatchObject({candidateId:expect.any(String)});
   expect(job("owner-line").status).toBe("pending");
   expect(await save(f,input)).toMatchObject({state:"active"});

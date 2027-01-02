@@ -153,6 +153,7 @@ export const clineSupport: AcpSupport = {
   displayName: "Cline",
   models: MODELS,
   defaultCli: "cline",
+  catalogArgs: (_env, _version, config) => clineForcedArgs(config),
   nativeSource: "cline.acp",
   images: true,
   loginNote: CLINE_LOGIN_NOTE,
@@ -196,11 +197,11 @@ export const clineSupport: AcpSupport = {
     const auth = savedProvider(env, config)?.auth;
     return auth === "key" || auth === "oauth";
   },
+  loginFiles: (env, config) => [clineSettingsPath(env, config)],
   requireAuthenticationBeforeSpawn: true,
+  defaultPick: CLINE_DEFAULT_MODEL,
   // One pinned id: Cline runs the model chosen in `cline auth`, set on the session.
-  resolveTurnModel(_model, env, config) {
-    return config ? savedProvider(env, config)?.model : undefined;
-  },
+  pinnedModel: (env, config) => savedProvider(env, config)?.model,
   async configureSession({ request, sessionId, turn, currentModelId }) {
     // Cline falls back when a saved custom model is missing from its own list:
     // pin the saved id after session/new, before the first prompt.

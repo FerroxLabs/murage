@@ -29,6 +29,7 @@ function options(file: string, clock: { now: number }): RoutineManagerOptions {
   return {
     file, now: () => clock.now,
     botState: (botId) => botId === "busy-bot" ? "busy" : "ready",
+    botMode: botId => botId === "level-bot" ? "auto" : undefined,
     goalState: () => "ready",
     createTask: () => ({ threadId: `thread-${++task}` }),
     createGoalTask: () => ({ threadId: `goal-thread-${++goalTask}` }),
@@ -81,6 +82,9 @@ function expectOnDisk(f: Fixture) {
   expect(byId(disk.runs)).toEqual(byId(plain(memory.runs)));
   expect(disk.routineRequestReceipts).toEqual(plain(memory.routineRequestReceipts));
 }
+
+const readyMade = (f: Fixture) => f.m.create({ name: "Brief", prompt: "Check my morning", botId: f.a.botId,
+  schedule: { type: "daily", time: "07:00", weekdays: [1] } }, undefined, { readyMade: "morning-brief" });
 
 /** Every public RoutineManager method, each driven once against the fixture. */
 const DRIVERS: Record<string, (f: Fixture) => unknown> = {
@@ -151,6 +155,7 @@ const DRIVERS: Record<string, (f: Fixture) => unknown> = {
     expect(f.m.latestRunForRoutine(f.a.id, 'another-owner')).toBeUndefined();
   },
   listRoutines: f => f.m.listRoutines(),
+  hasRoutines: f => expect(f.m.hasRoutines()).toBe(true),
   listRuns: f => f.m.listRuns(),
   activeRunForBot: f => f.m.activeRunForBot("bot-a"),
   activeBotRunForBot: f => f.m.activeBotRunForBot("bot-a"),
@@ -177,6 +182,17 @@ const DRIVERS: Record<string, (f: Fixture) => unknown> = {
   cardOpened: f => expect(f.m.cardOpened(f.thread, "card-1", "Approve the write")).toBe(true),
   cardClosed: f => { f.m.cardOpened(f.thread, "card-1", "Approve the write"); f.m.cardClosed(f.thread, "card-1"); },
   routineRunForThread: f => f.m.routineRunForThread(f.thread),
+  readyRun: f => expect(f.m.readyRun(f.thread)).toBe(false),
+  configureBrief: f => {
+    const brief = readyMade(f);
+    expect(f.m.configureBrief(brief.id, { topics: "weaving" }, [{ app: "gmail", accountId: "one" }])?.sources).toEqual([{ app: "gmail", accountId: "one" }]);
+  },
+  routineDesk: f => {
+    const brief = readyMade(f);
+    internals(f.m).routines.find(item => item.id === brief.id)!.desk = [{ id: "glaze", title: "Glaze", choice: "carry", since: f.clock.now, state: "waiting", from: [] }];
+    f.m.routineDesk(brief.id, { action: "save", choices: [{ id: "glaze", choice: "done" }] });
+    expect(f.m.routineDesk(brief.id, { action: "go" })?.items).toMatchObject([{ id: "glaze", state: "done" }]);
+  },
   // L5H 2.3: a run with no result marker has nothing owed, held or to clear (the unrouted base path)
   clearEventResult: f => expect(f.m.clearEventResult(f.running.id, "written")).toBe(false),
   eventResultsOwed: f => expect(f.m.eventResultsOwed()).toEqual([]),
@@ -266,6 +282,15 @@ const DRIVERS: Record<string, (f: Fixture) => unknown> = {
   runSeatWait: f => { f.m.runSeatWait(f.running.id, "working-folder"); f.m.runSeatWait(f.running.id, null); },
   notePinnedBundle: f => f.m.notePinnedBundle(f.thread, "bundle-1"),
   // ROUTINE-DELIVER-1010: the durable delivery marker. The failed manual run of B is settled with its result still owed (pending)
+  startLevel: async f => {
+    const routine = f.m.create({ name: "Ceiling", prompt: "Check the schedule", botId: "level-bot", target: "bot", runOn: "ember",
+      enabled: false, schedule: { type: "interval", everyMinutes: 60, anchorAt: f.clock.now + HOUR } });
+    const run = f.m.runNow(routine.id)!;
+    await f.m.tick();
+    expect(f.m.startLevel(run.id)).toBe("auto");
+    expect(f.m.startLevel("missing-fixture-run")).toBe("ask");
+    expect(readRoutinesWithRuns(f.file).runs.find(item => item.id === run.id)?.startLevel).toBe("auto");
+  },
   runById: f => expect(f.m.runById(f.failing.id)?.delivery?.state).toBe("pending"),
   pendingDeliveries: f => expect(f.m.pendingDeliveries().map(run => run.id)).toContain(f.failing.id),
   recordRunDelivery: f => expect(f.m.recordRunDelivery(f.failing.id, "chat-delivered")?.delivery).toEqual({ state: "pending", threadId: "chat-delivered" }),

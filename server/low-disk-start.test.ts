@@ -6,7 +6,8 @@
 // HEADLESS ONLY: throwaway HOME under /strict and a probed port.
 import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
@@ -29,7 +30,7 @@ describe.skipIf(!onStrictMount)("boot tolerance: the start on a real small files
   /** Every server of an earlier leg stopped and its directory (ballast included) gone, so each leg starts with the filesystem's whole space. */
   const clear = async () => {
     for (const run of runs) if (run.exited() === undefined) await waitForExit(run.child, { signal: "SIGTERM" });
-    for (const leg of ["a3", "a3-static", "a4", "a5", "a5e", "a5b", "b2", "w5-migration", "w5-marker", "w5-lock", "owed-passes", "aside"]) rmSync(join(STRICT, leg), { recursive: true, force: true });
+    for (const leg of ["restored-boot", "a3", "a3-static", "a4", "a5", "a5e", "a5b", "b2", "w5-migration", "w5-marker", "w5-lock", "owed-passes", "aside"]) rmSync(join(STRICT, leg), { recursive: true, force: true });
   };
   afterAll(clear);
   const begin = (home: string, port: number, env: Record<string, string> = {}) => { const run = startServer(home, port, env); runs.push(run); return run; };
@@ -100,6 +101,93 @@ describe.skipIf(!onStrictMount)("boot tolerance: the start on a real small files
     };
     return { queueFile, stateOf, untouched, watchCards, freshStart, hold, settled: remaining.settled, recovered: remaining.ready };
   }
+
+  it.each(["installation", "destination", "destination during write"])("exports a ZIP with limited space on the %s", async limited => {
+    const { installationRecoveryCommand: run } = await import("./installation-recovery-command.ts");
+    await clear();
+    const small = mkdtempSync(join(STRICT, "zip-")), large = mkdtempSync(join(tmpdir(), "zip-"));
+    try {
+      const [source, output] = limited === "installation" ? [small, large] : [large, small];
+      const data = join(source, "data"), file = join(output, "save.zip");
+      mkdirSync(data);
+      const db = new DatabaseSync(join(data, "messages.db"));
+      try {
+        const { initializeMessageTables } = await import("./message-tables.ts");
+        initializeMessageTables(db);
+        // Model a 500 MiB database at 1:100 scale with rows that survive the snapshot's VACUUM.
+        const insert = db.prepare("INSERT INTO messages(thread_id,id,at,role,kind,text,json) VALUES('t',?,1,'user','text',?,?)");
+        const text = "a".repeat(128 * 1024);
+        for (let n = 0; n < 20; n++) {
+          const id = "m" + n;
+          insert.run(id, text, JSON.stringify({ id, at: 1, role: "user", kind: "text", text }));
+        }
+        db.exec("INSERT INTO thread_state VALUES('t','m19')");
+      } finally { db.close(); }
+      expect(statSync(join(data, "messages.db")).size).toBeGreaterThanOrEqual(5 * MiB);
+      if (limited === "destination during write") {
+        mkdirSync(join(data, "workspaces"));
+        writeFileSync(join(data, "workspaces", "notes"), Buffer.alloc(14 * MiB));
+      }
+      const budget = (limited === "installation" ? 1 : limited === "destination" ? 7 : 22) * MiB;
+      fillTo(join(small, "ballast"), budget);
+      expect(freeBytes()).toBeLessThanOrEqual(budget);
+      const saved = await run(["backup", "--data-dir", data, "--output", file]).catch(error => error.code);
+      expect(saved).toMatchObject({ ok: true });
+      expect(await run(["inspect", "--archive", file])).toMatchObject({ ok: true, sha256: saved.sha256, database: { status: "copied", messages: 20 } });
+      for (const dir of [small, large]) expect(readdirSync(dir).filter(name => name.startsWith(".murage-state-snapshot-"))).toEqual([]);
+    } finally {
+      rmSync(small, { recursive: true, force: true });
+      rmSync(large, { recursive: true, force: true });
+    }
+  });
+
+  it.each([true, false])("restored database on a full disk, interrupted first start %s", { timeout: 120_000 }, async interrupted => {
+    const { installationRecoveryCommand: recover } = await import("./installation-recovery-command.ts");
+    await clear();
+    const port = await freePortBlock([0, 1]);
+    const home = join(STRICT, "restored-boot"), source = join(home, "source"), target = join(home, "target");
+    const archive = join(home, "save.zip"), ballast = join(home, "ballast");
+    mkdirSync(source, { recursive: true });
+    writeFileSync(join(source, "config.json"), JSON.stringify({ instances: {} }));
+    const stop = `import { DatabaseSync } from "node:sqlite";
+      const exec = DatabaseSync.prototype.exec;
+      DatabaseSync.prototype.exec = function (sql) {
+        if (sql.includes("CREATE TABLE IF NOT EXISTS team_identities") &&
+            this.prepare("PRAGMA database_list").get().file.endsWith("/source/messages.db")) process.exit(86);
+        return exec.call(this, sql);
+      };`;
+    const initial = begin(home, port, { MURAGE_DATA_DIR: source, ...(interrupted ? { NODE_OPTIONS: "--import=data:text/javascript," + encodeURIComponent(stop) } : {}) });
+    if (interrupted) {
+      expect(await waitExited(initial)).toBe(true);
+      expect(initial.exited()).toBe(86);
+    } else {
+      expect(await healthOk(port, initial)).toBe(true);
+      await waitForExit(initial.child, { signal: "SIGTERM" });
+    }
+    const saved = await recover(["backup", "--data-dir", source, "--output", archive]);
+    const dir = ["--data-dir", target];
+    const restored = await recover(["restore", ...dir, "--archive", archive, "--sha256", String(saved.sha256)]);
+    expect(restored.status).toBe("restored-review-required");
+    const review = await recover(["review", ...dir]);
+    await recover(["activate", ...dir, "--review-hash", String(review.reviewHash), "--acknowledge-notice", "yes"]);
+    const before = snapshot(target);
+    expect(Boolean(before.tables.team_identities)).toBe(!interrupted);
+    fillTo(ballast, 2 * MiB);
+    expect(freeBytes()).toBeLessThanOrEqual(2 * MiB);
+    const low = begin(home, port, { MURAGE_DATA_DIR: target });
+    expect(await healthOk(port, low), "restored data opens read-only").toBe(true);
+    expect((await health(port)).diskLow?.mode).toBe("read-only");
+    const refused = await fetch(`http://127.0.0.1:${port}/api/bots`, { method: "POST", headers: await desktopHeaders(port), body: "{}" });
+    expect(await refused.json()).toMatchObject({ error: OWNER_COPY, reason: "read-only-start" });
+    await waitForExit(low.child, { signal: "SIGTERM" });
+    expect(snapshot(target)).toEqual(before);
+    rmSync(ballast);
+    const normal = begin(home, port, { MURAGE_DATA_DIR: target });
+    expect(await healthOk(port, normal)).toBe(true);
+    expect((await health(port)).diskLow).toBeUndefined();
+    await waitForExit(normal.child, { signal: "SIGTERM" });
+    expect(snapshot(target).tables.team_identities).toBeDefined();
+  });
 
   it("A3 a read-only start is an ordinary start to the shell", { timeout: 300_000 }, async () => {
     const port = await freePortBlock([0, 1], 19_931, 200);

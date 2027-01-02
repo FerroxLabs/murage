@@ -4,7 +4,8 @@ import { spawn } from "node:child_process";
 import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
+import { runLivenessProbe } from "./mcp-bridge.ts";
 import { removeTempDirSync } from "./testing/cleanup.ts";
 
 it.each([false, true])("the real bridge strips inherited release defaults before applying caller overrides (overrides: %s)", async (overrides) => {
@@ -58,4 +59,13 @@ it.each([false, true])("the real bridge strips inherited release defaults before
     }
     removeTempDirSync(dir);
   }
+});
+
+it("checks VPS liveness without bridge credentials", async () => {
+  const names = ["MURAGE_CONTROL_TOKEN", "MURAGE_CRED_FILE", "MURAGE_CRED_SERVER", "MURAGE_RELEASE_TOKEN"];
+  try {
+    for (const name of names) vi.stubEnv(name, "fixture");
+    const probe = `process.exit(process.env.PATH && !${JSON.stringify(names)}.some(name => name in process.env) ? 0 : 1)`;
+    expect(await runLivenessProbe({ command: process.execPath, args: ["-e", probe] })).toBe(true);
+  } finally { vi.unstubAllEnvs(); }
 });

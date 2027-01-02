@@ -1,3 +1,4 @@
+import { FluxCreditCheck } from "../shared/flux-refusal-copy.ts";
 import { fluxRouteFor, registerBusyloopPayloadSite } from "../shared/flux-route.ts";
 import { checkFluxBudget, FluxBudgetReached } from "./voice/flux-budget.ts";
 import { createHash, randomUUID } from "node:crypto";
@@ -12,6 +13,7 @@ import {
   assembleImagePrompt, builtInImageCapabilities, exactTarget, fluxBuiltInModels, fluxImageModelLabel, isRetiredFluxImageModel, openRouterCapabilities, parseFluxImageCatalogue, promptTooLongMessage,
   resolveImageSize, sentModelFor, type FluxCatalogue, type ImageModelCapabilities, type ImageSizeRequest, type ResolvedImageSize,
 } from "../shared/image-capabilities.ts";
+import { channelReplyLocale } from "./channels/reply-text.ts";
 import { currentFluxImage, isEndingFluxImage, isShutDownModel, shutDownImageLine } from "../shared/model-shutdowns.ts";
 import {
   BUFFERED_DEADLINE_MS, ImageDeliveryError, LONG_RENDER_SECONDS, RENDER_CEILING_MS, defaultSleep, idleTimeoutMs, idleWatch, parseImageJob, pollImageJob, readImageEventStream,
@@ -279,7 +281,7 @@ async function providerErrorDetail(response: Response, fluxKey?: string): Promis
   try {
     // Bounded as it is read: a chunked error body has no length to check first.
     const body = await boundedJson(response, 64 * 1024);
-    if (fluxKey) checkFluxBudget(response.status, body, "https://api.fluxrouter.ai/v1", fluxKey);
+    if (fluxKey) checkFluxBudget(response.status, body, "https://api.fluxrouter.ai/v1", fluxKey, response.headers);
     const error = record(body) && record(body.error) ? body.error : record(body) ? body : null;
     if (!error) return "";
     const clean = (value: unknown, max: number) => typeof value === "string" && value.trim() ? redactSecretsInText(value.replace(/\s+/g, " ").trim()).slice(0, max) : "";
@@ -289,8 +291,8 @@ async function providerErrorDetail(response: Response, fluxKey?: string): Promis
     if (!code && !message) return "";
     return `: ${[code, message].filter(Boolean).join(": ")}`;
   } catch (error) {
-    if ((error as { code?: string })?.code === "MEMORY_CONTEXT_REVOKED" || error instanceof FluxBudgetReached) throw error;
-    if (fluxKey) checkFluxBudget(response.status, null, "https://api.fluxrouter.ai/v1", fluxKey);
+    if ((error as { code?: string })?.code === "MEMORY_CONTEXT_REVOKED" || error instanceof FluxBudgetReached || error instanceof FluxCreditCheck) throw error;
+    if (fluxKey) checkFluxBudget(response.status, null, "https://api.fluxrouter.ai/v1", fluxKey, response.headers);
     return "";
   }
 }
@@ -871,9 +873,9 @@ export class ImageGenerationService {
       const named = request.model ?? catalog.defaultModel;
       const modelId = named && connection.provider === "flux" ? currentFluxImage(named) : named;
       if (connection.provider === "flux" && ["flux-image-gpt2-high", "flux-image-gpt2-xl"].includes(modelId ?? "")) fail("unsupported-model", "This Flux GPT Image 2 alias is unavailable. Choose flux-image-gpt25-xhigh or flux-image-gpt25-xl explicitly; your selection was not changed.");
-      if (!modelId) { const offered = catalog.models.filter(item => item.generate && !item.disabledReason).map(item => item.id); fail("model-required", `This image connection has no default model, so a model must be named. Nothing was sent. ${offered.length ? `Pass model: ${offered.join(", ")}, or choose` : "Choose"} a model in Settings → Images.`); }
+      if (!modelId) { const offered = catalog.models.filter(item => item.generate && !item.disabledReason).map(item => item.id); fail("model-required", `This image connection has no default model, so a model must be named. Nothing was sent. ${offered.length ? `Pass model: ${offered.join(", ")}, or choose` : "Choose"} a model in Settings → Web, images and built-in tools.`); }
       const model = catalog.models.find(item => item.id === modelId);
-      if (!model && isShutDownModel(modelId)) fail("unsupported-model", shutDownImageLine(modelId!));
+      if (!model && isShutDownModel(modelId)) fail("unsupported-model", shutDownImageLine(modelId!, channelReplyLocale()));
       if (!model?.generate) fail("unsupported-model", "This model is not available for supported raster image generation.");
       const caps = model!.capabilities;
       if (edit) {
@@ -1028,7 +1030,7 @@ export class ImageGenerationService {
         assertCredentialOrigin(connection.provider, url);
         return pollImageJob({ id, firstDelaySeconds, signal, sleep: this.options.sleep ?? defaultSleep, now: this.options.now ?? Date.now,
           // A changed connection, a lost authorization or a cancel stops at once with its own reason.
-          fatal: error => (error as { code?: string })?.code === "MEMORY_CONTEXT_REVOKED" || error instanceof ImageGenerationError || error instanceof FluxBudgetReached,
+          fatal: error => (error as { code?: string })?.code === "MEMORY_CONTEXT_REVOKED" || error instanceof ImageGenerationError || error instanceof FluxBudgetReached || error instanceof FluxCreditCheck,
           get: async pollSignal => {
             active();
             const response = await this.fetcher(fluxRouteFor(url).requestUrl, { headers: auth, signal: pollSignal, redirect: "error" });
@@ -1039,7 +1041,7 @@ export class ImageGenerationService {
               return { status: response.status, body: null };
             }
             const body = await boundedJson(response, imageResponseCap(count));
-            checkFluxBudget(response.status, body, "https://api.fluxrouter.ai/v1", connection.apiKey);
+            checkFluxBudget(response.status, body, "https://api.fluxrouter.ai/v1", connection.apiKey, response.headers);
             return { status: response.status, body };
           } });
       };
@@ -1118,7 +1120,7 @@ export class ImageGenerationService {
           if ((error as { code?: string })?.code === "MEMORY_CONTEXT_REVOKED") throw error;
           if (uploadStalled) fail("upload-stalled", `The upload to ${imageProviderName(connection.provider)} stalled: no image data moved for ${Math.round(UPLOAD_STALL_MS / 1000)} seconds, so Murage stopped. The image may not have reached ${imageProviderName(connection.provider)}. Nothing was retried automatically.`, "uncertain");
           if (answer?.fired()) fail("provider-timeout", `${imageProviderName(connection.provider)} did not send the image within ${Math.round(FLUX_ANSWER_DEADLINE_MS / 1000)} seconds, so Murage stopped waiting. The render may still have finished on its side. Check before trying again; no automatic retry was attempted.`, "uncertain");
-          if (retried && !(error instanceof ImageGenerationError) && !(error instanceof FluxBudgetReached)) {
+          if (retried && !(error instanceof ImageGenerationError) && !(error instanceof FluxBudgetReached || error instanceof FluxCreditCheck)) {
             const transport = describeTransportFailure(error);
             throw withFacts(new ImageGenerationError(transport.code, `${transport.message} The first connection could not be opened, so Murage tried once more on a new connection; no further retry was attempted.`, outcome), transport);
           }
@@ -1176,7 +1178,7 @@ export class ImageGenerationService {
       const metadata: GeneratedImageMetadata = { ...base, delivered: images.map(item => item.delivered) };
       return { artifact: artifacts[0]!, artifacts, metadata: { ...metadata, summary: imageResultSummary(metadata) } };
     } catch (error) {
-      if ((error as { code?: string })?.code === "MEMORY_CONTEXT_REVOKED" || error instanceof FluxBudgetReached) throw error;
+      if ((error as { code?: string })?.code === "MEMORY_CONTEXT_REVOKED" || error instanceof FluxBudgetReached || error instanceof FluxCreditCheck) throw error;
       if (error instanceof ImageDeliveryError) { outcome = error.outcome; throw new ImageGenerationError(error.code, error.message, error.outcome); }
       if (error instanceof ImageGenerationError) {
         // Only deterministic local validation, before any external read or

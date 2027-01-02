@@ -26,7 +26,9 @@ import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { GRACEFUL_CLOSE_MESSAGE } from "../electron/server-child-lifecycle.mjs";
 import { removeTempDir, waitForExit } from "./testing/cleanup.ts";
+import { awaitFixtureServer, FIXTURE_STARTUP_MS } from "./testing/fake-engine-server.ts";
 import { freePortBlock } from "./testing/ports.ts";
+import { fixturePlatformEnv } from "./testing/platform-fixtures.ts";
 import { redactSecrets } from "./redact.ts";
 
 const SERVER_DIR = dirname(fileURLToPath(import.meta.url));
@@ -111,6 +113,7 @@ describe("an engine change or an app close around a run waiting for the person",
       windowsHide: true,
       cwd: join(SERVER_DIR, ".."),
       env: {
+        ...fixturePlatformEnv(),
         ...(process.env.PATH ? { PATH: process.env.PATH } : {}),
         HOME: home,
         USERPROFILE: home,
@@ -122,17 +125,12 @@ describe("an engine change or an app close around a run waiting for the person",
       // utility-process port does in the app.
       stdio: ["ignore", "pipe", "pipe", "ipc"],
     });
+    child.stdout!.resume(); // read, or on Windows the server waits at its next log line once the pipe is full
     child.stderr!.on("data", (chunk) => (stderr += chunk));
     if (packaged) child.on("message", (message: { type?: string; secret?: string }) => {
       if (message?.type === "murage:desktop-secret" && message.secret) desktopHeaders = { "x-murage-surface": "desktop", "x-murage-surface-secret": message.secret };
     });
-    const deadline = Date.now() + 30_000;
-    for (;;) {
-      try { if ((await fetch(`${base}/api/health`)).ok) break; } catch { /* not up yet */ }
-      if (Date.now() > deadline) throw new Error(`server never came up. stderr:\n${stderr}`);
-      if (child.exitCode !== null) throw new Error(`server exited ${child.exitCode}. stderr:\n${stderr}`);
-      await new Promise((resolve) => setTimeout(resolve, 150));
-    }
+    await awaitFixtureServer(child, base, () => stderr);
   };
 
   const makeBot = async (name: string) => {
@@ -186,19 +184,19 @@ describe("an engine change or an app close around a run waiting for the person",
       instances: {
         claude: {
           driver: "claudeAgent",
-          environment: { FAKE_CLAUDE_MODE: "happy", FAKE_CLAUDE_PERM_INPUT: JSON.stringify({ command: "touch ./engine-change-fixture" }) },
+          environment: { FAKE_CLAUDE_MODE: "happy", FAKE_CLAUDE_MCP_CATALOG_ONLY: "1", FAKE_CLAUDE_PERM_INPUT: JSON.stringify({ command: "touch ./engine-change-fixture" }) },
           config: { cli: FAKE_CLAUDE },
         },
         other: {
           driver: "claudeAgent",
           displayName: "Other engine",
-          environment: { FAKE_CLAUDE_MODE: "happy" },
+          environment: { FAKE_CLAUDE_MODE: "happy", FAKE_CLAUDE_MCP_CATALOG_ONLY: "1" },
           config: { cli: FAKE_CLAUDE },
         },
       },
     }));
     await start();
-  }, 40_000);
+  }, FIXTURE_STARTUP_MS + 10_000);
 
   afterAll(async () => {
     if (child) await waitForExit(child, { signal: "SIGTERM" });

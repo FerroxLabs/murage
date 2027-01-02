@@ -1,6 +1,6 @@
 // Secondary mutation lint (not a security boundary). Every tracked file is read; executable syntax is
 // inspected, so strings used as negative fixtures are not executable exemptions.
-import { existsSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { extname, resolve } from 'node:path';
 import ts from 'typescript';
@@ -26,16 +26,31 @@ export function markedExecutable(root, file) {
   return execFileSync('git', ['ls-files', '-s', '--', file], { cwd: root, encoding: 'utf8' }).startsWith('100755 ');
 }
 
-export function auditReleaseMutations(root, overrides = new Map(), files = trackedFiles(root), { releaseGetOnly = false, invocationsOnly = false } = {}) {
+export function auditReleaseMutations(root, overrides = new Map(), files = trackedFiles(root), { releaseGetOnly = false, invocationsOnly = false, archive = false } = {}) {
   const hits = [], errors = [];
   const names = new Set([...files, ...overrides.keys()]);
   const reached = new Map(), inspected = new Set();
-  const read = file => overrides.get(file) ?? readFileSync(resolve(root, file), 'utf8');
+  const read = file => {
+    const overridden = overrides.get(file);
+    if (overridden != null) return overridden;
+    const path = resolve(root, file);
+    if (archive && lstatSync(path).isSymbolicLink() && !names.has(repositoryTarget(realpathSync(root), realpathSync(path)))) throw Error('Archive link target is outside the inventory');
+    return readFileSync(path, 'utf8');
+  };
+  // An exported Windows tree has no Git executable bits to distinguish saved output from scripts.
+  const executable = file => archive && process.platform === 'win32' || markedExecutable(root, file);
   function invocations(file, source, javascript = false, treeFactory) {
     for (const call of interpreterFileInvocations(source, javascript, treeFactory, treeFactory && extname(file))) {
       if (call.target !== undefined) {
-        const target = repositoryTarget(root, call.target);
-        if (target && (overrides.has(target) || (existsSync(resolve(root, target)) && statSync(resolve(root, target)).isFile()))) reached.set(`${target}:${call.javascript}`, {file: target, javascript: call.javascript});
+        let target = repositoryTarget(root, call.target);
+        if (!target) continue;
+        if (archive && !names.has(target)) {
+          const path = resolve(root, target);
+          if (!existsSync(path)) continue;
+          target = repositoryTarget(realpathSync.native(root), realpathSync.native(path));
+          if (!target || !names.has(target)) continue;
+        }
+        if (overrides.has(target) || (existsSync(resolve(root, target)) && statSync(resolve(root, target)).isFile())) reached.set(`${target}:${call.javascript}`, {file: target, javascript: call.javascript});
       } else inspect(file, call.inline, call.javascript);
     }
   }
@@ -54,6 +69,7 @@ export function auditReleaseMutations(root, overrides = new Map(), files = track
     if (!releaseGetOnly && file !== 'scripts/release-guard.mjs' && /https:\/\/(?:api|uploads)\.github\.com\//.test(source) &&
         /\b(?:curl|wget|Invoke-RestMethod|Invoke-WebRequest)\b/.test(source) &&
         /(?:-X\s*|--(?:request|method)[=\s]+|-Method\s+)["']?(?:POST|PATCH|PUT|DELETE)\b|--(?:data(?:-\w+)?|json|post-data|post-file)\b/.test(source)) add(file, 'GitHub API URL with mutating shell command', line, owner, guarded);
+    if (!releaseGetOnly && !/release|publish/i.test(source)) return;
     const urls = new Map([...source.matchAll(/^\s*(?:export\s+)?(\w+)=["']?(https:\/\/[^\s"']+)/gm)].map(m => [m[1], m[2]]));
     for (let command of source.split(/[\n;]/)) {
       if (/^\s*#/.test(command)) continue;
@@ -104,6 +120,7 @@ export function auditReleaseMutations(root, overrides = new Map(), files = track
       // split a release URL marker before the parser joins it.
       if (!/release|\bgh\b|\bpublish\b|\\(?:[ux]|[\r\n\u2028\u2029])/i.test(source)) return;
       const tree = parseTree();
+      const releaseApi = /releases\b|\\/.test(source);
       const variables = new Map();
       function collect(node) {
         if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer) variables.set(node.name.text, node.initializer);
@@ -118,8 +135,7 @@ export function auditReleaseMutations(root, overrides = new Map(), files = track
         if (ts.isArrayLiteralExpression(node)) return node.elements.map(n => value(n, depth + 1)).join(' ');
         return node.getText(tree);
       }
-      function visit(node) {
-        if (!ts.isPropertyAssignment(node) && !ts.isCallExpression(node)) { ts.forEachChild(node, visit); return; }
+      function location(node) {
         let owner = node.parent;
         while (owner && !ts.isFunctionLike(owner)) owner = owner.parent;
         const guarded = ts.isFunctionDeclaration(owner ?? tree) &&
@@ -127,26 +143,30 @@ export function auditReleaseMutations(root, overrides = new Map(), files = track
           /const \{ assertSignalReleaseReady \} = await import\(["']\.\/signal-release-prerequisites\.mjs["']\)/.test(source);
         const label = owner?.name?.getText(tree);
         const line = tree.getLineAndCharacterOfPosition(node.getStart(tree)).line + 1;
+        return [line, label, guarded];
+      }
+      function visit(node) {
         if (ts.isPropertyAssignment(node) && node.name.getText(tree).replace(/["']/g, '') === 'publish' &&
-            (/\bprovider\s*[:=]/.test(value(node.initializer)) || /^(github|gitlab|s3|spaces|generic|keygen|snapStore|bitbucket)$/.test(value(node.initializer)))) add(file, 'builder publisher', line, label, guarded);
+            (/\bprovider\s*[:=]/.test(value(node.initializer)) || /^(github|gitlab|s3|spaces|generic|keygen|snapStore|bitbucket)$/.test(value(node.initializer)))) add(file, 'builder publisher', ...location(node));
         if (ts.isCallExpression(node)) {
           const name = node.expression.getText(tree), args = node.arguments;
-          if (/(?:\.|\[\s*["'])(?:createRelease|updateRelease|uploadReleaseAsset|deleteRelease|deleteReleaseAsset)(?:["']\s*\])?$/.test(name)) add(file, 'octokit mutation', line, label, guarded);
+          if (/(?:\.|\[\s*["'])(?:createRelease|updateRelease|uploadReleaseAsset|deleteRelease|deleteReleaseAsset)(?:["']\s*\])?$/.test(name)) add(file, 'octokit mutation', ...location(node));
           // Command wrappers (including this repository's checked/run helpers).
-          if (/^(?:gh|curl|wget|electron-builder)$/.test(value(args[0]))) shell(file, `${value(args[0])} ${value(args[1])}`, line, label, guarded);
-          else if (/(?:^|\.)(?:exec(?:File)?(?:Sync)?|spawn(?:Sync)?|run|checked|execa(?:Sync)?|system|execute)$/.test(name) && args[0]) shell(file, value(args[0]), line, label, guarded);
-          const call = args.map(n => value(n)).join(' ');
-          const methodOption = args.some(arg => {
-            const options = ts.isIdentifier(arg) ? variables.get(arg.text) : arg;
-            return options && ts.isObjectLiteralExpression(options) && options.properties.some(property =>
-              ts.isPropertyAssignment(property) && property.name.getText(tree).replace(/["']/g, '') === 'method' &&
-              (releaseGetOnly ? value(property.initializer) !== 'GET' : /^(POST|PATCH|PUT|DELETE)$/i.test(value(property.initializer))));
-          });
-          if (releaseGetOnly && /\/releases\b/.test(call) && (
-            /^(?!GET(?:\s|$))[A-Z]+(?:\s|$)/.test(value(args[0])) ||
-            /\.(?:head|options)$/.test(name))) add(file, 'release API requires GET', line, label, guarded);
-          if (/\/releases\b/.test(call) && (methodOption || /\.(?:post|patch|put|delete)$/.test(name) ||
-              (/request$/.test(name) && /^(?:POST|PATCH|PUT|DELETE)\s+.*\/releases\b/.test(value(args[0]))))) add(file, 'REST mutation', line, label, guarded);
+          const first = value(args[0]);
+          if (/^(?:gh|curl|wget|electron-builder)$/.test(first)) shell(file, `${first} ${value(args[1])}`, ...location(node));
+          else if (/(?:^|\.)(?:exec(?:File)?(?:Sync)?|spawn(?:Sync)?|run|checked|execa(?:Sync)?|system|execute)$/.test(name) && args[0]) shell(file, first, ...location(node));
+          if (releaseApi && args.some(arg => /\/releases\b/.test(value(arg)))) {
+            const methodOption = args.some(arg => {
+              const options = ts.isIdentifier(arg) ? variables.get(arg.text) : arg;
+              return options && ts.isObjectLiteralExpression(options) && options.properties.some(property =>
+                ts.isPropertyAssignment(property) && property.name.getText(tree).replace(/["']/g, '') === 'method' &&
+                (releaseGetOnly ? value(property.initializer) !== 'GET' : /^(POST|PATCH|PUT|DELETE)$/i.test(value(property.initializer))));
+            });
+            if (releaseGetOnly && (/^(?!GET(?:\s|$))[A-Z]+(?:\s|$)/.test(first) ||
+                /\.(?:head|options)$/.test(name))) add(file, 'release API requires GET', ...location(node));
+            if (methodOption || /\.(?:post|patch|put|delete)$/.test(name) ||
+                (/request$/.test(name) && /^(?:POST|PATCH|PUT|DELETE)\s+.*\/releases\b/.test(first))) add(file, 'REST mutation', ...location(node));
+          }
         }
         ts.forEachChild(node, visit);
       }
@@ -171,14 +191,14 @@ export function auditReleaseMutations(root, overrides = new Map(), files = track
     } else if (/\.mdx?$/.test(file)) {
       for (const block of source.matchAll(/```[^\n]*\n([\s\S]*?)```/g)) shell(file, block[1]);
     } else if (!/^(?:lane-)?evidence\/.*\.(?:log|diff|patch)$/.test(file) || /^#!/.test(source) ||
-        markedExecutable(root, file)) shell(file, source);
+        executable(file)) shell(file, source);
   }
   for (const file of [...names].sort()) {
     const source = read(file);
     inspect(file, source);
     // Remember the parser actually used, excluding passive saved output.
     if (!/\.(?:json|ya?ml|mdx?)$/.test(file) && (!/^(?:lane-)?evidence\/.*\.(?:log|diff|patch)$/.test(file) || /^#!/.test(source) ||
-        markedExecutable(root, file))) {
+        executable(file))) {
       inspected.add(`${file}:${/\.[cm]?[jt]sx?$/.test(file)}`);
     }
   }

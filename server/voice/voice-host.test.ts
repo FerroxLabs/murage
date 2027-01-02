@@ -1,8 +1,10 @@
+import { dispatch, extension } from "../testing/flux-turn.ts";
 import { fixtureHostRoute } from "../testing/protected-host.ts";
 import { readCallPresentation } from "../tts/call-presentation.ts";
 import { compileSpeechSource, REST_ON_SCREEN } from "../tts/speech-source.ts";
 import { runVoiceBrief, runVoiceHostTurn } from "../testing/protected-host.ts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import * as pagePolicy from "../flux-page-policy.ts";
 import { PassThrough } from "node:stream";
 
 import { allowedSentence, CitationFilter, dropLeadingFiller, SentenceSplitter, voiceHostPrompt, runVoiceHostTurn as productionHostTurn, type VoiceHostEvent, type VoiceHostState } from "./voice-host.ts";
@@ -625,6 +627,27 @@ describe("voice host route", () => {
     expect(state.recent).toEqual([{ who: "owner", text: "Summarise the board pack", at: NOW - 120_000 }]);
     expect(state.otherTasks).toEqual([{ title: "Travel", at: NOW - 3_600_000 }]);
     expect(state.needsYou).toHaveLength(1);
+  });
+
+  it("request policy / voice host", async ({ onTestFinished }) => {
+    const policy = vi.spyOn(pagePolicy, "fluxPageHeaderEnabled").mockReturnValue(true);
+    onTestFinished(() => { policy.mockRestore(); });
+    const warn = vi.spyOn(console, "warn");
+    const seen: Headers[] = [];
+    dispatch("t2", { integrations: extension });
+    for (const threadId of ["t2", "t1"]) {
+      await handleVoiceHostRoute("POST", "/api/bots/b1/voice-host", { body: { threadId, text: "hello" } } as any, fakeRes().res, {
+        ...deps, presentation: fixtureHostRoute(),
+        run: options => productionHostTurn({ ...options, fetchImpl: async (url, init) => {
+          seen.push(new Headers(init?.headers));
+          return sse([text("Hello.")])(url, init);
+        } }),
+      });
+    }
+    const notices = warn.mock.calls.filter(([message]) => String(message).includes("x-flux-no-retain"));
+    warn.mockRestore();
+    expect(seen.map(headers => headers.get("x-flux-no-retain"))).toEqual(["1", null]);
+    expect(notices).toHaveLength(1);
   });
 
   function fakeRes() {

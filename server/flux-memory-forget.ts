@@ -17,8 +17,8 @@ import { fluxUsageHeaders } from "./flux-usage-tags.ts";
 import { FLUX_KEY_BOUND_CODE, FLUX_MEMORY_API_BASE } from "./flux-memory-capture.ts";
 import { FLUX_MEMORY_APP, FLUX_MEMORY_APP_HEADER } from "./flux-memory-wire.ts";
 import {
-  allFluxForgets, currentFluxForget, dropFluxReceipts, dueFluxForgets, dueFluxMessageForgets, finishFluxForget, finishFluxMessageForget, fluxKeyFingerprint, fluxMessageForgetsOfKey, fluxMessageReceipts, fluxRouteProven, fluxThreadReceipts,
-  nextFluxForgetAt, setFluxKeyOff, updateFluxForget, updateFluxMessageForget, type FluxForgetRow, type FluxMessageForgetRow,
+  allFluxForgets, currentFluxForget, dropFluxReceipts, dueFluxForgets, dueFluxMessageForgets, finishFluxForget, finishFluxMessageForget, fluxKeyFingerprint, fluxMessageForgetsOfKey, fluxMessageOpenKeys, fluxMessageReceipts, fluxRouteProven, fluxThreadReceipts,
+  fluxAttemptPending, nextFluxForgetAt, resolveFluxMessageAttempts, setFluxKeyOff, updateFluxForget, updateFluxMessageForget, type FluxForgetRow, type FluxMessageForgetRow,
 } from "./flux-memory-spaces.ts";
 
 /** DELETE backoff by attempts, then SLOW_MS. */
@@ -135,8 +135,15 @@ export class FluxMemoryForget {
         const accepted = row.state === "owed" && now.state === "polling";
         jobs.push(async () => { await this.pause(accepted ? 0 : KEY_CHANGE_AGAIN_MS, limit); if (!limit.aborted) await ask(next); });
       };
+      const chats = (threadId: string) => allFluxForgets(db).filter((chat) => chat.kind === "thread" && chat.keyFp === fp && chat.threadId === threadId);
+      const message = async (row: FluxMessageForgetRow): Promise<void> => {
+        const before = chats(row.threadId).map((chat) => chat.space);
+        await this.forgetMessage(row);
+        // a save never answered: its chat is owed a delete only now, and is asked in this pass too
+        for (const chat of chats(row.threadId)) if (!before.includes(chat.space)) await ask(chat);
+      };
       const rows = (state: FluxForgetRow["state"]) => allFluxForgets(db).filter((row) => row.keyFp === fp && row.state === state).map((row) => () => ask(row));
-      jobs.push(...rows("owed"), ...fluxMessageForgetsOfKey(db, fp).map((row) => () => this.forgetMessage(row)), ...rows("polling"));
+      jobs.push(...rows("owed"), ...fluxMessageForgetsOfKey(db, fp).map((row) => () => message(row)), ...rows("polling"));
       const line = async () => { for (let job = jobs.shift(); job && !limit.aborted; job = jobs.shift()) await job().catch(() => {}); };
       await Promise.all(Array.from({ length: KEY_CHANGE_LINES }, line));
     } catch { this.log("[flux] memory-forget before a key change failed"); }
@@ -216,21 +223,29 @@ export class FluxMemoryForget {
     }
   }
 
-  /** GAPCHECK row 5: one forgotten memory's message, forgotten by id in each (space, key) its turn was captured to. Sent only when every
-   * capture is forgotten (200, 410, already_deleted, or the whole thread already forgotten); a capture under another key is never sent
-   * with this one and keeps the row on the slow cadence. */
+  /** GAPCHECK row 5: one forgotten memory's message, forgotten by id in each (space, key) its turn was captured to. Each key erases by itself:
+   * what is open under another key (a receipt, an unanswered send, a chat delete) never holds up this one, and is never sent with it. A receipt goes
+   * once Flux confirmed its delete (200, 410, already_deleted, or the whole thread or space already gone); the row is sent only when no copy is
+   * left open under any key. */
   private async forgetMessage(row: FluxMessageForgetRow): Promise<void> {
-    const db = this.deps.db();
-    const key = this.deps.key();
-    const later = (ms: number, status: number | null, attempts = row.attempts) => updateFluxMessageForget(db, row, { attempts, nextAt: this.now() + ms, lastStatus: status });
-    if (!key) { later(NO_KEY_MS, row.lastStatus); return; }
+    const db = this.deps.db(), key = this.deps.key(), fp = key ? fluxKeyFingerprint(key) : null, now = this.now();
     const thread = { space: "", keyFp: "", kind: "thread", threadId: row.threadId, threadTag: "", botId: "", state: "owed", opId: null, attempts: 0, polls: 0, nextAt: 0, createdAt: 0, lastStatus: null, fallbackAt: null } as FluxForgetRow;
+    let deadline: number | null = null;
+    // a send still waiting for its answer, under any key, is looked at again at its deadline
+    const later = (ms: number, status: number | null, attempts = row.attempts) => {
+      const at = this.now() + ms;
+      updateFluxMessageForget(db, row, { attempts, nextAt: deadline === null ? at : Math.min(at, deadline), lastStatus: status });
+    };
     if (!this.leaving && this.deps.busy(thread)) { later(BUSY_MS, row.lastStatus); return; }
-    const fp = fluxKeyFingerprint(key);
-    let otherKey = false;
+    const sends = resolveFluxMessageAttempts(db, row, now);
+    deadline = sends.next;
+    // the chat's delete under this key covers this message: the same pass asks it, then looks here again
+    if (fp && sends.owed.includes(fp)) { this.again = true; return; }
+    if (!key || !fp) { later(NO_KEY_MS, row.lastStatus); return; }
+    const chats = allFluxForgets(db).filter(owed => owed.kind === "thread" && owed.threadId === row.threadId && owed.keyFp === fp);
     for (const capture of fluxMessageReceipts(db, row)) {
       if (this.stopped) return;
-      if (capture.keyFp !== fp) { otherKey = true; continue; }
+      if (capture.keyFp !== fp || chats.some(chat => chat.space === capture.space)) continue;
       const answer = await this.request("POST", `${FLUX_MEMORY_API_BASE}/spaces/${encodeURIComponent(capture.space)}/forget`, key, { source_ids: [capture.sourceId] }, { ...thread, space: capture.space, keyFp: fp });
       const code = errorCode(answer.body);
       if (answer.status === 409 && code !== "memory_thread_forgotten") {
@@ -242,10 +257,16 @@ export class FluxMemoryForget {
       const ok = answer.status === 200 || answer.status === 410 || code === "already_deleted" || answer.status === 409 || (answer.status === 404 && code === "memory_not_found")
         || (answer.status >= 200 && answer.status < 300 && readOperation(answer.body).status === "already_deleted");
       if (!ok) { later(backoff(FORGET_BACKOFF_MS, row.attempts, SLOW_MS), answer.status, row.attempts + 1); return; }
+      dropFluxReceipts(db, capture, [capture.sourceId]);
     }
-    if (otherKey) { later(SLOW_MS, -1); return; }
-    finishFluxMessageForget(db, row, row.lastStatus);
-    this.log("[flux] memory-forget ok kind=message");
+    const open = fluxMessageOpenKeys(db, row);
+    if (open.length === 0) {
+      finishFluxMessageForget(db, row, row.lastStatus);
+      this.log("[flux] memory-forget ok kind=message");
+    } else if (open.includes(fp)) {
+      // this key's own chat delete, or its unanswered send: looked at again when that is next due, never before
+      later(Math.max(BUSY_MS, Math.min(...chats.map(chat => chat.nextAt), now + SLOW_MS) - now), row.lastStatus);
+    } else later(SLOW_MS, -1);
   }
 
   private async request(method: "DELETE" | "GET" | "POST", url: string, key: string, payload?: unknown, row?: FluxForgetRow): Promise<Answer> {
@@ -275,7 +296,7 @@ export class FluxMemoryForget {
    * key is never latched either way; an unproven-ownership row stays owed on the slow cadence. */
   private keyBound(row: FluxForgetRow, at: number): boolean {
     const db = this.deps.db();
-    if (row.state === "polling" || fluxRouteProven(db, row.space, row.keyFp)) {
+    if (row.state === "polling" || fluxRouteProven(db, row.space, row.keyFp) || fluxAttemptPending(db, row.space, row.keyFp)) {
       updateFluxForget(db, row, { nextAt: at + SLOW_MS, lastStatus: 409 });
       this.log("[flux] memory-forget waiting status=409 key_bound");
       return false;

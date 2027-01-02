@@ -78,5 +78,5 @@ test("desktop notification: the mirrored sentence for the app's locale, the serv
       post: async () => ({ reported: true, sentence: english }), showNotice: sentence => shown.push(sentence), words: backupSentenceWords("de") });
     assert.deepEqual(shown, [de["backup.stopped.administrator"]]);
   } finally { safeWipeSync(userData); }
-  assert.match(main, /post:body=>harnessJson\("\/api\/backup-failure-notice",body\),words:backupSentenceWords\(app\.getLocale\?\.\(\)\),/);
+  assert.match(main, /post:body=>harnessJson\("\/api\/backup-failure-notice",body\.action==="clear"\?\{\.\.\.body,verifiedAt:backupScheduleHost\.internalStatus\(\)\.lastVerified\?\.verifiedAt\?\?0\}:body\),words:backupSentenceWords\(app\.getLocale\?\.\(\)\),/);
 });

@@ -5,8 +5,12 @@
 // name, and a read never carries a wipe. Fixture strings are inert data, never
 // executed. The reader's own rule holds at every level, so the wipe table reads
 // `alwaysAskCommand` as well as the verdict.
-import { posix, win32 } from "node:path";
-import { describe, expect, it } from "vitest";
+import { join, posix, win32 } from "node:path";
+import { mkdirSync, mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { removeTempDir } from "./testing/cleanup.ts";
+import { stopLineRealpath } from "./stop-line-state.ts";
+import { afterAll, describe, expect, it } from "vitest";
 
 import { alwaysAskCommand } from "./always-ask.ts";
 import { autoVerdict, type AutoApprover, type AutoContext } from "./auto-approve.ts";
@@ -351,4 +355,51 @@ describe("a read never carries a wipe", () => {
     expect(rule(r`Format-Volume -DriveLetter C`)).toBe("disk-erase");
     expectProtectedPath(r`Get-ChildItem C:\Windows | Clear-Content`, CWD, "pwsh"); // MARKS r12 re-baseline
   });
+});
+
+describe("PowerShell folder reads", () => {
+  const desktop = "$d=[Environment]::GetFolderPath('Desktop'); $d; Get-ChildItem -Force (Join-Path $d 'Inbox') | Select-Object Mode,Length,LastWriteTime,Name | Format-Table -AutoSize | Out-String -Width 200";
+  const folders = "foreach ($d in 'Desktop','Documents','Downloads') { Get-ChildItem -Path (Join-Path $env:USERPROFILE $d) -Filter order.txt -Recurse -ErrorAction SilentlyContinue | Select-Object FullName, LastWriteTime | Format-List }";
+  const dataDir = mkdtempSync(join(tmpdir(), "folder-read-"));
+  const workspace = join(dataDir, "workspaces", "bot-one");
+  mkdirSync(workspace, { recursive: true });
+  afterAll(() => removeTempDir(dataDir));
+  const order = `Get-ChildItem -Path '${workspace}' -Recurse -Filter order.txt -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName; Get-Content $_.FullName }`;
+  const decide = (command: string, level: AutoApprover = AUTO, cwd = workspace, patch: Partial<AutoContext> = {}, input = {}) => {
+    const call: GrantCall = { engine: "acp", toolKind: "execute", toolCall: { name: "shell", input: { command, ...input } }, commandShell: "pwsh" };
+    const stopLine = classifyAsk({ ...call, tool: "shell", summary: command }, { cwd, home: dataDir, roots: [workspace], knownRecipients: new Set(), realpath: stopLineRealpath });
+    return autoVerdict({ id: "bot-one", ...level }, "shell", command, { ...OWNER_TURN, call, stopLine, threadId: "workspace", dataDir, commandCwd: cwd,
+      commandText: command, exactCommand: { command, cwd, engine: "acp" }, workFolder: workspace, ...patch });
+  };
+  it.each([["Desktop Inbox", desktop], ["literal folder loop", folders], ["workspace order files", order]] as const)("%s at each permission level", (_row, command) => {
+    expect.soft(decide(command, { autoApprove: false }).approve).toBeNull();
+    for (const level of [AUTO, FULL]) expect.soft(decide(command, level)).toMatchObject({ approve: expect.any(String) });
+  });
+
+  const relative = order.replace(`'${workspace}'`, ".");
+  it("Auto resolves a recursive read in the command folder", () => {
+    expect(decide(relative, AUTO, workspace, { workFolder: dataDir }, { cwd: workspace }).approve).toEqual(expect.any(String));
+  });
+  it.each([
+    ["outside", dataDir, {}, { cwd: dataDir }],
+    ["missing", workspace, { commandCwd: undefined }, {}],
+    ["invalid", workspace, { commandCwdInvalid: true }, {}],
+    ["different exact grant", workspace, { exactCommand: { command: relative, cwd: dataDir, engine: "acp" } }, {}],
+    ["different input", workspace, {}, { workdir: dataDir }],
+    ["conflicting fields", workspace, {}, { cwd: workspace, workdir: dataDir }],
+    ["unreadable", workspace, {}, { cwd: 1 }],
+  ] as const)("Auto holds a recursive read with %s command folder", (_row, cwd, patch, input) => {
+    expect(decide(relative, AUTO, cwd, patch, input).approve).toBeNull();
+  });
+
+  const changes = ["Remove-Item x", "Set-Content x y", "Out-File x", "Move-Item x y", "Invoke-Expression 'x'", "& 'x'", "$_.Delete()",
+    "[IO.File]::Delete('x')", "$(Remove-Item x)", "ri x", "del x", "sc x y", "Get-Content .env", "Get-Content ~/.ssh/id_rsa",
+    "Get-ChildItem -Exec x", "ForEach-Object { Remove-Item x }", "Get-Content $_.FullName > x", "Get-Content $_.FullName 2>> x"];
+  it.each([
+    ...changes.flatMap(change => [desktop.replace("$d; ", change + "; "), folders.replace("Format-List", change), order.replace("Get-Content $_.FullName", change)]),
+    desktop.replace("Desktop", "ApplicationData"), desktop.replace("Inbox", "../.ssh"), desktop + " > x", desktop.replace("-Width", "-Exec"),
+    folders.replace("'Documents'", "$(ri x)"), folders.replace("Downloads", ".."), folders.replace("order.txt", "id_rsa"),
+    order.replace(workspace, workspace + "/../bot-two"), order.replace("order.txt", ".env"), order.replace("order.txt", "*.key"),
+    order.replace("-Recurse", "-FollowSymlink -Recurse"), order.replace("FullName;", "FullName; & { $_.Delete() };"),
+  ])("Auto holds %s", command => { expect(decide(command).approve).toBeNull(); });
 });

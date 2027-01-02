@@ -78,6 +78,8 @@ export interface ExclusionAddon {
   /** macOS, Linux: the OTHER processes that have one of the files at `paths` open for writing (by device and inode; `index` says which
    * path), and those whose open files could not be read (with the user they run as; null: could not be told). */
   writers?(paths: string[]): FileWriters;
+  /** Linux takes a write lease on the open descriptor. macOS lists readers as well as writers. */
+  guardRemoval?(file: number | string[]): boolean | FileWriters;
   /** All platforms: the values of `names` in the environment of process `pid`, only the ones it has (Windows matches a name in any case),
    * or null when it cannot be read: gone, another user's, protected, or (Windows) a 32-bit process on 64-bit Windows. macOS
    * KERN_PROCARGS2, Linux /proc/<pid>/environ, Windows the process's PEB. Absent in an older build (engine-closed.ts then counts every

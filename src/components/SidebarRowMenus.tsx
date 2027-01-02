@@ -248,7 +248,7 @@ export function BotContextMenu({
       onSelect={() => dispatch({ type: "toggleSettings", open: true, botId: bot.id })} />
     <MenuRow icon={BookOpen} label={t("ux.face-g2.menu.addSkill")} onSelect={() => leaveSettingsPage(() => {
       dispatch({ type: "select", id: bot.id });
-      dispatch({ type: "toggleSettings", open: true, intent: { section: "skills", addSkill: true } });
+      dispatch({ type: "toggleSettings", open: true, botId: bot.id, intent: { section: "skills", addSkill: true } });
     })} />
     <MenuLine />
     <MenuRow icon={bot.pinned ? PinOff : Pin} label={t(bot.pinned ? "ux.face-g2.menu.unpin" : "ux.face-g2.menu.pin")}

@@ -144,16 +144,24 @@ describe("REDACT-MD-SINKS user-visible text", () => {
 // Row 19, server side: the sink is linear. A quadratic path is caught at 16 KiB
 // before the large sizes run, so a slow base fails on the assertion, not a hang.
 describe("REDACT-MD-SINKS clock (row 19, server sink)", () => {
-  const time = (text: string) => { const t = performance.now(); sink(text); return performance.now() - t; };
+  const time = (text: string, runs = 1) => {
+    const start = performance.now();
+    for (let i = 0; i < runs; i++) sink(text);
+    return (performance.now() - start) / runs;
+  };
   const build = (unit: string, bytes: number, tail = "") => unit.repeat(Math.ceil(bytes / unit.length)) + tail;
   it.each([
     ["**password**: alpha1234 "], ["**token**:\n"], ["token:"], ["«"], ["a_"], ["`"],
   ])("unit %j stays linear at 64 and 256 KiB", (unit) => {
     const tail = unit === "token:" ? "(" : "";
     expect(time(build(unit, 16 * 1024, tail))).toBeLessThan(100);
-    const best = (bytes: number) => { const text = build(unit, bytes, tail); return Math.min(time(text), time(text), time(text)); };
-    const t64 = Math.max(best(64 * 1024), 1);
-    const t256 = best(256 * 1024);
+    const small = build(unit, 64 * 1024, tail), large = build(unit, 256 * 1024, tail);
+    // Warm both sizes and alternate batches so a scheduler pause costs less per sample.
+    sink(small);
+    sink(large);
+    const samples = Array.from({ length: 3 }, () => [time(small, 4), time(large, 4)] as const);
+    const t64 = Math.max(Math.min(...samples.map(([smallMs]) => smallMs)), 1);
+    const t256 = Math.min(...samples.map(([, largeMs]) => largeMs));
     expect(t256 / t64).toBeLessThan(6);
     expect(t256).toBeLessThan(250);
   });

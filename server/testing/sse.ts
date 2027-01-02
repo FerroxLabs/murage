@@ -3,15 +3,15 @@
 // layer up (HTTP frames rather than adapter events).
 export interface SseRecorder {
   frames: any[];
-  /** Resolves with the first frame matching `pred`, already-seen ones
-   * included. Rejects after `timeoutMs` with what did arrive. */
+  /** Resolves with the first frame matching `pred`, including earlier frames.
+   * Without an explicit timeout, an abortable connection waits for its signal. */
   until(pred: (frame: any) => boolean, timeoutMs?: number): Promise<any>;
   close(): void;
 }
 
-export async function openSse(url: string, headers: Record<string, string> = {}): Promise<SseRecorder> {
+export async function openSse(url: string, headers: Record<string, string> = {}, signal?: AbortSignal): Promise<SseRecorder> {
   const controller = new AbortController();
-  const res = await fetch(url, { headers: { accept: "text/event-stream", ...headers }, signal: controller.signal });
+  const res = await fetch(url, { headers: { accept: "text/event-stream", ...headers }, signal: signal ? AbortSignal.any([signal, controller.signal]) : controller.signal });
   if (!res.ok || !res.body) {
     controller.abort();
     throw new Error(`SSE connect failed: ${res.status}`);
@@ -22,7 +22,7 @@ export async function openSse(url: string, headers: Record<string, string> = {})
     pred: (frame: any) => boolean;
     resolve: (frame: any) => void;
     reject: (error: Error) => void;
-    timer: ReturnType<typeof setTimeout>;
+    timer?: ReturnType<typeof setTimeout>;
   }> = [];
   const reader = res.body.getReader();
   const decoder = new TextDecoder();
@@ -75,12 +75,12 @@ export async function openSse(url: string, headers: Record<string, string> = {})
 
   return {
     frames,
-    until(pred, timeoutMs = 10_000) {
+    until(pred, timeoutMs = signal ? undefined : 10_000) {
       const seen = frames.find(pred);
       if (seen) return Promise.resolve(seen);
       if (closed) return Promise.reject(new Error("SSE stream closed before a matching frame arrived"));
       return new Promise((resolve, reject) => {
-        const timer = setTimeout(() => {
+        const timer = timeoutMs === undefined ? undefined : setTimeout(() => {
           const index = waiters.indexOf(waiter);
           if (index !== -1) waiters.splice(index, 1);
           reject(
@@ -89,7 +89,7 @@ export async function openSse(url: string, headers: Record<string, string> = {})
             ),
           );
         }, timeoutMs);
-        timer.unref?.();
+        timer?.unref?.();
         const waiter = { pred, resolve, reject, timer };
         waiters.push(waiter);
       });

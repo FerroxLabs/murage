@@ -185,3 +185,37 @@ it("a press whose send cannot start after the claim is told as held (409 answer_
   const db = new DatabaseSync(join(fixture.info.dataDir, "messages.db"), { readOnly: true });
   try { expect(db.prepare("SELECT status, notice FROM owner_sends WHERE send_id = ?").all(`widget-${widgetId}`)).toEqual([{ status: "refused", notice: "refused" }]); } finally { db.close(); }
 }, 60000);
+
+it("a scheduled form takes one owner reply as the next turn in the run conversation", async () => {
+  const bot = await newBot("Scheduled form");
+  const created = await api("POST", "/api/routines", {
+    name: "Choose a time", botId: bot.id, prompt: "Show the schedule form.", enabled: false,
+    schedule: { type: "once", at: Date.now() - 61_000 },
+  });
+  expect(created.status).toBe(201);
+  // The due time must leave room for the scheduler's full minute of dispatch spread.
+  expect((await api("PATCH", "/api/routines/" + created.body.routine.id, { enabled: true })).status).toBe(200);
+  const run = async () => (await api("GET", "/api/routines")).body.runs.find((r: any) => r.routineId === created.body.routine.id);
+  await expect.poll(() => JSON.stringify(dump()?.prompt ?? "").includes("Show the schedule form."), { timeout: 60000 }).toBe(true);
+  const { threadId, triggerSource, botId, manual } = await run();
+  expect(manual).toBe(false);
+  expect({ triggerSource, botId }).toEqual({ triggerSource: "schedule", botId: bot.id });
+  expect(threadId).not.toBe(bot.threadId);
+  const turn = dump()!;
+  const shown = await internal(turn.mcpConfig.mcpServers.agents.env.MURAGE_COMMS_TOKEN, "/api/internal/show-widget", { widget: BOOKING });
+  expect(shown.status).toBe(201);
+  const id = shown.body.widgetId;
+  expect((await widgetRow(threadId, id))?.widget.root.title).toBe(BOOKING.title);
+  writeFileSync(join(fixture.fixtureFinishGateDir, String(turn.pid)), "finish-and-exit");
+  await expect.poll(async () => (await run()).status, { timeout: 20000 }).toBe("completed");
+  const url = `/api/threads/${threadId}/widgets/${id}/respond`;
+  const press = { ref: "confirm", rev: 0, values: { date: "2027-01-21", time: "09:30", length: "60" } };
+  try {
+    expect((await api("POST", url, press)).status).toBe(200);
+    expect((await api("POST", url, press)).status).toBe(409);
+    await expect.poll(() => JSON.stringify(dump()?.prompt ?? "").includes("Date: 2027-01-21"), { timeout: 20000 }).toBe(true);
+    const messages = (await api("GET", `/api/threads/${threadId}/messages?limit=200`)).body.messages;
+    expect(messages.filter((m: any) => m.role === "user" && m.text.includes("Date: 2027-01-21"))).toHaveLength(1);
+    expect(ownerSends(`widget-${id}`)).toBe(1);
+  } finally { await api("POST", `/api/bots/${bot.id}/interrupt`, { threadId }); }
+}, 120000);

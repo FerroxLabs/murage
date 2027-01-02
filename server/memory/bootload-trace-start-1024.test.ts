@@ -43,7 +43,7 @@ beforeEach(() => {
   db.exec("COMMIT");
   db.exec("UPDATE memory_jobs SET status='complete',cursor=100");
   vi.mocked(fork).mockImplementation(() => { throw new Error("no helper is spawned in this test"); });
-});
+}, 300_000); // preparation: the captures have their own limit, the test keeps its own
 afterEach(async () => { await controller?.stop().catch(() => {}); controller = undefined; for (const f of restore.splice(0).reverse()) f(); setMemoryCaptureRoster(null); closeDatabase(); vi.clearAllMocks(); });
 
 /** Page reads of the PIP thread walk (pip-admission.ts threadSourcePageSql page statement) on this connection. */

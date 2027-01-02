@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { ENGINE_STOP_UNCONFIRMED_SENTENCE } from "../shared/engine-close-copy.ts";
 import { launchVerificationServer, type VerificationServer } from "../scripts/control-murage.ts";
+import { withTurnSecrets } from "./testing/fixture-dump.ts";
 
 const SERVER_DIR = dirname(fileURLToPath(import.meta.url));
 let fixture: VerificationServer, headers: Record<string, string> = {};
@@ -30,6 +31,8 @@ beforeAll(async () => {
     const file = name => path.join(process.env.MURAGE_DATA_DIR, name);
     const cfg = JSON.parse(fs.readFileSync(file('config.json'), 'utf8'));
     cfg.instances.agy = { driver: 'antigravityAgent', displayName: 'agy', config: { cli: ${JSON.stringify(join(SERVER_DIR, "testing", "fake-agy-cli.ts"))} }, environment: { FAKE_AGY_HOLD_AFTER_USAGE: '1', FAKE_AGY_RUN_HOOKS: '1' } };
+    // the lead of a team: it hands work to a bot on agy while its own turn waits
+    cfg.instances.lead = { ...cfg.instances.verification, displayName: 'lead', environment: { FAKE_CLAUDE_DUMP_EACH_TURN: '1', FAKE_CLAUDE_DUMP: file('lead.json'), FAKE_CLAUDE_HOLD_MARKER: 'pausework', FAKE_CLAUDE_HOLD_GATE: file('lead.go') } };
     fs.writeFileSync(file('config.json'), JSON.stringify(cfg));
     const { CliMountRelay } = await import(${JSON.stringify(relay)});
     const finish = CliMountRelay.prototype.finish;
@@ -38,7 +41,8 @@ beforeAll(async () => {
       const marker = () => fs.statSync(file('hold-handover'), { throwIfNoEntry: false })?.mtimeMs, own = marker(); // this row's marker only
       const closed = await finish.apply(this, args);
       await new Promise(resolve => setTimeout(resolve, 1500));
-      const answer = closed && !fs.existsSync(file('tool-stays-open'));
+      const open = fs.existsSync(file('tool-stays-open')) ? fs.readFileSync(file('tool-stays-open'), 'utf8') : undefined; // empty: every chat's tool, else the named chat's
+      const answer = closed && !(open === '' || open === this.turn.threadId);
       fs.appendFileSync(file('closes.log'), answer + '\\n');
       setTimeout(() => { if (marker() === own) fs.rmSync(file('hold-handover'), { force: true }); }, 300);
       return answer;
@@ -54,6 +58,14 @@ beforeAll(async () => {
         fs.appendFileSync(file('handed.log'), turn.threadId + '\\n');
         return started;
       };
+      // the engine answers a Stop only after its turn ended and was released; or it fails then
+      const stop = instance.adapter.interruptTurn.bind(instance.adapter);
+      instance.adapter.interruptTurn = async (...args) => {
+        const answer = await stop(...args);
+        if (fs.existsSync(file('answers-late'))) await new Promise(resolve => setTimeout(resolve, 1000));
+        if (fs.existsSync(file('stop-fails'))) throw new Error('the engine did not answer the Stop');
+        return answer;
+      };
       return instance;
     };
   ` });
@@ -61,9 +73,9 @@ beforeAll(async () => {
 }, 45_000);
 afterAll(async () => { await fixture?.close(); });
 
-const newBot = async (name: string) => {
+const newBot = async (name: string, instanceId = "agy") => {
   const engines = (await api("GET", "/api/instances")).body.instances;
-  const made = await api("POST", "/api/bots", { name, modelSelection: { instanceId: "agy", model: engines.find((engine: any) => engine.instanceId === "agy").models.options[0].id } });
+  const made = await api("POST", "/api/bots", { name, modelSelection: { instanceId, model: engines.find((engine: any) => engine.instanceId === instanceId).models.options[0].id } });
   expect(made.status, JSON.stringify(made.body)).toBe(201);
   await api("PATCH", `/api/bots/${made.body.bot.id}`, { computer: "off", browser: false, composio: false });
   return made.body.bot as { id: string; threadId: string };
@@ -110,6 +122,59 @@ it.each(STOPS.flatMap(([name, stop]) => [[name, "stays open", stop], [name, "clo
     const answer = await press();
     expect(closes().slice(before), "the mounted tool never answered").toContain(String(!open));
     expect(answer.status, JSON.stringify(answer.body)).toBe(open ? 409 : 200);
-    if (open) expect(answer.body.code ?? answer.body.error).toBe(answer.body.code ? "provider_stop_unconfirmed" : ENGINE_STOP_UNCONFIRMED_SENTENCE);
+    if (open) {
+      expect(answer.body.ok).not.toBe(true);
+      expect(answer.body.code ?? answer.body.error).toBe(answer.body.code ? "provider_stop_unconfirmed" : ENGINE_STOP_UNCONFIRMED_SENTENCE);
+    }
   } finally { for (const name of ["tool-stays-open", "hold-handover"]) rmSync(file(name), { force: true }); }
 }, 90_000);
+
+// The same ending in a bot from another team that works on a run: its turn is over and released before its engine answers the Stop.
+it.each([
+  ["Cancel run", "stays open"], ["Stop on this computer", "stays open"], ["Stop the whole bot", "stays open"],
+  ["Cancel run", "Stop fails"], ["Cancel run", "closes"],
+] as const)("%s and a shared worker whose engine ended first: %s", async (button, engine) => {
+  const name = `${button} ${engine}`;
+  const lead = await newBot("Lead " + name, "lead"), worker = await newBot("Worker " + name);
+  for (const [id, body] of [[lead.id, { section: name, chiefOfStaff: true, chiefScope: "section", autoApprove: true, acknowledgeLocalAuto: true }], [worker.id, { section: "Elsewhere" }]] as const) {
+    const saved = await api("PATCH", `/api/bots/${id}`, body);
+    expect(saved.status, JSON.stringify(saved.body)).toBe(200);
+  }
+  expect((await api("PATCH", `/api/bots/${worker.id}/sharing`, { mode: "all" })).status).toBe(200);
+  rmSync(file("lead.json"), { force: true });
+  const made = await api("POST", "/api/routines", { name: "Report", prompt: "pausework", botId: lead.id, permissionMode: "auto", schedule: { type: "interval", everyMinutes: 60, anchorAt: Date.now() + 3_600_000 }, enabled: false });
+  expect(made.status, JSON.stringify(made.body)).toBe(201);
+  const runId = (await api("POST", `/api/routines/${made.body.routine.id}/run`)).body.run.id as string;
+  let asking: Promise<unknown> | undefined;
+  try {
+    let env: any;
+    await expect.poll(() => {
+      try { env = withTurnSecrets(JSON.parse(readFileSync(file("lead.json"), "utf8"))).mcpConfig.mcpServers.agents.env; } catch { /* not written yet */ }
+      return env?.MURAGE_BOT_ID;
+    }, { timeout: 30_000 }).toBe(lead.id);
+    asking = fetch(fixture.info.url + "/api/internal/ask-bot", { method: "POST", headers: { authorization: "Bearer " + env.MURAGE_COMMS_TOKEN, "content-type": "application/json" },
+      body: JSON.stringify({ fromBotId: lead.id, fromThreadId: env.MURAGE_THREAD_ID, toBotId: worker.id, message: "work" }) }).catch(() => undefined);
+    const working = async () => ((await api("GET", `/api/bots/${worker.id}/tasks`)).body.tasks as any[]).find(task => task.busy)?.threadId as string | undefined;
+    await expect.poll(working, { timeout: 30_000 }).toBeTruthy();
+    const workThread = (await working())!;
+    // its tool call is through and the engine works on: a Stop from here ends the turn first and answers after
+    await expect.poll(async () => (await messages(workThread)).some(m => String(m.tool?.name).startsWith("auto-approved")), { timeout: 30_000 }).toBe(true);
+    if (button === "Stop on this computer") expect((await api("PATCH", `/api/bots/${lead.id}`, { computer: null, acknowledgeLocalAuto: true })).status).toBe(200);
+    writeFileSync(file("answers-late"), "");
+    if (engine === "Stop fails") writeFileSync(file("stop-fails"), "");
+    if (engine === "stays open") writeFileSync(file("tool-stays-open"), workThread); // the worker's only: the lead's engine confirms its own close
+    const before = closes().length;
+    const answer = button === "Cancel run" ? await api("POST", `/api/routine-runs/${runId}/cancel`)
+      : button === "Stop on this computer" ? await api("POST", "/api/local-computer/interrupt", {}) : await api("POST", `/api/bots/${lead.id}/interrupt`, { all: true });
+    expect(closes().slice(before), "the worker's mounted tool never answered").toContain(String(engine !== "stays open"));
+    if (button === "Stop on this computer") expect(answer.body).toEqual({ ok: false, stopped: [{ botId: lead.id, threadId: env.MURAGE_THREAD_ID }], failed: [{ botId: worker.id, threadId: workThread }] });
+    else if (button === "Stop the whole bot") expect(answer.body).toEqual({ ok: true, stopped: 0, unconfirmed: 1 });
+    else expect({ status: answer.status, error: answer.body.error }).toEqual(engine === "closes" ? { status: 200, error: undefined } : { status: 409, error: ENGINE_STOP_UNCONFIRMED_SENTENCE });
+    const runs = (await api("GET", "/api/routines")).body.runs as any[];
+    expect(runs.find(run => run.id === runId)?.status).toBe("cancelled");
+  } finally {
+    for (const name of ["tool-stays-open", "stop-fails", "answers-late"]) rmSync(file(name), { force: true });
+    await api("POST", `/api/routine-runs/${runId}/cancel`);
+    await asking;
+  }
+}, 120_000);

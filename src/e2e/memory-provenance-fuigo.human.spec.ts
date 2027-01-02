@@ -22,7 +22,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { closeSync, copyFileSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { dismissFirstRunWelcome, openSidebar } from "./fixtures.ts";
+import { openSidebar } from "./fixtures.ts";
 import { MEMORY_REFERENCE_CLOSE, MEMORY_REFERENCE_OPEN, MEMORY_REFERENCE_PREAMBLE } from "../../shared/memory.ts";
 import { safeWipeSync } from "../../server/testing/safe-wipe.mjs";
 import { laneDataDir } from "./lane-data-dir";
@@ -122,9 +122,9 @@ async function openApp(page: Page) {
   const engines = page.waitForResponse((response) => /\/api\/instances(\?|$)/.test(response.url()) && response.ok(), { timeout: 60_000 });
   await page.goto(origin);
   await expect(page.getByRole("complementary", { name: "Bots and navigation" }).or(page.getByRole("button", { name: "Open bot list" }))).toBeVisible();
-  const welcome = page.getByRole("dialog", { name: "Welcome to Murage", exact: true });
+  const welcome = page.getByRole("dialog", { name: "Hi, I'm Ember. What should I call you?", exact: true });
   await expect(welcome, "a fresh install opens the first-run welcome").toBeVisible();
-  await dismissFirstRunWelcome(page);
+  await welcome.getByRole("button", { name: "Skip", exact: true }).click();
   await expect(welcome, "the first-run welcome is dismissed before the first action").toBeHidden();
   await engines;
 }
@@ -180,24 +180,27 @@ async function retryIfRevoked(page: Page, who: Bot) {
     await page.getByRole("button", { name: "Retry", exact: true }).last().click();
   }
 }
+const settingsPage = (page: Page) => page.getByRole("region", { name: "Settings", exact: true });
 async function openSettings(page: Page, section: string) {
   await page.getByRole("button", { name: "App settings", exact: true }).first().click();
-  const dialog = page.getByRole("dialog", { name: "Settings", exact: true });
-  await expect(dialog).toBeVisible();
-  const entry = dialog.getByRole("navigation").getByRole("button", { name: section, exact: true });
+  const settings = settingsPage(page);
+  await expect(settings).toBeVisible();
+  const entry = settings.getByRole("navigation").getByRole("button", { name: section, exact: true });
   await entry.click();
   await expect(entry).toHaveAttribute("aria-current", "page");
-  return dialog;
+  return settings;
 }
 async function closeSettings(page: Page) {
-  const dialog = page.getByRole("dialog", { name: "Settings", exact: true });
-  await dialog.getByRole("button", { name: "Close settings", exact: true }).click();
-  await expect(dialog).toHaveCount(0);
+  const settings = settingsPage(page);
+  await settings.getByRole("button", { name: /^Back to / }).click();
+  await expect(settings).toHaveCount(0);
 }
 async function openConnectedApps(page: Page) {
   const sidebar = await openSidebar(page);
   await openSidebarPlace(sidebar, "apps");
-  return page.getByRole("dialog", { name: "Connected apps" });
+  const settings = settingsPage(page);
+  await expect(settings.getByRole("heading", { name: "Connected apps", level: 1 })).toBeVisible();
+  return settings;
 }
 async function shot(page: Page, name: string) { const path = join(EVIDENCE, `${name}.png`); await page.screenshot({ path, fullPage: false }); return path; }
 
@@ -250,7 +253,11 @@ test("MEMJSON1: ten Fuigo (Flux Auto) turns answer normally and every prompt car
   if (!haveKey) pending("MURAGE_SMOKE_FLUX_KEY_FILE naming a FluxRouter key for the Fuigo turns");
   note(`renderer: ${VERIFY_BUILT_UI ? "built dist/ (vite preview)" : "Vite dev app"}; harness: server/index.ts from source; turns: ${TURNS}`);
   await openApp(page);
-  const settings = await openSettings(page, "Models & engines");
+  const settings = await openSettings(page, "Engines");
+  const engines = settings.getByRole("button", { name: /^Engines\b/ });
+  await expect(engines).toBeVisible();
+  if (await engines.getAttribute("aria-expanded") === "false") await engines.click();
+  await expect(engines).toHaveAttribute("aria-expanded", "true");
   const fuigo = settings.locator("section").filter({ hasText: /^Fuigo/ }).first();
   await fuigo.scrollIntoViewIfNeeded();
   // With no staged bundle the Engines line says so honestly; the version is
@@ -258,15 +265,15 @@ test("MEMJSON1: ten Fuigo (Flux Auto) turns answer normally and every prompt car
   await expect(fuigo).toContainText(FUIGO_DIR ? /Selected source: \w+ · Installed: [\d.]+/ : /Selected source: \w+ · Installed: not detected/, { timeout: 120_000 });
   note(`Engines line: ${(await fuigo.innerText()).match(/Selected source: .*?(?=\n|$)/)?.[0] ?? ""}`);
   await closeSettings(page);
-  if (!FUIGO_DIR || !haveKey) return;
 
   const panel = await openConnectedApps(page);
-  await panel.getByRole("button", { name: "Add Flux Router key", exact: true }).click();
+  await panel.getByRole("button", { name: "Connect Flux Router", exact: true }).click();
   const field = page.getByLabel("Flux Router key", { exact: true });
   await expect(field).toBeFocused();
+  if (!FUIGO_DIR || !haveKey) return;
   await field.fill(readFileSync(FLUX_KEY_FILE, "utf8").trim()); // a password field: never echoed, never logged
-  await page.getByRole("dialog", { name: "Settings", exact: true }).getByRole("button", { name: "Connect", exact: true }).click();
-  await expect(page.getByRole("dialog", { name: "Settings", exact: true }).getByRole("button", { name: "Test connection", exact: true })).toBeVisible({ timeout: 60_000 });
+  await settingsPage(page).getByRole("button", { name: "Connect", exact: true }).click();
+  await expect(settingsPage(page).getByRole("button", { name: "Test connection", exact: true })).toBeVisible({ timeout: 60_000 });
   await closeSettings(page);
 
   const bot = await makeBot("Fuigo memory bot");

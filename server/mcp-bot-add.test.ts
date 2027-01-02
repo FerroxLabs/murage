@@ -114,6 +114,11 @@ describe("dynamic credential ids and cards (118-3)", () => {
     expect(mcpCredentialCardText("notes", "NOTES_TOKEN").label).toBe("NOTES_TOKEN for notes");
   });
 
+  it("a connector card cannot resolve an inherited entry", () => {
+    const { entry, rev } = filed();
+    expect(resolveMcpCard(Object.create({ notes: entry }), "notes", rev)).toEqual({ ok: false, stale: true });
+  });
+
   it("resolves only a declared key at the current revision", () => {
     const { entry, rev } = filed();
     const servers = { notes: entry };

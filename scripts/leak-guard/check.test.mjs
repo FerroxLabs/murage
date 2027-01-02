@@ -1,9 +1,9 @@
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { removeTempDirSync } from "../../server/testing/cleanup.ts";
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { accessSync, constants, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -15,6 +15,34 @@ const cli = fileURLToPath(new URL('./check.mjs', import.meta.url));
 const dirs = [];
 const env = { ...process.env };
 for (const key of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE']) delete env[key];
+const useSharedScanner = Boolean(env.PUBLIC_LEAK_GUARD_SHARED_DIR) || (() => {
+  try {
+    accessSync(join(sharedDirectory, 'leak-guard.sh'), constants.R_OK);
+    accessSync(join(sharedDirectory, 'public-leak-patterns.txt'), constants.R_OK);
+    return true;
+  } catch { return false; }
+})();
+const syntheticSample = 'synthetic-shared-custody-fixture';
+let guardDirectory = sharedDirectory;
+beforeAll(() => {
+  if (useSharedScanner) return;
+  guardDirectory = mkdtempSync(join(tmpdir(), 'shared-guard-protocol-'));
+  writeFileSync(join(guardDirectory, 'public-leak-patterns.txt'), syntheticSample + '\n');
+  // The public fixture supplies the scanner protocol using a synthetic rule and actual Git output.
+  writeFileSync(join(guardDirectory, 'leak-guard.sh'), `set -e
+patterns="$(dirname "$0")/public-leak-patterns.txt"
+cd "$1"
+printf '== whole tree (HEAD) ==\\n'
+tree=$(git grep --text -nE -f "$patterns" HEAD) || [ "$?" -eq 1 ]
+if [ -n "$tree" ]; then printf '%s\\n' "$tree"; fi
+printf '== added lines (%s) ==\\n' "$2"
+added=$(git diff --text -U0 "$2" HEAD | awk '/^diff --git / {in_hunk=0} /^@@ / {in_hunk=1} in_hunk && /^\\+/ {print}' | grep -anE -f "$patterns") || [ "$?" -eq 1 ]
+if [ -n "$added" ]; then printf '%s\\n' "$added"; fi
+if [ -n "$tree$added" ]; then printf 'LEAK_GUARD: FAIL\\n'; exit 1; fi
+printf 'LEAK_GUARD: PASS\\n'
+`);
+});
+afterAll(() => { if (!useSharedScanner) removeTempDirSync(guardDirectory); });
 function git(dir, args) {
   return execFileSync('git', ['-C', dir, ...args], { env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 }
@@ -30,7 +58,8 @@ function fixture() {
   return { dir, base: commit(dir) };
 }
 function run(dir, base, extra = [], overrides = {}) {
-  return spawnSync(process.execPath, [cli, '--root', dir, '--base', base, ...extra], { encoding: 'utf8', env: { ...env, ...overrides } });
+  return spawnSync(process.execPath, [cli, '--root', dir, '--base', base, ...extra], { encoding: 'utf8',
+    env: { ...env, PUBLIC_LEAK_GUARD_SHARED_DIR: guardDirectory, ...overrides } });
 }
 afterEach(() => { for (const dir of dirs.splice(0)) removeTempDirSync(dir); });
 
@@ -66,8 +95,9 @@ const samples = [
   ["AMEND-b", "usyloop"].join(''),
   ["busyloo", "p-ruling"].join(''),
   ["Fable 5.2 mo", "del additions"].join(''),
-  'synthetic-shared-custody-fixture',
+  syntheticSample,
 ];
+const forbiddenSample = useSharedScanner ? samples[0] : syntheticSample;
 
 describe('shared guard fixtures', () => {
   it('accepts a clean committed tree and its added lines', () => {
@@ -78,7 +108,17 @@ describe('shared guard fixtures', () => {
     expect(result.stderr).toBe('');
   });
 
-  it('delegates every shared pattern to the shared script without disclosing fixture contents', () => {
+  it('reports both scanner counts without disclosing fixture contents', () => {
+    const { dir, base } = fixture();
+    writeFileSync(join(dir, 'fixture.txt'), `neutral\nprivate-fixture-sentinel ${forbiddenSample}\n`);
+    commit(dir);
+    const result = run(dir, base);
+    expect(result.status).toBe(1);
+    expect(result.stdout).toBe('shared leak-guard: whole-tree 1 hit(s); added-lines 1 hit(s); exit 1\n');
+    expect(result.stderr).toBe('');
+  });
+
+  it.skipIf(!useSharedScanner)('delegates every shared pattern to the shared script without disclosing fixture contents', () => {
     const patterns = readFileSync(join(sharedDirectory, 'public-leak-patterns.txt'), 'utf8').split(/\r?\n/).filter(s => s.trim() && !s.trim().startsWith('#'));
     expect(samples.length).toBe(patterns.length);
     // The final historical custody entry is the independent literal probe for the final shared rule.
@@ -86,7 +126,6 @@ describe('shared guard fixtures', () => {
       MURAGE_PRIVATE_STRINGS_FILE: join(sharedDirectory, 'repository-custody-rules.txt'),
     });
     const finalProbe = custodyRules.at(-1);
-    const syntheticSample = samples.at(-1);
     const productionSamples = [...samples.slice(0, -1), finalProbe];
     const shared = mkdtempSync(join(tmpdir(), 'murage-shared-patterns-')); dirs.push(shared);
     const patternFile = join(shared, 'public-leak-patterns.txt');
@@ -113,7 +152,7 @@ describe('shared guard fixtures', () => {
 
   it('counts existing hits in HEAD even when no matching line is added', () => {
     const { dir } = fixture();
-    writeFileSync(join(dir, 'fixture.txt'), samples[0] + '\n');
+    writeFileSync(join(dir, 'fixture.txt'), forbiddenSample + '\n');
     const base = commit(dir);
     const result = run(dir, base);
     expect(result.status).toBe(1);
@@ -123,7 +162,7 @@ describe('shared guard fixtures', () => {
   it('reports an added forbidden line after a NUL in a text-diffed file', () => {
     const { dir, base } = fixture();
     writeFileSync(join(dir, '.gitattributes'), 'fixture.txt diff\n');
-    writeFileSync(join(dir, 'fixture.txt'), `neutral\n\0encoding fixture\n${samples[0]}\n`);
+    writeFileSync(join(dir, 'fixture.txt'), `neutral\n\0encoding fixture\n${forbiddenSample}\n`);
     commit(dir);
     const result = run(dir, base);
     expect(result.status).toBe(1);
@@ -133,7 +172,7 @@ describe('shared guard fixtures', () => {
 
   it('does not count deleted matching lines as additions', () => {
     const { dir } = fixture();
-    writeFileSync(join(dir, 'fixture.txt'), samples[0] + '\n');
+    writeFileSync(join(dir, 'fixture.txt'), forbiddenSample + '\n');
     const base = commit(dir);
     writeFileSync(join(dir, 'fixture.txt'), 'neutral\n');
     commit(dir);
@@ -142,7 +181,7 @@ describe('shared guard fixtures', () => {
 
   it('uses committed HEAD, not uncommitted or staged content', () => {
     const { dir, base } = fixture();
-    writeFileSync(join(dir, 'fixture.txt'), samples[0] + '\n');
+    writeFileSync(join(dir, 'fixture.txt'), forbiddenSample + '\n');
     git(dir, ['add', '.']);
     expect(run(dir, base).status).toBe(0);
     commit(dir);
@@ -164,7 +203,7 @@ describe('shared guard fixtures', () => {
 });
 
 describe('shared repository release gate', () => {
-  it('requires both the committed repository and release additions to be clean', () => {
+  it.skipIf(!useSharedScanner)('requires both the committed repository and release additions to be clean', () => {
     const repository = gitFixture();
     try {
       // An empty committed baseline makes every source byte an addition. This

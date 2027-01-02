@@ -154,6 +154,7 @@ it("names a task after its first message by kind only: the owner's words may sin
   expect(text).not.toContain("CHARCOAL_CANARY");
   expect(text).toContain(`- A task, an hour ago: "Noted."`);
   expect(text).toContain(`- Task "Renamed by the owner", an hour ago: "Done."`);
+  expect(workingContext(LineageAllowance.tool(1_000_000_000), { ...input, now: NOW + 1000 })).toBe(text);
 });
 
 it("Astra r2 #15: a copy of a channel person's words is not quoted as the bot's own work", () => {

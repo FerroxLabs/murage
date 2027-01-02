@@ -1,0 +1,63 @@
+{
+  "version": 1,
+  "reviewer": {
+    "kind": "agent",
+    "name": "MAIN",
+    "account": "MurageMain"
+  },
+  "author": "ci",
+  "date": "2026-12-31",
+  "base": "cd2258ca6102391b3f1000f16f5661db991a98c5",
+  "scope": "Skills failed refresh, MAIN r1940 and r1941",
+  "strings": {
+    "en:skills.refreshFailed": {
+      "text": "Couldn't refresh this skill. What you see here may be out of date.",
+      "en": "Couldn't refresh this skill. What you see here may be out of date.",
+      "verdict": "pass",
+      "note": "Accepted by MAIN r1940, Hindi corrected by r1941."
+    },
+    "de:skills.refreshFailed": {
+      "text": "Dieser Skill konnte nicht aktualisiert werden. Was du hier siehst, ist möglicherweise nicht aktuell.",
+      "en": "Couldn't refresh this skill. What you see here may be out of date.",
+      "verdict": "pass",
+      "note": "Accepted by MAIN r1940, Hindi corrected by r1941."
+    },
+    "es:skills.refreshFailed": {
+      "text": "No se pudo actualizar esta habilidad. Lo que ves aquí puede no estar al día.",
+      "en": "Couldn't refresh this skill. What you see here may be out of date.",
+      "verdict": "pass",
+      "note": "Accepted by MAIN r1940, Hindi corrected by r1941."
+    },
+    "fr:skills.refreshFailed": {
+      "text": "Impossible d’actualiser cette compétence. Ce que tu vois ici n’est peut-être plus à jour.",
+      "en": "Couldn't refresh this skill. What you see here may be out of date.",
+      "verdict": "pass",
+      "note": "Accepted by MAIN r1940, Hindi corrected by r1941."
+    },
+    "hi:skills.refreshFailed": {
+      "text": "यह स्किल रीफ़्रेश नहीं हो सका। यहाँ दिख रही जानकारी पुरानी हो सकती है।",
+      "en": "Couldn't refresh this skill. What you see here may be out of date.",
+      "verdict": "pass",
+      "note": "Accepted by MAIN r1940, Hindi corrected by r1941."
+    },
+    "ja:skills.refreshFailed": {
+      "text": "このスキルを更新できませんでした。ここに表示されている内容は最新ではない可能性があります。",
+      "en": "Couldn't refresh this skill. What you see here may be out of date.",
+      "verdict": "pass",
+      "note": "Accepted by MAIN r1940, Hindi corrected by r1941."
+    },
+    "pt-br:skills.refreshFailed": {
+      "text": "Não foi possível atualizar esta habilidade. O que você vê aqui pode estar desatualizado.",
+      "en": "Couldn't refresh this skill. What you see here may be out of date.",
+      "verdict": "pass",
+      "note": "Accepted by MAIN r1940, Hindi corrected by r1941."
+    },
+    "zh:skills.refreshFailed": {
+      "text": "无法刷新此技能。这里显示的内容可能不是最新的。",
+      "en": "Couldn't refresh this skill. What you see here may be out of date.",
+      "verdict": "pass",
+      "note": "Accepted by MAIN r1940, Hindi corrected by r1941."
+    }
+  },
+  "files": {}
+}

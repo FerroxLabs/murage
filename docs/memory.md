@@ -6,7 +6,15 @@ Murage includes managed memory: durable records, source history, scoped retrieva
 
 Open the remembered line under a reply and choose **Inspect memory** to see that version. Saves on the same reply share a line. Each reply with an eligible save gets its own line. For a note managed by a bot, **Memory settings** opens that bot’s editor.
 
-After you forget a note, Murage may show similar lines. Tick only the lines you also want to forget. **Keep them** leaves those lines alone. The result tells you if an open chat still needs another message to finish clearing the information.
+After you forget a note, Murage may show similar lines. Tick only the lines you also want to forget. **Keep them** leaves those lines alone.
+
+On the desktop, open **Bot settings → Memory → Start fresh for this bot**. Review what will change before confirming. New conversations start clean. Deleted and withdrawn information stays hidden.
+
+## Read a step in a chat
+
+Open the steps under a reply to see what the bot was doing. A command can show the bot’s own explanation. If the engine sent none, Murage names the action or program. Open the row to check the command and its result. **Review** takes you to the existing approval card.
+
+A private step’s explanation, command, file name and output are kept together in memory. Forget clears these details across chats. They can also disappear when Murage restarts or needs the space. The step can still show its kind, result and elapsed time.
 
 ## Enable it
 
@@ -31,15 +39,15 @@ Missing or unusable embeddings are reported as degraded keyword recall. An inval
 
 ## Search and what a reader cannot read
 
-A search only ever shows a reader what that reader may read: every candidate is checked with the same rule `memory_get` uses, and the answer (results, order, coverage, paging and cursors) is worked out from the records that pass. A record a reader may not read does not appear in what it is told, and does not make a page, a cursor or a coverage notice appear.
+Search checks each result with the same rule `memory_get` uses. A record the reader cannot read is never shown.
 
 - Results that score the same are ordered by record id, then version, so the order never depends on how the index or its cache happened to hold them.
 - When a search scans more records than the index keeps in memory at once, it scans on in chunks inside its time budget. It offers a next page only if a record the reader may read lies past where the scan stopped.
-- Records nobody can read (not current, forgotten, resting on nothing, evidence withdrawn, outside the reader's scopes) are left out inside the index query itself, before ranking and before any limit, so they never take the place of a record the reader can read. The checks that depend on the reader are made record by record, in rank order, inside the search's time limit; a search that runs out of time says its answer is partial and never offers a page past records it did not check.
+- The index filters candidates by scope and eligibility. Search then checks access to each candidate, including the records it depends on. A search that runs out of time says its answer is partial and never offers a page past records it did not check.
 - Page cursors are opaque, expire after ten minutes, and work only for the reader they were given to. They hold no per-reader state, so one reader's searches cannot use up another's.
 - Coverage ("everything you may read was searched") ignores records the reader may not read. Bounds on work remain: a search reads up to 1,000 ranked candidates per list, up to 1,024 records that have no vector yet, and up to 1,024 records past a stopped scan, before it stops checking. When every record inside a bound is refused and more lie beyond it, the search reports coverage as incomplete rather than guess.
 
-Known limit in 1.0.2: keyword ranking uses BM25 statistics (how common a word is, the average length of a document) that the shared full-text index computes over every document in it, including documents a given reader may not read. Such documents can therefore change the relative order of readable results that score almost the same. They cannot add, remove or reveal a result, a count, a page or a cursor. Removing this needs a separate index for each audience and is planned with the retention work.
+Bot recall uses word frequency in the reader’s scopes to choose search terms. For narrow searches, rarer words carry more weight. When the complete list fits on the first page of 50 candidates and access checks finish, recall counts only readable matches to weight those words. Otherwise it uses the original scope counts. Records later refused can therefore affect term selection, the order of readable results and which ones fit in the answer. The separate full-text helper uses shared BM25 statistics.
 
 ## Review what is remembered
 
@@ -56,11 +64,17 @@ Search by audience and status, then **Inspect memory** to see its text, exact ve
 - **Archive** material you no longer want active. Sources remain available for historical retrieval.
 - **Forget** a source or record to invalidate dependent material and exclude it from future recall. When you forget a saved record, Murage looks for matching lines in saved records and bot notebooks. A short line such as a name must match the whole line. Murage also removes a quote within a longer line if the quote has at least four words and 20 characters, or 12 characters in a script such as Chinese, Japanese or Thai. Other details on that line stay. A pinned note containing the quote stays pinned. Check the bot's notebook for the same fact in other words. A matching line in an unrelated chat stays available to you and your bots. If a notebook cannot be updated, Murage leaves the line out of prompts and tries again at startup.
 
+If a bot could still write the words back, Forget stays unfinished. Open **Settings → Memory** and choose **Try again**. If Murage says an earlier chat may still be writing, save your work, restart your computer and open Murage as soon as it starts. Restarting the app alone may leave the earlier chat running.
+
+You can still read a reply after you use Forget. When Murage can confirm that your bots no longer see the reply, it shows “Bots no longer see this reply: you chose to forget it.” If memory is unavailable, the chat still opens, but the notice may be missing.
+
 Scopes cover bots, conversations, rooms, teams, projects, workspace knowledge and selected preferences. A folder path or matching name is not automatically permission to access another audience. Sharing requires an owner decision; separate installations do not automatically synchronize memory.
 
 **Review as skill** starts the existing `/learn` review workflow for an eligible bot with access to the source. It does not automatically install a skill. This explicit action can use the selected bot's model.
 
-When Murage notices that cleanup could not finish after you delete a chat, it tells you what remains and tries again the next time it starts. It keeps a file if it cannot check whether another chat uses it. Pressing **Try again now** during deletion lets the current deletion finish.
+When cleanup can't finish after you delete a chat, Murage tells you what remains. If you repeat Delete after a restart, Murage still shows the cleanup warning until it can confirm local cleanup finished. It keeps a file if it cannot check whether another chat uses it. If another program keeps its files open, close the program named in the notice and choose **Finish now**. If Murage could not check whether the program is open, **Finish now** checks again. Murage also tries again at the next start.
+
+If Murage stops while deleting a project room, it checks the saved room list and the deletion record at startup. It finishes a confirmed deletion without making another copy of your chats. After you delete a project and at startup, Murage checks project recovery copies older than seven days. It removes a copy only if all its projects have confirmed deletions and it can account for the other conversations. If removal fails, Murage tries again at the next start. Forget still lists any remaining copies that may contain your words.
 
 ## Import existing notes
 
@@ -81,6 +95,8 @@ Memory scope controls govern Murage's own disclosure. They do not sandbox an ind
 Use Murage's installation backup and reviewed restore flow. Backups retain authoritative memory and deletion history; indexes can be rebuilt. Restoring into an existing installation merges its destination deletion ledger before activation. A fresh installation cannot infer deletions absent from its backup and requires owner review. Restored memory remains paused until reviewed.
 
 When you restore an older backup, Murage updates the extracted copy before installing it. The backup file stays unchanged. If the backup needs a newer version, update Murage first and try again.
+
+After a restore, look above the message box for unsent replies. If you asked Murage to forget the line you quoted, your reply stays there without the quote. If Murage can’t check the Forget record, you can still read your words on your desktop. In either case the message stays unsent. Choose **Dismiss** to remove it.
 
 Preserve a verified backup before migration or recovery. Do not open a migrated memory database with an older incompatible build or delete recovery markers to bypass review. For a reversible feature change, select Off or Paused in the compatible version.
 
@@ -116,13 +132,14 @@ It prints `{"ok":true,"operation":"memory-downgrade","status":"downgraded","from
 
 - **Murage opens on an almost full disk.** With less than 128 MB free it opens read-only: you can read and export your chats, and Murage says that the disk is almost full and what to do. Nothing is deleted to make room. Changes, deleting a chat among them, wait until there is room. The desktop app and a Cloud home look for it every 15 seconds and take changes again by themselves; a server you start yourself needs a restart. Work an earlier start left unfinished, a Forget among it, is finished at the next start with room.
 - **An update that has to change the memory tables waits for room.** The app opens without memory until then ("Your disk is almost full, so memory is set aside for now. Nothing was deleted."), also when the disk fills while the tables are being changed; that change is undone whole. Forgetting something and deleting a bot, a room or a chat wait with it: Murage says so and changes nothing. The next start with room makes the update; the desktop app and a Cloud home restart for it by themselves once there is clearly more room and no answer is being written.
-- **When the disk fills just as a bot starts to answer, the chat says so at once.** The message stays, and the chat works again a few seconds after there is room, without a restart.
+- **If a full disk prevents a reply from starting, the chat or room tells you.** For a routine, look in its conversation. For a hand-off, look in the receiving bot’s chat. Free some space and the conversation will work again within a few seconds. You can leave Murage open. A reply already in progress can still arrive when there’s space. If the AI may already have received a room message, Murage tells you and does not send it again. A spending pause keeps its own explanation. Stopping a reply clears its temporary disk notice in open windows once space returns. You can still read saved messages when you switch rooms. If a team goal stalls, the room is free once the engine closes. Murage updates the goal card when there’s space again. The wait for space uses no project work minutes.
 - **Background indexing of long chats pauses** while less than 256 MB is free, writes one line about it in the log, and goes on by itself when there is room. A chat something needs now (you open it, or memory or a project summary reads it) is still prepared, until 64 MB is left.
 - **A message to a bot that cannot be saved is not sent.** If Murage had already taken it in when the disk filled, it stays in the chat as "Not sent" with **Send again** and **Dismiss** as soon as there is room to write that, also after a crash or restart, and only **Send again** sends it. If Murage closed while it was already handing the message to the bot, the next start says instead that it may not have reached the bot, and does not send it again by itself. In a room, a waiting message that was being started when the disk filled or Murage closed is shown as "Not sent" at the latest at the next start, and never goes out by itself. If it could not be taken in at all, there is no such entry in the chat: your words stay in the message box, a line there says that the disk is almost full, and nothing goes out until you press Send again. That sends the message once.
 - **To remember a refused message without new disk space**, Murage keeps a 64 KB file beside the data folder (`.<data folder name>-refused-sends`). It holds random ids, never your words. If that file cannot be written either, Murage says that it could not confirm whether the message was sent, and a restart may then send it. If the file cannot be read at a start, messages that never got an answer are shown as "Not sent" instead of being sent.
 - **A message the bot already has** is never shown as "Not sent". Its line is written into the chat when there is room. If Murage closes before that, the next start writes the line and says that it may not have reached the bot.
+- **A second message sent while the bot is working** goes into the answer the bot is writing. If the bot refused the message before taking it, Murage sends it once as a message of its own. If the answer breaks off and Murage cannot tell whether the bot acted on your message, its line says that it may not have reached the bot. Only you can send it again. The same happens if Murage closes in the middle of that answer. If you press Stop, or type "stop", a message that went into the stopped answer ends with it and is not sent later. If the Stop itself could not be finished, Murage says so and keeps the message. If Stop catches the message waiting to start its own turn, it and any messages being prepared with it stay under Not sent, in order. You can resend or dismiss each one. A message you write after Stop waits for a new turn.
 - **Send again after a restart, for a message sent from a phone:** Murage no longer knows which phone sent it, so the button cannot send it. It puts your words into the message box instead, and you send them from there. The "Not sent" entry stays until you dismiss it.
-- **Going back to Murage 1.0.26 or older:** those versions do not read this file. Use Settings → About & updates (or the Help menu) to prepare first: it moves the refusals into your chats, so that version shows "Not sent" and does not send them. A "Send again" that was still waiting is held the same way, and so is a room message that Murage was just starting when it closed. If Murage cannot read that file or cannot save this, preparing stops before anything is changed: free up some disk space, open this version again, then prepare again. If you install the older version without preparing, it may send such a message when it starts.
+- **Going back to Murage 1.0.26 or older:** those versions do not read this file. Use Settings → About & updates (or the Help menu) to prepare first: it moves the refusals into your chats, so that version shows "Not sent" and does not send them. A "Send again" that was still waiting is held the same way, and so is a room message that Murage was just starting when it closed. A second message that was to be sent once more is held as "Not sent" too, and one that may not have reached the bot keeps its line that says so. If Murage cannot read that file or cannot save this, preparing stops before anything is changed: free up some disk space, open this version again, then prepare again. If you install the older version without preparing, it may send such a message when it starts.
 
 ### Upgrading to 0.1.62 (memory schema v2 to v4)
 

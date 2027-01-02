@@ -2,6 +2,7 @@ import type { ProviderProtocol, SignInPreset } from "../shared/provider-connecti
 export const SIGNIN_PRESETS: Readonly<Record<SignInPreset, { label: string; baseUrl: string; catalogUrl: string; protocol: ProviderProtocol }>>;
 export const SIGNIN_CONNECTION_IDS: Readonly<Record<SignInPreset, string>>;
 export const SIGNIN_PROVIDERS: readonly SignInPreset[];
+export const DESKTOP_NEW_SIGNINS: readonly SignInPreset[];
 export const SIGNIN_FLAG_ENV: Readonly<Record<SignInPreset, string>>;
 export function signInProviderEnabled(provider: unknown, env?: Record<string, string | undefined>): boolean;
 export function isSignInPreset(value: unknown): value is SignInPreset;

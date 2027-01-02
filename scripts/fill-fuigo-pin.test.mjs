@@ -134,6 +134,42 @@ describe(`fill Fuigo ${FUIGO_VERSION} after npm publication`, () => {
     } finally { safeWipeSync(directory); }
   });
 
+  it("requires a pinned archive and source plus matching platform commits when npm omits wrapper gitHead", async () => {
+    const directory = copyFixture(), { packages, responses, fetcher } = fixture(), refreshLock = vi.fn();
+    const path = join(directory, receipt), proof = JSON.parse(readFileSync(path, "utf8"));
+    const wrapper = packages.get("wrapper");
+    const setHead = (target, gitHead) => {
+      const { meta } = packages.get(target);
+      responses.set(`https://registry.npmjs.org/${meta.name.replace("/", "%2f")}/${FUIGO_VERSION}`, Buffer.from(JSON.stringify({ ...meta, gitHead })));
+    };
+    const fill = () => fillFuigoPin(hashes, { root: directory, fetcher, refreshLock });
+    try {
+      setHead("wrapper", undefined);
+      await expect(fill()).rejects.toThrow(/source commit/);
+      proof.source = source;
+      writeFileSync(path, JSON.stringify(proof));
+      await expect(fill()).rejects.toThrow(/wrapper archive/);
+      const row = proof.packages.find(item => item.target === "wrapper");
+      row.tarballSha256 = "0".repeat(64);
+      writeFileSync(path, JSON.stringify(proof));
+      await expect(fill()).rejects.toThrow(/wrapper tarballSha256 changed/);
+      row.tarballSha256 = digest(wrapper.archive);
+      writeFileSync(path, JSON.stringify(proof));
+      setHead("darwin-arm64", undefined);
+      await expect(fill()).rejects.toThrow(/source commit/);
+      setHead("darwin-arm64", "0".repeat(40));
+      await expect(fill()).rejects.toThrow(/source commit/);
+      setHead("darwin-arm64", source);
+      setHead("wrapper", "0".repeat(40));
+      await expect(fill()).rejects.toThrow(/source/);
+      expect(refreshLock).not.toHaveBeenCalled();
+      setHead("wrapper", undefined);
+      await expect(fill()).resolves.toMatchObject({ source, status: "filled" });
+      expect(JSON.parse(readFileSync(path, "utf8"))).toMatchObject({ source, status: "filled" });
+      expect(refreshLock).toHaveBeenCalledOnce();
+    } finally { safeWipeSync(directory); }
+  });
+
   it("a wrong supplied value fails without changing any file or refreshing the lock", async () => {
     const directory = copyFixture(), { fetcher } = fixture(), refreshLock = vi.fn();
     const before = files.map(file => readFileSync(join(directory, file), "utf8"));

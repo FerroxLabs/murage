@@ -132,3 +132,14 @@ describe('project top pill bar (1.0.26 overhaul)', () => {
     expect(starter.className).toContain('min-h-8');
   });
 });
+
+it("shows the conversation allowance only where it applies", async () => {
+  const read = project("running");
+  read.settings.mode = "conversation";
+  await open(room(), read);
+  expect(document.body.textContent).toContain("12 team steps or 60 minutes");
+  cleanup();
+  read.settings.mode = "ongoing";
+  await open(room(), read);
+  expect(document.body.textContent).not.toContain("12 team steps or 60 minutes");
+});

@@ -80,21 +80,22 @@ it("the desk checks are answered from the snapshot too", async () => {
 
 it("the engine's worktree registry is read off the serving thread and answered from the snapshot", async () => {
   const home = join(root, "fuigohome"), worktree = join(home, "worktrees", "repo", "w1"), source = join(root, "repo");
+  const folder = worktree.replaceAll("\\", "/");
   mkdirSync(worktree, { recursive: true });
   const db = new DatabaseSync(join(home, "worktrees.db"));
   db.exec("CREATE TABLE worktrees (path TEXT, source_repo TEXT)");
   db.prepare("INSERT INTO worktrees (path, source_repo) VALUES (?, ?)").run(canonicalFolder(worktree), source);
   db.close();
-  const live = folderTrustKey(worktree, { fuigoHome: home });
+  const live = folderTrustKey(folder, { fuigoHome: home });
   expect(live).toBe(source);
   let ticks = 0;
   const timer = setInterval(() => { ticks++; }, 1);
-  const snapshot = await snapshotTrustFs(() => folderTrustKey(worktree, { fuigoHome: home }));
+  const snapshot = await snapshotTrustFs(() => folderTrustKey(folder, { fuigoHome: home }));
   clearInterval(timer);
   expect(ticks, "the loop kept turning while the registry was read").toBeGreaterThan(0);
   rmSync(join(home, "worktrees.db"));
-  expect(await answerFromTrustFs(snapshot, () => folderTrustKey(worktree, { fuigoHome: home }))).toBe(source);
-  expect(folderTrustKey(worktree, { fuigoHome: home })).toBe(worktree);
+  expect(await answerFromTrustFs(snapshot, () => folderTrustKey(folder, { fuigoHome: home }))).toBe(source);
+  expect(folderTrustKey(folder, { fuigoHome: home })).toBe(worktree);
 });
 
 it("the saved-decision lookup's own git key (a linked worktree's .git file) is answered from the snapshot", async () => {

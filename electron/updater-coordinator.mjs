@@ -44,7 +44,7 @@ export function createInstallWitness(events) {
 //   stallMs              how long Squirrel may stay silent after quitAndInstall
 // `launchPause` (electron/update-launch-pause.mjs) takes down the OS jobs that start the executable on a timer just
 // before quitAndInstall, and puts them back if the install stalls or fails (the next start puts them back otherwise).
-export function createUpdaterCoordinator(updater, setState, { isMetered = null, handOffInstall = null, nativeUpdater = null, beforeInstall = null, launchPause = null, verifyDownload = null, fallbackFeed = null, ringFeed = null, installerFallback = null, returnAuthority = null, windowsStageFile = null, windowsProcessOutput, setTimer = setTimeout, clearTimer = clearTimeout, now = Date.now, staleAfterMs } = {}) {
+export function createUpdaterCoordinator(updater, setState, { isMetered = null, handOffInstall = null, nativeUpdater = null, beforeInstall = null, launchPause = null, verifyDownload = null, fallbackFeed = null, ringFeed = null, installerFallback = null, returnAuthority = null, windowsStageFile = null, windowsProcessOutput, setTimer = setTimeout, clearTimer = clearTimeout, now = Date.now, staleAfterMs, onChecked } = {}) {
   let checkOperation = null;
   // The version the staged download carries; the installer offer names it.
   let downloadedVersion = null;
@@ -57,6 +57,7 @@ export function createUpdaterCoordinator(updater, setState, { isMetered = null, 
     ...(staleAfterMs === undefined ? {} : { thresholdMs: staleAfterMs }),
     onStale: (since) => setState({ staleCheckSince: since }),
     onRecovered: () => setState({ staleCheckSince: undefined }),
+    onChecked,
   });
   let retryAction = "check";
   let ringRefusedOffer = false; // R6: the last check's feed offered a version that is not the ring target
@@ -593,6 +594,9 @@ export function createUpdaterCoordinator(updater, setState, { isMetered = null, 
         if (windowsStageFile) {
           await checkWindowsInstallPublisher(downloadedFiles);
           if (installOperation !== operation || revoked(operation)) return { status: "stopped" };
+        }
+        if (failedBackup && proceed !== true && candidate?.candidateId !== failedBackup.candidateId) {
+          throw new Error("BACKUP_UPGRADE_REVIEW_REQUIRED");
         }
         const withoutBackup = candidate && failedBackup?.candidateId === candidate.candidateId
           ? { ...failedBackup, proceed: proceed === true } : undefined;

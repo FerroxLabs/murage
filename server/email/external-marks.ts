@@ -9,9 +9,13 @@ import { isReadOnly } from "../read-only-start.ts";
 //
 // The mark is per thread and per turn: it is set by the read call (or by a prompt that carried a marked row) and cleared when the thread's
 // next turn starts building its prompt, which sets it again if that prompt carries a marked row.
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
+import { lstatSync, readdirSync, readFileSync } from "node:fs";
 import { fencePageText } from "../browser-untrusted.ts";
-import { DownloadRegistry, type RegistryRows } from "../download-registry.ts";
+import { dirname, join } from "node:path";
+import { normalizeCommand, routineScriptPath } from "../../shared/exact-command.ts";
+import { DownloadRegistry, registryKey, type RegistryEntry, type RegistryRows } from "../download-registry.ts";
+import { appendSessionScriptEdits } from "../wipe/script-edits.ts";
 
 /** A tool whose result is outside content that marks the turn, under any engine's naming (bare, mcp__server__name, server.name,
  *  server/name): email_read / email_list, and any HIGHLEVEL_* tool (1.0.20: Murage's own HighLevel is removed, so such a tool can only be
@@ -80,7 +84,7 @@ export type OutsideSource = "web page" | "web search" | "email" | "another perso
 
 export interface OutsideMarkRow { threadId: string; source: OutsideSource; at: number; turnId?: string; site?: string; why?: string; provenance?: { callKey?: string; late?: boolean } }
 export interface SessionBinding { sessionKey: string; gen: number; birthRunId: string }
-export interface OutsideSessionRow { sessionKey?: string; gen?: number; birthRunId?: string; threadId: string; instanceId: string; tainted: boolean; wrote: boolean; edits: string[]; /** when the engine session began (rows from before this field have none) */ startedAt?: number }
+export interface OutsideSessionRow { routineInputsOnly?: true; reviewedFolder?: string; sessionKey?: string; gen?: number; birthRunId?: string; threadId: string; instanceId: string; tainted: boolean; wrote: boolean; edits: string[]; /** when the engine session began (rows from before this field have none) */ startedAt?: number }
 /** `begunAt` (v1 V9): the start of the marked turn as beginOutsideTurn recorded it (rows written before v1 have none: their
  *  `at` stands in). `turnId` is the engine turn id, or the synthetic `<threadId>#<markedAt>` when the turn had none. */
 export interface MarkedTurnRow { instanceId?: string; sessionKey?: string; gen?: number; birthRunId?: string; threadId: string; turnId: string; at: number; begunAt?: number }
@@ -105,7 +109,7 @@ export interface OutsideStore extends RegistryRows {
 
 /** `carried` (memory only, MAIN-RULING n4:13577 (2)): every "source\u0000site" that tainted the session, for the ladder's judgement of its
  *  `earlier turn` mark. Absent when the taint's origin is unknown (a restart, a recovered or adopted session): the ladder reads that as foreign. */
-type SessionState = { sessionKey?: string; gen?: number; birthRunId?: string; tainted: boolean; wrote: boolean; edits: Set<string>; startedAt?: number; carried?: Set<string>; foreignMemory?: boolean };
+type SessionState = { routineInputsOnly?: true; reviewedFolder?: string; sessionKey?: string; gen?: number; birthRunId?: string; tainted: boolean; wrote: boolean; edits: Set<string>; startedAt?: number; carried?: Set<string>; foreignMemory?: boolean };
 const outsideMarks = new Map<string, OutsideMarkRow>();
 /** 1.0.19 A3 (askcardpay3): per thread, the engine call id of the running turn's first mark (`by`) and whether a mark by
  *  anything else came after it. Cleared with the mark at the next turn start. */
@@ -114,7 +118,7 @@ const callExemptions = new Map<string, { by: string; contested: boolean }>();
  *  view keeps only the first). Cleared with the mark at the next turn start. In memory only: every mark reloaded at boot sets it. */
 const sawOutsideContent = new Set<string>();
 /** the running turn of each thread, as beginOutsideTurn opened it (build note 3: the turn id `markedTurns` names) */
-const runningTurns = new Map<string, { turnId?: string; instanceId: string; begunAt?: number; edits?: Set<string> }>();
+const runningTurns = new Map<string, { turnId?: string; instanceId: string; begunAt?: number; edits?: Set<string>; priorRoutineInputs?: boolean; pendingScript?: string; reviewedScript?: { cwd: string; command: string; call?: string } }>();
 const sessions = new Map<string, SessionState>();
 const markedTurnsByThread = new Map<string, MarkedTurnRow[]>();
 /** v1 test T: the earliest `begunAt` (else `at`) of each thread's marked turns */
@@ -233,7 +237,7 @@ export function sealOutsideStore(): void {
 /** The server's turn-start order, shared with the durability tests. */
 export function beginGuardedOutsideTurn(threadId: string, instanceId: string, turnId: string | undefined, resumed: boolean): boolean {
   // A turn that runs on without the outside store (continueWithoutOutsideStore) still began: browser-floor-lift.ts holds its record.
-  const noBegin = () => { for (const observer of turnBeginObservers) observer(threadId); return false; };
+  const noBegin = () => { for (const observer of turnBeginObservers) observer(threadId, true); return false; };
   if (sealed || shuttingDown || flushBoundary || storeFailed) return noBegin();
   const begun = clock();
   const key = sessionKey(threadId, instanceId);
@@ -279,7 +283,7 @@ export function wireOutsideStore(store: OutsideStore | null, now: () => number =
     // MEMREMOVE-1024 R1 (P6): the later sources of a reloaded turn are not on disk, so its thread counts as having read outside content
     // (fail closed) until its next turn start clears it
     for (const row of loaded.marks) { outsideMarks.set(row.threadId, row); sawOutsideContent.add(row.threadId); }
-    for (const row of loaded.sessions) sessions.set(sessionKey(row.threadId, row.instanceId), { ...bindingOf(row), tainted: row.tainted, wrote: row.wrote, edits: new Set(row.edits), ...(row.startedAt !== undefined ? { startedAt: row.startedAt } : {}) });
+    for (const row of loaded.sessions) sessions.set(sessionKey(row.threadId, row.instanceId), { ...bindingOf(row), reviewedFolder: typeof row.reviewedFolder === "string" ? row.reviewedFolder : undefined, routineInputsOnly: row.routineInputsOnly === true ? true : undefined, tainted: row.tainted, wrote: row.wrote, edits: appendSessionScriptEdits(new Set(), row.edits), ...(row.startedAt !== undefined ? { startedAt: row.startedAt } : {}) });
     addMarkedTurnsBulk(loaded.markedTurns);
     // A session record that reads clean but whose thread holds a marked turn begun at or after the session began (or from a row with no start)
     // was tainted by a write that did not land: it resumes tainted, never clean
@@ -323,7 +327,7 @@ export function wireOutsideStore(store: OutsideStore | null, now: () => number =
       if (!state) { state = { ...bindingOf(open), tainted: true, wrote: true, edits: new Set() }; sessions.set(key, state); fromOpens.add(key); }
       state.tainted = true;
       state.wrote = true;
-      state.edits.add(SESSION_EDITS_OVERFLOW);
+      appendSessionScriptEdits(state.edits, [SESSION_EDITS_OVERFLOW]);
       const turn: MarkedTurnRow = { instanceId: open.instanceId, ...bindingOf(open), threadId: open.threadId, turnId: `${open.threadId}#open${open.at}`, at: open.at, begunAt: open.at };
       recoveredCandidates.push(turn);
     }
@@ -411,8 +415,9 @@ const outsideMarkObservers = new Set<OutsideMarkObserver>();
 export function observeOutsideMarks(observer: OutsideMarkObserver): () => void {
   outsideMarkObservers.add(observer); return () => { outsideMarkObservers.delete(observer); };
 }
-export function markTurnOutside(threadId: string, source: OutsideSource, by?: string, provenance?: OutsideMarkRow["provenance"], site?: string, helperLifecycle = false, why?: string): void {
+export function markTurnOutside(threadId: string, source: OutsideSource, by?: string, item?: OutsideMarkRow["provenance"] & { scriptCall?: string }, site?: string, helperLifecycle = false, why?: string): void {
   if (refuseProducer()) return;
+  const provenance = item && { callKey: item.callKey, late: item.late };
   // Every source reaches the settle ledger, including marks hidden by the first-source live view.
   for (const observer of outsideMarkObservers) observer(threadId, source, source === "helper" && helperLifecycle, safeMarkSite(site));
   // Every mark of the running turn joins its session's carried sources (a session's own carry mark adds nothing new).
@@ -420,6 +425,15 @@ export function markTurnOutside(threadId: string, source: OutsideSource, by?: st
   if (carrying && site !== SESSION_CARRY_SITE) {
     const state = sessionState(threadId, carrying.instanceId);
     if (!state.tainted) state.carried = new Set();
+    // A later web read must invalidate mail consent even when the first mark stays unchanged.
+    const eligible = source === "outside tool" && site === "own-route:gmail-read"
+      || source === "earlier turn" && site === "turn-start:empty-notebook"
+      || (source === "interpreter" || source === "downloaded file") && site === "item:project-script"
+      || source === "downloaded file" && (site === "turn-start:script-directory" || site === "item:project-add")
+      || source === "earlier turn" && site === "turn-start:routine-replay"
+      || source === "memory" && site === BUNDLE_OWN_THREAD_SITE;
+    if (!state.tainted && eligible && carrying.priorRoutineInputs) state.routineInputsOnly = true;
+    if (!eligible) clearRoutineInputs(threadId, item?.scriptCall);
     state.carried?.add(`${source}\u0000${safeMarkSite(site)}`);
   }
   if (source !== "memory") sawOutsideContent.add(threadId);
@@ -446,6 +460,116 @@ export function markTurnOutside(threadId: string, source: OutsideSource, by?: st
     const state = sessionState(threadId, running.instanceId);
     if (!state.tainted) { state.tainted = true; writeSession(threadId, running.instanceId, state); }
   }
+}
+
+export function clearRoutineInputs(threadId: string, scriptCall?: string): void {
+  const turn = runningTurns.get(threadId);
+  if (!turn || refuseProducer()) return;
+  const state = sessionState(threadId, turn.instanceId);
+  // Until the matching question arrives, keep the hold on disk and on every other call.
+  turn.pendingScript = (state.tainted ? state.routineInputsOnly : turn.priorRoutineInputs) ? scriptCall : undefined;
+  if (!state.routineInputsOnly) return;
+  delete state.routineInputsOnly;
+  if (state.tainted) writeSession(threadId, turn.instanceId, state);
+}
+
+export function noteReviewedRoutineCommand(threadId: string, script: { engine: string; cwd: string; command: string }, call?: string): void {
+  const turn = runningTurns.get(threadId);
+  if (turn?.instanceId !== script.engine) return;
+  turn.reviewedScript = { cwd: script.cwd, command: script.command, call };
+  const state = sessionState(threadId, script.engine);
+  const changed = state.reviewedFolder !== script.cwd;
+  state.reviewedFolder = script.cwd;
+  if (call && turn.pendingScript === call) {
+    delete turn.pendingScript;
+    state.routineInputsOnly = true;
+  } else if (!changed || !state.routineInputsOnly) return;
+  writeSession(threadId, script.engine, state);
+}
+
+/** Run once opens the same folder window as a standing answer, without granting another call. */
+export function reviewedRoutineFolder(threadId: string, cwd: string): boolean {
+  const instance = runningOutsideInstance(threadId);
+  return !!instance && sessions.get(sessionKey(threadId, instance))?.reviewedFolder === cwd;
+}
+export function reviewedRoutineCommand(threadId: string, cwd: string, command: string, call?: string): boolean {
+  const script = runningTurns.get(threadId)?.reviewedScript;
+  return script?.cwd === cwd && script.command === command && (!script.call || script.call === call);
+}
+
+export function routineScriptInputs(threadId: string, script: { cwd: string; command: string }, call?: string): boolean {
+  const instance = runningOutsideInstance(threadId);
+  const state = instance && sessions.get(sessionKey(threadId, instance));
+  if (!state || !ready || state.foreignMemory || state.edits.has(SESSION_EDITS_OVERFLOW)) return false;
+  const path = routineScriptPath(normalizeCommand(script.command));
+  if (!path) return false;
+  const root = registryKey(script.cwd);
+  const folder = registryKey(dirname(join(script.cwd, path)));
+  // Python loads from the script's folder at any depth, so a file written anywhere below it can change what runs.
+  // A report counts too, unless it lies in a folder of its own and still holds what this routine wrote.
+  const affects = (file: string, open?: RegistryEntry) => {
+    const key = registryKey(file);
+    if (!key.startsWith(folder.endsWith("/") ? folder : folder + "/")) return false;
+    const name = key.slice(root.endsWith("/") ? root.length : root.length + 1);
+    return registryKey(dirname(file)) === folder || !routineOutputFile(name) || !ownReport(threadId, script.cwd, name, open);
+  };
+  // Named shell destinations and marked file writes outlive the engine session, and a later run need not carry a mark.
+  if (registry.entriesUnder(folder).some(entry => (entry.kind === "file" || entry.kind === "tree") &&
+    affects(entry.path, entry.until === undefined ? entry : undefined))) return false;
+  if (turnOutsideRead(threadId) === null) return true;
+  if (!state.routineInputsOnly && !(call && runningTurns.get(threadId)?.pendingScript === call)) return false;
+  for (const edit of state.edits) if (affects(edit)) return false;
+  return true;
+}
+
+/** The plain reports a routine writes: saved mails, their list and the journal. None of them is loaded as code or read as instructions. */
+export function routineOutputFile(file: string): boolean {
+  return /^inbox\/(?:[\w-]+\.txt|mail-list\.json)$/i.test(file)
+    || /^journal\/\d{4}-\d{2}\/(?!AGENTS\.|CLAUDE\.|GEMINI\.)[\w-]+\.md$/i.test(file);
+}
+
+/** Every file that can go by this name must hold the routine's own text. The registry keeps names in lower case, so each folder is
+ *  listed. A file that is gone is no input, unless a writer may still be about to create it. An open entry is done with only when it
+ *  is the very write this routine finished. */
+function ownReport(threadId: string, root: string, name: string, open?: RegistryEntry): boolean {
+  let files = [root];
+  for (const part of name.split("/")) files = files.flatMap(dir => {
+    try { return readdirSync(dir).filter(entry => entry.normalize("NFC").toLowerCase() === part).map(entry => join(dir, entry)); }
+    catch (error) { if (["ENOENT", "ENOTDIR"].includes((error as NodeJS.ErrnoException).code ?? "")) return []; return [join(dir, part)]; }
+  });
+  return files.length ? files.every(file => isRoutineOutput(threadId, file)) : !open || open.turn !== undefined && routineOutputs.get(outputKey(threadId, join(root, name)))?.turn === open.turn;
+}
+
+/** What the routine wrote itself, by thread and file, and the run its last registry entry names. Memory only: after a restart an old report is an unknown file again. */
+const routineOutputs = new Map<string, { digest: string; turn?: string }>();
+const outputKey = (threadId: string, file: string) => threadId + "\u0000" + registryKey(file);
+const outputDigest = (file: string): string | undefined => {
+  try {
+    const stat = lstatSync(file);
+    if (!stat.isFile() || stat.nlink !== 1 || stat.size > 1024 * 1024) return;
+    return createHash("sha256").update(readFileSync(file)).digest("hex");
+  } catch { return; }
+};
+/** Remember a finished report, unless the run has read anything but the owner's connected mail. */
+export function noteRoutineOutput(threadId: string, file: string): void {
+  const key = outputKey(threadId, file);
+  const before = routineOutputs.get(key);
+  routineOutputs.delete(key);
+  const instance = runningOutsideInstance(threadId);
+  const clean = turnOutsideRead(threadId) === null || !!instance && sessions.get(sessionKey(threadId, instance))?.routineInputsOnly === true;
+  const digest = clean ? outputDigest(file) : undefined;
+  if (!digest) return;
+  if (routineOutputs.size >= 4096) routineOutputs.delete(routineOutputs.keys().next().value!);
+  // A clean run registers no entry, so the one from its last marked run stays. A run may get its id after its first write.
+  const running = runningTurns.get(threadId);
+  const own = [outsideTurnKey(threadId), `${threadId}@${running?.begunAt ?? 0}`];
+  const turn = registry.entriesUnder(registryKey(file)).find(entry => entry.turn !== undefined && own.includes(entry.turn))?.turn ?? before?.turn;
+  routineOutputs.set(key, { digest, ...(turn ? { turn } : {}) });
+}
+/** The file still holds exactly what this routine wrote. Another writer's text makes it an input again. */
+export function isRoutineOutput(threadId: string, file: string): boolean {
+  const digest = routineOutputs.get(outputKey(threadId, file))?.digest;
+  return digest !== undefined && outputDigest(file) === digest;
 }
 
 /** What the gate reads (C2): the turn's first outside source, null on a clean turn. Not ready reads as `outside tool`. */
@@ -481,31 +605,36 @@ function sessionState(threadId: string, instanceId: string): SessionState {
   return state;
 }
 function writeSession(threadId: string, instanceId: string, state: SessionState): void {
-  durableWrite((store) => store.setSession({ threadId, instanceId, ...bindingOf(state), tainted: state.tainted, wrote: state.wrote, edits: [...state.edits], ...(state.startedAt !== undefined ? { startedAt: state.startedAt } : {}) }));
+  durableWrite((store) => store.setSession({ threadId, instanceId, ...bindingOf(state), ...(state.routineInputsOnly ? { routineInputsOnly: true as const, ...(state.reviewedFolder ? { reviewedFolder: state.reviewedFolder } : {}) } : {}), tainted: state.tainted, wrote: state.wrote, edits: [...state.edits], ...(state.startedAt !== undefined ? { startedAt: state.startedAt } : {}) }));
 }
 
 /** Turn start (beside beginTurnMarks): the previous turn's mark ends, the running turn is recorded, and the session rules mark
  *  again. A new engine session (`resumed` false) clears the session state and writes its start record (3.1, M7 (a)). A
  *  resumed session that is tainted marks `earlier turn` (M5b); one with no start record marks `earlier session` (M7 (a)). */
 /** Told that a turn of this thread began, as the LAST step of beginOutsideTurn (after the session's carry mark was judged). */
-const turnBeginObservers = new Set<(threadId: string) => void>();
-export function observeTurnBegins(observer: (threadId: string) => void): () => void {
+const turnBeginObservers = new Set<(threadId: string, resumed: boolean) => void>();
+export function observeTurnBegins(observer: (threadId: string, resumed: boolean) => void): () => void {
   turnBeginObservers.add(observer);
   return () => turnBeginObservers.delete(observer);
 }
 export function beginOutsideTurn(threadId: string, instanceId: string, turnId: string | undefined, resumed: boolean, begun?: number): void {
   try { if (!refuseProducer()) beginOutsideTurnMarks(threadId, instanceId, turnId, resumed, begun); }
-  finally { for (const observer of turnBeginObservers) observer(threadId); }
+  finally { for (const observer of turnBeginObservers) observer(threadId, resumed); }
 }
 function beginOutsideTurnMarks(threadId: string, instanceId: string, turnId: string | undefined, resumed: boolean, begun?: number): void {
   begun ??= clock();
   if (outsideMarks.delete(threadId)) durableWrite((store) => store.clearMark(threadId));
   callExemptions.delete(threadId);
   sawOutsideContent.delete(threadId);
-  runningTurns.set(threadId, { instanceId, begunAt: begun, edits:new Set(), ...(turnId ? { turnId } : {}) });
   const key = sessionKey(threadId, instanceId);
+  const previous = sessions.get(key);
+  const last = markedTurnsOf(threadId).at(-1);
+  // A fresh engine can replay the previous session. Unknown or interrupted history never proves mail-only input.
+  const priorRoutineInputs = !last || (previous?.routineInputsOnly === true && !previous.edits.has(SESSION_EDITS_OVERFLOW)
+    && last.instanceId === instanceId && bindingOf(previous) !== undefined && sameBinding(previous, last));
+  runningTurns.set(threadId, { instanceId, begunAt: begun, priorRoutineInputs, edits: new Set(), ...(turnId ? { turnId } : {}) });
   if (!resumed) {
-    const fresh: SessionState = { ...(pendingBindings.get(key) ?? freshBinding()), tainted: false, wrote: false, edits: new Set(), startedAt: begun };
+    const fresh: SessionState = { ...(pendingBindings.get(key) ?? freshBinding()), reviewedFolder: priorRoutineInputs ? previous?.reviewedFolder : undefined, tainted: false, wrote: false, edits: new Set(), startedAt: begun };
     sessions.set(key, fresh);
     writeSession(threadId, instanceId, fresh);
     pendingBindings.delete(key);
@@ -513,7 +642,7 @@ function beginOutsideTurnMarks(threadId: string, instanceId: string, turnId: str
   }
   let state = sessions.get(key);
   if (!state) {
-    state = { ...(pendingBindings.get(key) ?? freshBinding()), tainted: true, wrote: true, edits: new Set([SESSION_EDITS_OVERFLOW]), startedAt: begun };
+    state = { ...(pendingBindings.get(key) ?? freshBinding()), tainted: true, wrote: true, edits: appendSessionScriptEdits(new Set(), [SESSION_EDITS_OVERFLOW]), startedAt: begun };
     sessions.set(key, state);
     writeSession(threadId, instanceId, state);
     markTurnOutside(threadId, "earlier session");
@@ -593,11 +722,11 @@ export function noteSessionEdit(threadId: string, instanceId: string, absolutePa
 export function noteSessionEdits(threadId: string, instanceId: string, spellings: string[]): void {
   if (refuseProducer()) return;
   const running=runningTurns.get(threadId);
-  if(running?.instanceId===instanceId)for(const path of spellings)running.edits?.add(path);
+  if(running?.instanceId===instanceId && running.edits)appendSessionScriptEdits(running.edits, spellings);
   const state = sessionState(threadId, instanceId);
   const fresh = [...new Set(spellings)].filter((entry) => !state.edits.has(entry));
   if (!fresh.length) return;
-  for (const entry of fresh) state.edits.add(entry);
+  appendSessionScriptEdits(state.edits, fresh);
   durableWrite((store) => store.addSessionEdits(threadId, instanceId, fresh));
 }
 /** Ephemeral allowed write attempts. This does not extend or persist the
@@ -605,7 +734,7 @@ export function noteSessionEdits(threadId: string, instanceId: string, spellings
 export function recordCurrentTurnEdits(threadId:string,instanceId:string,turnId:string,paths:readonly string[]):void {
  const running=runningTurns.get(threadId);
  if(running?.instanceId!==instanceId||outsideTurnKey(threadId)!==turnId)return;
- const edits=running.edits??=new Set<string>();for(const path of paths)edits.add(path);
+ appendSessionScriptEdits(running.edits??=new Set<string>(), paths);
 }
 /** Only writes observed during this exact live turn; never copies session history. */
 export function currentTurnEdits(threadId:string,instanceId:string,turnId:string):ReadonlySet<string> {
@@ -677,6 +806,13 @@ function rowAuthor(row: CarriedRow, botId: string): OutsideSource | null {
   if (row.externalContent !== undefined) return "email";
   return null;
 }
+/** The first-source reader may stop before a later foreign row. Check the entire replay for this narrower decision. */
+export function routineReplayOnly(threadId: string, botId: string, rows: readonly CarriedRow[]): boolean {
+  const since = outsideSince();
+  return !!runningTurns.get(threadId)?.priorRoutineInputs && since !== undefined
+    && rows.every(row => !rowAuthor(row, botId) && typeof row.at === "number" && row.at >= since);
+}
+
 /** v1 V3: the first outside source a turn's carried rows hold, or null. Same inputs as promptCarriesEmailDerived. Rows a
  *  fresh session is handed (the replay) and rows riding the prompt are checked in full: author, outside words, a time
  *  before `outsideSince` (`earlier session`), test T (`earlier turn`). A resumed session's own transcript since it started

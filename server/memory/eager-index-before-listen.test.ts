@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { beforeEach, expect, it } from "vitest";
 import { DATA_DIR } from "../config.ts";
 import { closeDatabase, database } from "../database.ts";
+import { stopWalMaintenance } from "../wal-maintenance.ts";
 import { buildEagerIndexesBeforeListen, buildPreListenIndexes, OPTIONAL_INDEXES, optionalIndexReady } from "./optional-index.ts";
 import { IDENTITY_CANON_INDEX, IDENTITY_PARTITION_INDEX, OWNER_PIN_INDEX, ownerPinIndexPresent, TOMBSTONE_FORGETS_INDEX, ELIGIBLE_SCOPE_KEY_INDEX, WAITING_REVIEW_INDEX } from "./schema.ts";
 import { buildSyntheticV6 } from "./testing/upgrade-fast-fixture.ts";
@@ -70,7 +71,7 @@ it("W-ELIG-INDEX-RESTART the eligible-walk index: made by the upgrade launch, re
   db = database();
   expect({ present: optionalIndexReady(db, ELIGIBLE_SCOPE_KEY_INDEX), builtAgain: buildEagerIndexesBeforeListen(db, { log: false }) }, "a second launch reuses it").toEqual({ present: true, builtAgain: [] });
   db.exec(`DROP INDEX ${ELIGIBLE_SCOPE_KEY_INDEX}`);
-  closeDatabase();
+  closeDatabase(); await stopWalMaintenance(); // closeDatabase does not wait for the checkpointer's own connection; the process below must
   const { spawnSync } = await import("node:child_process");
   const sql = OPTIONAL_INDEXES.find(index => index.name === ELIGIBLE_SCOPE_KEY_INDEX)!.sql;
   const killed = spawnSync(process.execPath, ["-e", `const {DatabaseSync}=require('node:sqlite');const db=new DatabaseSync(${JSON.stringify(file)});db.exec('BEGIN IMMEDIATE');db.exec(${JSON.stringify(sql)});process.kill(process.pid,'SIGKILL');`], { encoding: "utf8" });

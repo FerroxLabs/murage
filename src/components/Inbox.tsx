@@ -1,5 +1,6 @@
 import { createPortal } from "react-dom";
 import { windowTools } from "./SidebarWindow";
+import { canRecommendModel } from "../../shared/local-models.ts";
 import { imeComposing } from "@/lib/composer-enter";
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent as ReactFormEvent, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import { ArrowRight, Clock, Funnel, Inbox as InboxIcon, RefreshCw, Search } from "lucide-react";
@@ -30,6 +31,7 @@ import type { Message, OptionCardData } from "@/state/store";
 import { waitingCount, requestKey, type InboxItem, type InboxLink, type InboxPage, type InboxStateUpdate, type InboxView, type RoutineRollup } from "../../shared/inbox";
 import { requestRisk, InboxQuickAnswer, WRAPS, InboxRequestAnswer, inlineAnswerKind, isOwnWriteCard, readRequestCard, requestHeadline, requestSummary } from "./InboxRequest";
 import { useSetupView } from "./FirstRunChrome";
+import { grokMoveOwed } from "../../shared/setup";
 import { inboxTabCounts, signedOutCopy, signedOutEngineIds, signedOutEngineRows, type SignedOutEngineRow } from "@/lib/signed-out-engines";
 import { usePageVisible } from "@/lib/page-visible";
 import { onInboxChanged, refreshInboxCounts } from "@/lib/inbox-changed";
@@ -62,6 +64,7 @@ const snoozeReturns = createSnoozeReturns();
 // Learning suggestions and their screen copy load the first time the inbox has one (spec §6).
 const LearningSuggestions = retryableLazy(() => import("./InboxLearningSuggestions").then((module) => ({ default: module.InboxLearningSuggestions })));
 // Memories the bots would like to keep load the first time the inbox has some.
+const GrokPlan = retryableLazy(() => import("./GrokPlan").then((module) => ({ default: module.GrokPlanCard })));
 const MemoryWaitingCards = retryableLazy(() => import("./InboxMemoryWaiting").then((module) => ({ default: module.InboxMemoryWaiting })));
 const classicButton = "min-h-10 rounded-lg border border-hairline/50 bg-control px-3 py-2 text-[13px] text-ink hover:bg-raised-hover focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus disabled:opacity-50";
 // The selected view is a filled chip, not a grey one with a slightly
@@ -589,7 +592,7 @@ export function Inbox({ onOpen, onClose, onOpenBackups, onOpenLearning, onOpenSe
   // Ready means the setup view counts it as an engine that can answer now
   // (a key or a login, and a catalogue), checked per candidate.
   const fuigo = instances.find(instance => instance.driverKind === "fuigoAgent" && instance.enabled !== false && instance.models.default.trim()
-    && Boolean(setupView?.agents.some(agent => agent.id === instance.instanceId)));
+    && canRecommendModel(instance.models) && Boolean(setupView?.agents.some(agent => agent.id === instance.instanceId)));
   const fuigoReady = Boolean(fuigo);
   // Every write is awaited, so a refused one (a busy chat, say) reaches act's
   // catch and the row comes back; the setup view is re-read after all land.
@@ -624,7 +627,8 @@ export function Inbox({ onOpen, onClose, onOpenBackups, onOpenLearning, onOpenSe
   // them (inboxTabCounts), so the numbers stay put when the tab changes.
   const reading = useEngineReading();
   const engineRow = engineNeed({ engine: reading.health, flux: reading.flux }, signedOutEngineIds(setupView), Boolean(setupView && firstRunOwnsMainView(setupView)));
-  const shown = inboxTabCounts(result && { ...result, decisions: waitingCount(result) }, setupView, gone, engineRow ? [{ id: engineRow.key }] : []);
+  const grokMove = setupView && !firstRunOwnsMainView(setupView) && grokMoveOwed(setupView.grokMove) ? setupView.grokMove : undefined;
+  const shown = inboxTabCounts(result && { ...result, decisions: waitingCount(result) }, setupView, gone, [...(engineRow ? [{ id: engineRow.key }] : []), ...(grokMove ? [{ id: "grok-plan" }] : [])]);
   const price = !query && view === "decisions" ? result?.imagePrice : undefined;
   const [shownPrice, setShownPrice] = useState<InboxPage["imagePrice"]>();
   const imagePrice = price?.line ? price : price && price.model === shownPrice?.model ? shownPrice : undefined;
@@ -678,7 +682,9 @@ export function Inbox({ onOpen, onClose, onOpenBackups, onOpenLearning, onOpenSe
   // Learning stopped at this month's limit: derived by the server on every read, counted once in `decisions` (server/inbox-learning-paused.ts).
   const learningPaused = view === "decisions" || view === "all" ? result?.learningPaused ?? null : null;
   const failedReplies = view === "decisions" ? result?.failedReplies?.filter(item => !gone.has(item.id)) ?? [] : [];
-  const ownRows = [...failedReplies,...botReviews,...hookNeeds,...projectRows,...restoreRows, ...signedOut, ...healthNeeds, ...(engineProblem ? [engineProblem] : []), ...(imagePrice ? [imagePrice] : []), ...(backupWaiting ? [backupWaiting] : []), ...(backupFailed ? [backupFailed] : []), ...(learningPaused ? [learningPaused] : []), ...suggestionRows, ...memoryRows];
+  const [grokLater, setGrokLater] = useState(false);
+  const grokCard = view === "connections" || view === "decisions" ? grokMove : undefined;
+  const ownRows = [...(grokCard ? [grokCard] : []), ...failedReplies,...botReviews,...hookNeeds,...projectRows,...restoreRows, ...signedOut, ...healthNeeds, ...(engineProblem ? [engineProblem] : []), ...(imagePrice ? [imagePrice] : []), ...(backupWaiting ? [backupWaiting] : []), ...(backupFailed ? [backupFailed] : []), ...(learningPaused ? [learningPaused] : []), ...suggestionRows, ...memoryRows];
   const dismissible = list.filter(item => item.dismissible);
   const clearable = list.filter(item => item.clearable);
   // The live card for each waiting request on this page, keyed by message id.
@@ -1055,7 +1061,7 @@ export function Inbox({ onOpen, onClose, onOpenBackups, onOpenLearning, onOpenSe
   };
   const reminder = useReminderLine(view, door ? snoozedOwed : 0, revision);
   const tally = result ? inboxTally(result.total - result.items.filter(item => gone.has(item.id)).length, result.unread) : "";
-  const sections = (diskLow || imagePrice ? 1 : 0) + botReviews.length + hookNeeds.length + signedOut.length + restoreRows.length + healthNeeds.length + (engineProblem ? 1 : 0) + (backupWaiting ? 1 : 0) + (backupFailed ? 1 : 0) + (learningPaused ? 1 : 0) + suggestionRows.length + memoryRows.length + (view === "routines" ? routineRows.length : 0) > 0;
+  const sections = (diskLow || imagePrice ? 1 : 0) + (grokCard ? 1 : 0) + botReviews.length + hookNeeds.length + signedOut.length + restoreRows.length + healthNeeds.length + (engineProblem ? 1 : 0) + (backupWaiting ? 1 : 0) + (backupFailed ? 1 : 0) + (learningPaused ? 1 : 0) + suggestionRows.length + memoryRows.length + (view === "routines" ? routineRows.length : 0) > 0;
   /** One item's card: the classic Inbox row, and the inside of an open Needs you row (the same card, so the verbs match). */
   const remindLabel = () => { const target = snoozeTarget(Date.now()); return t(target.tomorrow ? "ux.l2b.snooze.tomorrow" : "ux.l2b.snooze.at", { time: target.time }); };
   const riskFor = (item: InboxItem, card: OptionCardData | undefined) =>
@@ -1292,6 +1298,13 @@ export function Inbox({ onOpen, onClose, onOpenBackups, onOpenLearning, onOpenSe
       </InboxSection>
     )}
     {healthEngine && <EngineNeedCard title={healthEngine.title} detail={healthEngine.detail} label={healthEngine.label} onOpen={onOpenSettingsPage && healthEngine.label ? () => onOpenSettingsPage(healthEngine.section) : undefined} />}
+    {grokCard && store ? (
+      <InboxSection label="Grok">
+        <div className="rounded-xl border border-hairline/40 bg-card p-4">
+          <LazyBoundary inline onRetry={GrokPlan.retry}><Suspense fallback={null}><GrokPlan.Component move={grokCard} onDone={refreshSetup} onLater={() => { setGrokLater(true); refreshAll(); }} /></Suspense></LazyBoundary>
+        </div>
+      </InboxSection>
+    ) : grokLater && <p role="status" data-grok-later className="text-[13px] text-ink-secondary">{t("grokPlan.laterDone")}</p>}
     {/* AN ENGINE THAT IS HERE AND SIGNED OUT OF.
         The driver was asked and said nobody is signed in. It is a live
         reading re-read on a poll, so it empties itself the moment they sign

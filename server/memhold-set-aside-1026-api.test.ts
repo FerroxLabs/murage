@@ -1370,7 +1370,14 @@ try {
 `;
 /** Rows of each counted table that chat T's deletion does not refuse: in the table plus in the place. */
 const REFUSED_IN_T: Record<string, string> = { memory_records: "id='w-rec-bad'", memory_record_details: "record_id='w-rec-bad'", memory_evidence: "record_id='w-rec-bad'", memory_source_versions: "source_id='w-src-bad'", memory_sources: "id='w-src-bad'", memory_learning_events: '0' };
-const unrefused = () => { const aside = place().filter(row => !/"w-(rec|src)-bad"/.test(row.body)); return Object.fromEntries(COUNTED.map(table => [table, rowsWhere(table, `NOT (${REFUSED_IN_T[table]})`) + aside.filter(row => row.tbl === table).length])); };
+/** Rows that rest on the asking chat alone: its question and the notes drawn from it, which the background work may still write after a restart. */
+const askedIn = (thread: string): Record<string, string> => {
+  const own = (column: string) => `(${column} GLOB 'message:${thread}:*' OR ${column} GLOB 'turn:${thread}:*')`;
+  const record = (id: string, version: string) => `(EXISTS(SELECT 1 FROM memory_evidence e WHERE e.record_id=${id} AND e.record_version=${version}) AND NOT EXISTS(SELECT 1 FROM memory_evidence e WHERE e.record_id=${id} AND e.record_version=${version} AND NOT ${own('e.source_id')}))`;
+  return { memory_records: record('memory_records.id', 'memory_records.version'), memory_record_details: record('memory_record_details.record_id', 'memory_record_details.record_version'), memory_evidence: record('memory_evidence.record_id', 'memory_evidence.record_version'),
+    memory_source_versions: own('source_id'), memory_sources: own('id'), memory_learning_events: '0' };
+};
+const unrefused = (asking?: string) => { const aside = place().filter(row => !/"w-(rec|src)-bad"/.test(row.body)); return Object.fromEntries(COUNTED.map(table => [table, rowsWhere(table, `NOT (${REFUSED_IN_T[table]})${asking ? ` AND NOT ${askedIn(asking)[table]}` : ''}`) + aside.filter(row => row.tbl === table).length])); };
 const orphans = () => COUNTED.map(table => rowsWhere(table, REFUSED_IN_T[table]!));
 it('W16 M1 N=10: killed after a delete, 1.0.25 runs its pass to the end, then this build: nothing lost, the excluded chat\'s record not recalled', async () => {
   let bot!: any; let chat!: string;
@@ -1429,7 +1436,6 @@ it('W16 M1 N=10: killed after a delete, 1.0.25 runs its pass to the end, then th
   }
   expect(oldHits.filter(hit => hit.id === 'w-rec-bad' || hit.text.includes('damaged fixture fact')),
     'W16 on 1.0.25: the record said in the excluded, deleted chat is not recalled').toEqual([]);
-  const afterOldSearch = unrefused();
   // this build again: whatever 1.0.25 left, the record said in T is not recalled from another chat. Named: the fixture keeps the last server
   // root (control-murage.ts restart), so a bare restart() here started 1.0.25 again (q1026-forgetroll SITES)
   await fixture!.restart(process.cwd()); await proveOwner();
@@ -1440,7 +1446,7 @@ it('W16 M1 N=10: killed after a delete, 1.0.25 runs its pass to the end, then th
   // (d) before the recall turns below, which capture the owner's new lines as records
   const rows = place();
   expect(rows.length - new Set(rows.map(row => `${row.tbl}\u0000${row.body}`)).size, 'W16 this build: no row is twice in the place').toBe(0);
-  expect(unrefused(), 'W16 this build (d): every row chat T did not refuse is in its table or the place').toEqual(afterOldSearch);
+  expect(unrefused(bot.threadId), 'W16 this build (d): every row chat T did not refuse is in its table or the place, and no other chat gained one').toEqual(before);
   const hits = await askSearch(bot, WORDS, 'What do you know about violet lanterns?');
   expect(hits.filter(hit => hit.id === 'w-rec-bad' || hit.text.includes('damaged fixture fact')).map(hit => hit.id), 'W16 this build: the record said in the excluded, deleted chat is not recalled in another chat').toEqual([]);
 }, 300_000);

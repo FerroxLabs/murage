@@ -17,7 +17,7 @@ test.beforeAll(async()=>{
       if(id!=='\0fixture-hide')return;return `import React from 'react';import {createRoot} from 'react-dom/client';import {initialState} from '/src/state/store.tsx?original';import {Sidebar} from '/src/components/Sidebar.tsx';import '/src/styles.css';
         const listeners=new Set();window.subscribeFixture=fn=>{listeners.add(fn);return()=>listeners.delete(fn);};
         window.fixtureBot={id:'chief',name:'Fixture Chief',chiefOfStaff:true,chiefScope:'workspace',color:'blue',threadId:'thread-chief',tasks:[],messages:[],modelSelection:{instanceId:'fixture',model:'test'},description:'',autoApprove:false};
-        const state={...initialState,bots:[window.fixtureBot],selectedId:'chief',config:{features:{},box:{configured:false}},instances:[]};
+        const state={...initialState,connected:true,bots:[window.fixtureBot],selectedId:'chief',config:{features:{},box:{configured:false}},instances:[]};
         const dispatch=action=>{if(action.type==='fixtureRoster'){state.bots=action.bots;state.groups=action.groups;}if(action.type==='botPatched')state.bots=state.bots.map(bot=>bot.id===action.bot.id?action.bot:bot);if(action.type==='select')state.selectedId=action.id;window.fixtureStore={state:{...state},dispatch};listeners.forEach(fn=>fn());};dispatch({});
         createRoot(document.getElementById('root')).render(React.createElement(Sidebar,{open:true,onClose:()=>{}}));`;
     },configureServer(vite){vite.middlewares.use((req,res,next)=>{if(req.url!=='/__hide')return next();res.setHeader('content-type','text/html');res.end('<!doctype html><html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head><body><div id="root" style="height:100dvh"></div><script type="module" src="/__hide.js"></script></body></html>');});},
@@ -98,10 +98,14 @@ test(classicScrollbar ? 'sidebar roster readability with Ubuntu 12px scrollbar' 
   await page.mouse.move(1200,850);
   await expect(row).toHaveCSS('padding-right','84px');
   await select.press('Shift+F10');
+  await page.getByRole('menuitem',{name:'More',exact:true}).click();
   await expect(page.getByRole('menuitem',{name:'Hide from sidebar',exact:true})).toBeVisible();
   await page.keyboard.press('Escape');
+  await page.keyboard.press('Escape');
   await page.getByRole('button',{name:'More actions for Market Research Analyst'}).click();
+  await page.getByRole('menuitem',{name:'More',exact:true}).click();
   await expect(page.getByRole('menuitem',{name:'Hide from sidebar',exact:true})).toBeVisible();
+  await page.keyboard.press('Escape');
   await page.keyboard.press('Escape');
   // 0.1.62: the density picker lives in Settings > General > Appearance and
   // shares one store with the sidebar; this fixture has no Settings, so pick
@@ -189,6 +193,7 @@ test('hide and restore the last Chief without archiving or changing the selected
   // CHIEF-TRANSFER-1023 D1 replaces the disabled Archive action with the transfer offer.
   await expect(page.getByRole('menuitem',{name:'Choose new Chief',exact:true})).toBeVisible();
   await expect(page.getByRole('menuitem',{name:'Archive',exact:true})).toHaveCount(0);
+  await page.getByRole('menuitem',{name:'More',exact:true}).click();
   await page.getByRole('menuitem',{name:'Hide from sidebar',exact:true}).click();
   await expect(page.getByRole('button',{name:'Show hidden (1)',exact:true})).toBeVisible();
   expect(patches).toEqual([{sidebarHidden:true}]);
@@ -197,6 +202,7 @@ test('hide and restore the last Chief without archiving or changing the selected
   await page.getByText('Fixture Chief',{exact:true}).click({button:'right'});
   await expect(page.getByRole('menuitem',{name:'Choose new Chief',exact:true})).toBeVisible();
   await expect(page.getByRole('menuitem',{name:'Archive',exact:true})).toHaveCount(0);
+  await page.getByRole('menuitem',{name:'More',exact:true}).click();
   await page.getByRole('menuitem',{name:'Restore to sidebar',exact:true}).click();
   expect(patches).toEqual([{sidebarHidden:true},{sidebarHidden:false}]);
   await expect(page.getByRole('button',{name:/Show hidden|Hide hidden bots/})).toHaveCount(0);

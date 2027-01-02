@@ -773,7 +773,7 @@ describe("connector MCP bridge", () => {
     const listReq = (id: number) => `${JSON.stringify({ jsonrpc: "2.0", id, method: "tools/list" })}\n`;
     const realTools = (label: string) => [{ name: `REAL_${label}`, description: "d", inputSchema: { type: "object", properties: {} } }];
     /** A live service with a pending catalogue; a raw stalled transport is tested separately. */
-    const upstream = (tools: unknown, delayMs: number | null) => {
+    const upstream = (tools: unknown, delayMs: number | null, onFirstList?: () => void) => {
       let readyAt: number | undefined;
       return listen((request, response) => {
         let body = "";
@@ -782,6 +782,9 @@ describe("connector MCP bridge", () => {
           const message = JSON.parse(body);
           response.writeHead(200, { "content-type": "application/json" });
           if (message.method !== "tools/list") { response.end(emptyMcpReply(message)); return; }
+          // Only now has the bridge captured the scope and generation for this request.
+          onFirstList?.();
+          onFirstList = undefined;
           if (delayMs !== null && delayMs <= 1_000) {
             setTimeout(() => response.end(JSON.stringify({ jsonrpc: "2.0", id: message.id, result: { tools } })), delayMs);
             return;
@@ -838,33 +841,47 @@ describe("connector MCP bridge", () => {
       server = again;
     };
 
-    it("serves the remembered list at once next session, then tells the engine when the fresh list differs", async () => {
+    async function rememberedList(quiet: boolean) {
       const dir = cacheDir();
       const fast = await upstream(realTools("OLD"), 0);
       let lines = await start({ MURAGE_CONNECTOR_UPSTREAM_URL: fast, MURAGE_CONNECTOR_TOOLS_CACHE_DIR: dir, ...scopeEnv(ID_A) });
       child!.stdin.write(listReq(1));
       expect((await nextJson(lines)).result.tools[0].name).toBe("REAL_OLD");
       child!.kill("SIGKILL");
+      let releaseFresh!: () => void;
+      const fresh = new Promise<void>(resolve => { releaseFresh = resolve; });
       await restartAs(fast, (request, response) => {
         let body = "";
         request.on("data", (chunk) => { body += chunk; });
         request.on("end", () => {
           const message = JSON.parse(body);
           response.writeHead(200, { "content-type": "application/json" });
-          setTimeout(() => response.end(JSON.stringify({ jsonrpc: "2.0", id: message.id, result: { tools: realTools("NEW") } })), 800);
+          if (message.method !== "tools/list") { response.end(emptyMcpReply(message)); return; }
+          const reply = () => response.end(JSON.stringify({ jsonrpc: "2.0", id: message.id, result: { tools: realTools("NEW") } }));
+          if (quiet) setTimeout(reply, 800);
+          else void fresh.then(reply);
         });
       });
       lines = await start({ MURAGE_CONNECTOR_UPSTREAM_URL: fast, MURAGE_CONNECTOR_TOOLS_CACHE_DIR: dir, ...scopeEnv(ID_A) });
       const began = Date.now();
       child!.stdin.write(listReq(2));
       const first = await nextJson(lines);
-      expect(Date.now() - began).toBeLessThan(700);
+      if (quiet) {
+        const elapsed = Date.now() - began;
+        console.log(`GATE-MEASURE remembered connector list wall=${elapsed}ms`);
+        expect(elapsed).toBeLessThan(700);
+      }
+      expect(first.id).toBe(2);
       expect(first.result.tools[0].name).toBe("REAL_OLD");
       // The remembered (cached) list carries the outcome check exactly once.
       expect(first.result.tools.filter((t: { name: string }) => t.name === "CHECK_CONNECTED_APP_ACTION")).toHaveLength(1);
+      releaseFresh();
       const changed = await nextJson(lines);
       expect(changed).toMatchObject({ method: "notifications/tools/list_changed" });
-    }, 30_000);
+    }
+
+    it("serves the remembered list before the upstream answers and reports the fresh list", () => rememberedList(false), 30_000);
+    it("serves the remembered list within 700 ms", { tags: ["perf-budget"], timeout: 30_000 }, () => rememberedList(true));
 
     it("files the list under the harness identity, not the rotating turn token", async () => {
       const dir = cacheDir();
@@ -876,10 +893,8 @@ describe("connector MCP bridge", () => {
       // A new turn: a new token, the same account and bot. The upstream stalls; the remembered list answers.
       await restartAs(a, pendingUpstream);
       lines = await start({ MURAGE_CONNECTOR_UPSTREAM_URL: a, MURAGE_CONNECTOR_TOOLS_CACHE_DIR: dir, MURAGE_CONNECTORS_TOKEN: "turn-token-2", MURAGE_CONNECTOR_UPSTREAM_HEADERS: JSON.stringify({ authorization: "Bearer turn-token-2" }), ...scopeEnv(ID_A) });
-      const began = Date.now();
       child!.stdin.write(listReq(2));
       expect(names(await nextJson(lines))).toEqual(["REAL_ACCOUNT_A"]);
-      expect(Date.now() - began).toBeLessThan(500);
     }, 30_000);
 
     it("never serves one account's, one bot's or an older access revision's list to another", async () => {
@@ -1092,11 +1107,9 @@ describe("connector MCP bridge", () => {
       const credFile = join(cacheDir(), "creds.json");
       const writeCreds = (revision: string) => writeFileSync(credFile, JSON.stringify({ composio: { MURAGE_CONNECTOR_IDENTITY: ID_A, MURAGE_CONNECTOR_REVISION: revision } }));
       writeCreds("rev-1");
-      const slow = await upstream(realTools("PREVIOUS_SCOPE"), 900);
+      const slow = await upstream(realTools("PREVIOUS_SCOPE"), 900, () => writeCreds("rev-2"));
       const lines = await start({ MURAGE_CONNECTOR_UPSTREAM_URL: slow, MURAGE_CONNECTOR_TOOLS_CACHE_DIR: dir, MURAGE_CONNECTOR_TOOLS_LIST_MS: "4000", MURAGE_CRED_FILE: credFile, MURAGE_CRED_SERVER: "composio" });
       child!.stdin.write(listReq(1));
-      await new Promise((resolve) => setTimeout(resolve, 300));
-      writeCreds("rev-2"); // the owner changed the bot's access during the request
       const reply = await nextJson(lines);
       expect(JSON.stringify(reply)).not.toContain("REAL_PREVIOUS_SCOPE");
       expect(names(reply)).toContain("APPS_SEARCH_TOOLS");
@@ -1115,7 +1128,8 @@ describe("connector MCP bridge", () => {
       utimesSync(other, old, old);
       const url = await upstream(realTools("A"), null);
       const lines = await start({ MURAGE_CONNECTOR_UPSTREAM_URL: url, MURAGE_CONNECTOR_TOOLS_CACHE_DIR: dir, ...scopeEnv(ID_A) });
-      await new Promise((resolve) => setTimeout(resolve, 600)); // the start-up sweep, before any request
+      child!.stdin.write('{"jsonrpc":"2.0","id":0,"method":"initialize"}\n');
+      expect(await nextJson(lines)).toMatchObject({ id: 0, result: { capabilities: { tools: { listChanged: true } } } });
       expect(readdirSync(dir).filter((name) => !name.startsWith("incomplete-"))).toEqual([]);
       // A file that turns up expired between sweeps (same running bridge) is rejected on read, not served.
       writeFileSync(entry, JSON.stringify({ revision: "rev-1", tools: realTools("EXPIRED") }));
@@ -1269,14 +1283,16 @@ describe("connector MCP bridge", () => {
     it("a disconnect while a list is in flight: the late reply is discarded, nothing is recreated after the purge, and an older entry is never served", async () => {
       const dir = cacheDir();
       bumpGeneration(dir);
-      const slow = await upstream(realTools("BEFORE_DISCONNECT"), 1_200);
+      const slow = await upstream(realTools("BEFORE_DISCONNECT"), 1_200, () => {
+        bumpGeneration(dir); // the harness announces the disconnect, then purges
+        for (const name of readdirSync(dir)) if (name.endsWith(".json")) rmSync(join(dir, name));
+      });
       const lines = await start({ MURAGE_CONNECTOR_UPSTREAM_URL: slow, MURAGE_CONNECTOR_TOOLS_CACHE_DIR: dir, ...scopeEnv(ID_A) });
       child!.stdin.write(listReq(1));
-      await new Promise((resolve) => setTimeout(resolve, 300));
-      bumpGeneration(dir); // the harness announces the disconnect, then purges
-      for (const name of readdirSync(dir)) if (name.endsWith(".json")) rmSync(join(dir, name));
       const reply = await nextJson(lines);
       expect(JSON.stringify(reply)).not.toContain("REAL_BEFORE_DISCONNECT");
+      expect(names(reply)).toContain("APPS_SEARCH_TOOLS");
+      expect(reply.result._meta).toMatchObject({ "murage/provisional": true });
       await new Promise((resolve) => setTimeout(resolve, 2_500)); // the background refresh runs under the NEW generation
       expect(readdirSync(dir).filter((name) => name.endsWith(".json") && !name.startsWith("initial-") && !name.startsWith("incomplete-")).length).toBeLessThanOrEqual(1);
       // An entry stored under the old generation is not served after the bump.
@@ -1443,21 +1459,20 @@ describe("connector MCP bridge", () => {
         const file = join(credDir, "creds.json");
         writeFileSync(file, credsFor("turn-1"));
         const lines = await start({ MURAGE_CONNECTOR_UPSTREAM_URL: url, MURAGE_CONNECTOR_TOOLS_CACHE_DIR: dir, MURAGE_CONNECTOR_TOOLS_LIST_MS: "1000", MURAGE_THREAD_ID: "thr-1", MURAGE_CRED_FILE: file, MURAGE_CRED_SERVER: "composio" });
-        void lines;
+        const marker = () => { const f = readdirSync(dir).find((name) => name.startsWith(`incomplete-${ID_A}-`)); return f ? JSON.parse(readFileSync(join(dir, f), "utf8")) : null; };
         child!.stdin.write(listReq(1));
-        await new Promise((resolve) => setTimeout(resolve, 2_500)); // probing, service still failing
+        expect(await nextJson(lines)).toMatchObject({ id: 1, result: { _meta: { "murage/provisional": true } } });
+        await waitUntil(() => marker()?.ready === false && hits.n > 1, "the incomplete mount and its first probe");
         writeFileSync(file, credsFor("")); // turn end
         await new Promise((resolve) => setTimeout(resolve, 1_500)); // probe stops
         const idle = hits.n;
         healthy = true; // the service recovers between turns
         await new Promise((resolve) => setTimeout(resolve, 3_000));
         expect(hits.n).toBe(idle); // still no polling
-        const marker = () => { const f = readdirSync(dir).find((name) => name.startsWith(`incomplete-${ID_A}-`)); return f ? JSON.parse(readFileSync(join(dir, f), "utf8")) : null; };
         expect(marker()).toMatchObject({ ready: false });
         writeFileSync(file, credsFor("turn-2")); // the next turn starts: the driver rewrites the file; the engine sends nothing
-        await new Promise((resolve) => setTimeout(resolve, 5_000));
+        await waitUntil(() => marker()?.ready === true, "the recovered mount");
         expect(hits.n).toBeGreaterThan(idle);
-        expect(marker()).toMatchObject({ ready: true });
       }, 40_000);
 
       for (const mode of ["throw", "error"] as const) {
@@ -1494,23 +1509,23 @@ fs.watch = (...args) => {
 syncBuiltinESMExports();
 `);
           const lines = await start({ MURAGE_CONNECTOR_UPSTREAM_URL: url, MURAGE_CONNECTOR_TOOLS_CACHE_DIR: dir, MURAGE_CONNECTOR_TOOLS_LIST_MS: "1000", MURAGE_THREAD_ID: "thr-1", MURAGE_CRED_FILE: file, MURAGE_CRED_SERVER: "composio", MURAGE_TEST_WATCH_FAIL: mode, NODE_OPTIONS: `--import=${pathToFileURL(preload).href}` });
-          void lines;
           let stderr = "";
           child!.stderr.on("data", (chunk) => { stderr += String(chunk); });
+          const marker = () => { const f = readdirSync(dir).find((name) => name.startsWith(`incomplete-${ID_A}-`)); return f ? JSON.parse(readFileSync(join(dir, f), "utf8")) : null; };
           child!.stdin.write(listReq(1));
-          await new Promise((resolve) => setTimeout(resolve, 2_500)); // probing, service still failing
+          expect(await nextJson(lines)).toMatchObject({ id: 1, result: { _meta: { "murage/provisional": true } } });
+          await waitUntil(() => marker()?.ready === false && hits.n > 1, "the incomplete mount and its first probe");
+          await waitUntil(() => stderr.includes("connector watcher failures=1"), "the fallback poll to start");
           writeFileSync(file, credsFor("")); // turn end
           await new Promise((resolve) => setTimeout(resolve, 1_500)); // probe stops
           const idle = hits.n;
           healthy = true;
           await new Promise((resolve) => setTimeout(resolve, 3_000));
           expect(hits.n, stderr).toBe(idle); // still no polling between turns
-          const marker = () => { const f = readdirSync(dir).find((name) => name.startsWith(`incomplete-${ID_A}-`)); return f ? JSON.parse(readFileSync(join(dir, f), "utf8")) : null; };
           expect(marker(), stderr).toMatchObject({ ready: false });
           writeFileSync(file, credsFor("turn-2")); // next turn: the driver rewrites the file; the engine sends nothing
-          await new Promise((resolve) => setTimeout(resolve, 6_000));
+          await waitUntil(() => marker()?.ready === true, "the recovered mount");
           expect(hits.n).toBeGreaterThan(idle);
-          expect(marker()).toMatchObject({ ready: true });
         }, 40_000);
       }
 

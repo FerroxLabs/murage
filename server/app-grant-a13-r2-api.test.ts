@@ -90,6 +90,7 @@ describe.skipIf(process.platform === "win32")("Astra a13 r2: every grant write a
       },
       stdio: ["ignore", "pipe", "pipe"],
     });
+    child.stdout!.resume(); // unread, a full pipe stops the server on Windows
     child.stderr!.on("data", (c) => (stderr += c));
     const deadline = Date.now() + 20_000;
     for (;;) {

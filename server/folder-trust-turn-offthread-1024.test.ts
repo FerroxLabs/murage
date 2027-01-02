@@ -5,7 +5,7 @@
 // the turn's folder-trust step (index.ts folderTrustForTurn: the folder -> git root chain, the desk checks, the engine's trust file) froze
 // the whole app, because it ran on the main thread. A real booted server runs a real turn in a folder whose first file call sleeps its thread
 // (server/testing/slow-trust-fs-preload.mjs); the loop must keep answering while the turn waits for its one trust answer.
-import { spawn, type ChildProcess } from 'node:child_process';
+import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -31,12 +31,19 @@ beforeAll(async () => {
   chmodSync(cli, 0o755);
   mkdirSync(key('.murage')); mkdirSync(key('.fuigo'));
   writeFileSync(key('.fuigo/auth.json'), '{}');
-  for (const name of ['slow-folder', 'quiet-folder', 'slow-room', 'slow-worktree', 'decline-folder', 'race-folder', 'race-other']) { mkdirSync(key(name)); writeFileSync(join(key(name), 'AGENTS.md'), `configuration-marker-${name}`); }
-  // a linked git worktree: its `.git` is a FILE, so the folder's own git key reads the file and its gitdir (the saved-decision lookup)
-  mkdirSync(key('main-repo/.git/worktrees/slow-worktree'), { recursive: true });
-  writeFileSync(key('main-repo/.git/worktrees/slow-worktree/commondir'), '../..\n');
-  writeFileSync(key('main-repo/.git/worktrees/slow-worktree/gitdir'), `${key('slow-worktree/.git')}\n`);
-  writeFileSync(join(key('slow-worktree'), '.git'), `gitdir: ${key('main-repo/.git/worktrees/slow-worktree')}\n`);
+  for (const name of ['slow-folder', 'quiet-folder', 'slow-room', 'decline-folder', 'race-folder', 'race-other']) { mkdirSync(key(name)); writeFileSync(join(key(name), 'AGENTS.md'), `configuration-marker-${name}`); }
+  const gitConfig = key('fixture-git-config');
+  writeFileSync(gitConfig, '');
+  const mainRepo = key('main-repo');
+  mkdirSync(mainRepo);
+  const git = (...args: string[]) => execFileSync('git', args, {
+    cwd: mainRepo, windowsHide: true,
+    env: { ...process.env, GIT_CONFIG_GLOBAL: gitConfig, GIT_CONFIG_SYSTEM: gitConfig },
+  });
+  git('init', '-q');
+  git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '-q', '--allow-empty', '-m', 'Fixture anchor');
+  git('worktree', 'add', '-q', '--detach', key('slow-worktree'));
+  writeFileSync(key('slow-worktree/AGENTS.md'), 'configuration-marker-slow-worktree');
   mkdirSync(key('home-folder')); writeFileSync(join(key('home-folder'), 'AGENTS.md'), 'configuration-marker-home-folder');
   mkdirSync(key('realcwd-folder')); writeFileSync(join(key('realcwd-folder'), 'AGENTS.md'), 'configuration-marker-realcwd-folder');
   mkdirSync(key('launch-folder')); writeFileSync(join(key('launch-folder'), 'AGENTS.md'), 'configuration-marker-launch-folder');
@@ -51,9 +58,16 @@ beforeAll(async () => {
   saved.remember(key('decline-folder'), 'trust', 'picker');
   saved.remember(key('race-folder'), 'trust', 'picker'); saved.remember(key('race-other'), 'trust', 'picker');
   saved.remember(key('slow-room'), 'trust', 'picker');
-  saved.remember(key('slow-worktree'), 'trust', 'picker'); saved.remember(key('main-repo'), 'trust', 'picker');
-  const engine = { driver: 'fuigoAgent', environment: { FAKE_ACP_VERSION: '1.0.62', FAKE_ACP_MODE: 'folder-trust', FAKE_ACP_TRUST_V: '2', FAKE_ACP_MCP_READY: '1', FAKE_ACP_TRUST_LOG: key('wire.jsonl'), FAKE_ACP_TRUST_DECLINE_FILE: key('.fuigo/trusted_folders.toml'), FAKE_ACP_TRUST_DECLINE_KEY: `${key('decline-folder')}\n${key('race-folder')}` }, config: { cli, fullAuto: false } };
-  writeFileSync(key('.murage/config.json'), JSON.stringify({ defaultModel: { instanceId: 'fixture', model: 'fake-acp-model' }, instances: { fixture: engine, odd: { ...engine, environment: { ...engine.environment, FAKE_ACP_TRUST_WORKSPACE: key('odd-key') } } } }));
+  saved.remember(mainRepo, 'trust', 'picker');
+  const engine = { driver: 'fuigoAgent', environment: { FAKE_ACP_VERSION: '1.0.62', FAKE_ACP_MODE: 'folder-trust', FAKE_ACP_TRUST_V: '2', FAKE_ACP_MCP_READY: '1', FAKE_ACP_MCP_LIST: 'all:ready', FAKE_ACP_TRUST_LOG: key('wire.jsonl'), FAKE_ACP_TRUST_DECLINE_FILE: key('.fuigo/trusted_folders.toml'), FAKE_ACP_TRUST_DECLINE_KEY: `${key('decline-folder')}\n${key('race-folder')}` }, config: { cli, fullAuto: false } };
+  writeFileSync(key('.murage/config.json'), JSON.stringify({
+    defaultModel: { instanceId: 'fixture', model: 'fake-acp-model' },
+    instances: {
+      fixture: engine,
+      odd: { ...engine, environment: { ...engine.environment, FAKE_ACP_TRUST_WORKSPACE: key('odd-key') } },
+      worktree: { ...engine, environment: { ...engine.environment, FAKE_ACP_TRUST_WORKSPACE: mainRepo } },
+    },
+  }));
   const port = await freePortBlock([0, 1]); base = `http://127.0.0.1:${port}`;
   child = spawn(process.execPath, ['--import', pathToFileURL(preload).href, ...fakeEngineServerArgs(join(serverDir, 'index.ts'))], { cwd: join(serverDir, '..'), windowsHide: true,
     env: { PATH: process.env.PATH, HOME: root, USERPROFILE: root, NODE_ENV: 'test', MURAGE_PORT: String(port), MURAGE_WEBHOOK_PORT: String(port + 1), MURAGE_ALLOW_DEV_DESKTOP_SECRET: '1', MURAGE_ACP_POOL: '1', MURAGE_COMPANION_TOKEN: companionToken,
@@ -62,6 +76,8 @@ beforeAll(async () => {
       SLOW_TRUST_EXACT6: key('realcwd-folder'), SLOW_TRUST_LOG6: key('realcwd.log'), SLOW_TRUST_ARM6: key('arm-realcwd'),
       SLOW_TRUST_EXACT7: key('odd-key'), SLOW_TRUST_LOG7: key('odd.log'), SLOW_TRUST_ARM7: key('arm-odd'),
       SLOW_TRUST_GATE_FILE: key('.fuigo/trusted_folders.toml'),
+      SLOW_TRUST_FOLDER_GATE: key('slow-folder/.git'), SLOW_TRUST_FOLDER_CONTROL: key('folder-access'),
+      SLOW_TRUST_WORKTREE_GATE: key('slow-worktree/.git'), SLOW_TRUST_WORKTREE_CONTROL: key('worktree-read'),
       ...Object.fromEntries(['SNAP', 'REFRESH', 'BACKGROUND'].flatMap(gate => [[`SLOW_TRUST_GATE_${gate}_ARM`, key(`arm-${gate}`)], [`SLOW_TRUST_GATE_${gate}_RELEASE`, key(`release-${gate}`)], [`SLOW_TRUST_GATE_${gate}_LOG`, key(`gate-${gate}.log`)]])),
       SLOW_TRUST_MS: String(SLOW_MS), SLOW_TRUST_LOG: key('slow.log'), SLOW_TRUST_LOG2: key('slow-room.log') }, stdio: ['ignore', 'pipe', 'pipe'] });
   child.stdout?.on('data', bytes => { output += bytes; }); child.stderr?.on('data', bytes => { output += bytes; });
@@ -135,10 +151,21 @@ async function turnGap(value: { id: string; threadId: string }) {
 it('a blocked file call in the turn\'s folder-trust step does not freeze the loop, and the turn still gets its one trust answer', async () => {
   const quiet = await turnGap(await bot(key('quiet-folder')));
   expect(JSON.stringify(quiet.messages)).toContain('configuration-marker-quiet-folder');
-  const slow = await turnGap(await bot(key('slow-folder')));
-  expect(slow.worst, `the loop went unanswered ${slow.worst} ms inside one blocked call`).toBeLessThan(SLOW_MS / 3);
+  const slow = await bot(key('slow-folder'));
+  writeFileSync(key('folder-access.arm'), '');
+  try {
+    expect((await request('POST', `/api/bots/${slow.id}/messages`, { threadId: slow.threadId, text: 'go' })).status).toBe(202);
+    await expect.poll(() => existsSync(key('folder-access.held')), { timeout: 20_000 }).toBe(true);
+    const started = performance.now();
+    const health = await fetch(base + '/api/health', { signal: AbortSignal.timeout(SLOW_MS / 3) });
+    expect(health.status).toBe(200);
+    expect(performance.now() - started, 'the loop answers while the folder lookup is held').toBeLessThan(SLOW_MS / 3);
+    expect((await request('GET', '/api/bots?messages=0')).body.bots.find((bot: { id: string }) => bot.id === slow.id)?.busy).toBe(true);
+  } finally { writeFileSync(key('folder-access.release'), ''); }
+  await expect.poll(async () => (await request('GET', '/api/bots?messages=0')).body.bots.find((bot: { id: string }) => bot.id === slow.id)?.busy, { timeout: 40_000 }).toBe(false);
   expect(existsSync(key('slow.log')) ? readFileSync(key('slow.log'), 'utf8') : '', 'the folder-trust step made a synchronous file call on the slow folder').toBe('');
-  expect(JSON.stringify(slow.messages), 'the turn is not refused: the trust answer is the same as without the stuck call').toContain('configuration-marker-slow-folder');
+  const messages = (await request('GET', `/api/threads/${slow.threadId}/messages?limit=200`)).body.messages;
+  expect(JSON.stringify(messages), 'the turn is not refused: the trust answer is the same as without the stuck call').toContain('configuration-marker-slow-folder');
 }, 120_000);
 
 it('the room turn takes the same path: a blocked file call in its folder-trust step does not freeze the loop', async () => {
@@ -148,10 +175,20 @@ it('the room turn takes the same path: a blocked file call in its folder-trust s
 }, 120_000);
 
 it('a linked git worktree takes the same path: the file calls of its git key are answered off the serving thread too', async () => {
-  const slow = await turnGap(await bot(key('slow-worktree')));
-  expect(slow.worst, `the loop went unanswered ${slow.worst} ms inside one blocked call`).toBeLessThan(SLOW_MS / 3);
+  const value = await bot(key('slow-worktree'), 'worktree');
+  writeFileSync(key('worktree-read.arm'), '');
+  try {
+    expect((await request('POST', `/api/bots/${value.id}/messages`, { threadId: value.threadId, text: 'go' })).status).toBe(202);
+    await expect.poll(() => existsSync(key('worktree-read.held')), { timeout: 20_000 }).toBe(true);
+    expect((await request('GET', '/api/health')).status).toBe(200);
+    const state = (await request('GET', '/api/bots?messages=0')).body;
+    expect(state.bots.find((bot: { id: string }) => bot.id === value.id)?.busy).toBe(true);
+  } finally { writeFileSync(key('worktree-read.release'), ''); }
+  await expect.poll(async () => (await request('GET', '/api/bots?messages=0')).body.bots.find((bot: { id: string }) => bot.id === value.id)?.busy, { timeout: 40_000 }).toBe(false);
   expect(existsSync(key('slow-worktree.log')) ? readFileSync(key('slow-worktree.log'), 'utf8') : '', 'the folder-trust step made a synchronous file call on the worktree').toBe('');
-  expect(slow.messages.filter((message: any) => message.card?.folderTrust), 'the saved answer for the main repository applies: no card').toEqual([]);
+  const messages = (await request('GET', `/api/threads/${value.threadId}/messages?limit=200`)).body.messages;
+  expect(messages.filter((message: any) => message.card?.folderTrust), 'the saved answer for the main repository applies: no card').toEqual([]);
+  expect(JSON.stringify(messages)).toContain('configuration-marker-slow-worktree');
 }, 120_000);
 
 // 1.0.24 (Astra 5fb348f5bf A): a native turn with no FUIGO_HOME resolves the engine's home as the canonical HOME (folder-trust.ts

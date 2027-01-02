@@ -1403,6 +1403,14 @@ function originalCaseText(raw: string, g: OutsideScanHooks, marks: Set<OutsideMa
       }
     }
   }
+  // Cmd and PowerShell keep backslashes. Only add drive-local readings, never a share, device or home expansion.
+  if (g.registry && raw.includes("\\") && /^[a-z]:[\\/]/i.test(g.cwd ?? "")) {
+    for (const segment of listBW(raw)) for (const word of segment) for (const part of partsOf(word)) {
+      if (!part.includes("\\") || /(?:^|=)["']*(?:[\\/]{2}|~[\\/])/.test(part)) continue;
+      const hit = g.registry(part, false, false);
+      if (hit) marks.add(hit);
+    }
+  }
   return searches;
 }
 
@@ -1519,7 +1527,7 @@ function bodyQueue(first: readonly string[], scan: (body: string) => readonly st
 }
 
 function scanSegments(segments: ReadonlyArray<readonly string[]>, s: string, g: OutsideScanHooks, marks: Set<OutsideMark>): void {
-  const textRuns = segments.some((seg) => seg.some((w) => partsOf(w).some((p) => SHELLS.has(p) || isInterp(p))));
+  const textRuns = !!g.sessionEdits?.size && segments.some((seg) => seg.some((w) => partsOf(w).some((p) => SHELLS.has(p) || isInterp(p))));
   const counts = basenameCounts(segments);
   for (const segment of segments) {
     spend(segment.length + 1);

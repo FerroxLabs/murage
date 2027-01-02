@@ -186,7 +186,8 @@ posixOnly("W-PR6 (a') Codex: a send behind a hung prewarm detaches it and runs c
     const admitted = { ok: result.admitted };
     const started = result.started ?? false;
     delete process.env.FAKE_CODEX_RESUME_GATE;
-    const prewarmPid = spawns()[before];
+    // The child writes its PID after loading, which can finish after the driver gives back the start.
+    const prewarmSpawned = await eventually(() => spawns().length > before);
     writeFileSync(resumeGate, ""); // the given-back start finishes now
     await new Promise((r) => setTimeout(r, 1_500));
     const idleAfter = warmPool.idleCount();
@@ -196,7 +197,7 @@ posixOnly("W-PR6 (a') Codex: a send behind a hung prewarm detaches it and runs c
     const dispatch2 = lines.slice(said).find((l) => l.line.startsWith(`codex dispatch thread=${threadId} `))?.line ?? "";
     // W-PR6a-codex-epoch:no-late-park — admitted, given back (false past the wait), and after the away edge nothing is parked: the next
     // send spawns its own process (base: the late start parks and the send reuses the prewarm's process)
-    expect({ admitted: admitted.ok, started, prewarmSpawned: prewarmPid !== undefined, idleAfter, sendSpawned: dispatch2.includes("process=spawned") }).toEqual({ admitted: true, started: false, prewarmSpawned: true, idleAfter: 0, sendSpawned: true });
+    expect({ admitted: admitted.ok, started, prewarmSpawned, idleAfter, sendSpawned: dispatch2.includes("process=spawned") }).toEqual({ admitted: true, started: false, prewarmSpawned: true, idleAfter: 0, sendSpawned: true });
   }, 60_000);
 
   // ASTRA/OPUS 08c6017e2c H (codex.ts prewarm: warmPool.startStillRunning / startEnded; warm-pool.ts startsInFlight): warmThread's own
@@ -229,7 +230,7 @@ posixOnly("W-PR6 (a') Codex: a send behind a hung prewarm detaches it and runs c
     warmPool.warmIntent(threadB, identity.botId);
     const result = await run(warmPool, threadB, () => instance.adapter.prewarm!(threadB));
     delete process.env.FAKE_CODEX_RESUME_GATE;
-    const prewarmSpawned = spawns().length > before;
+    const prewarmSpawned = await eventually(() => spawns().length > before);
     // free memory under the floor from here on
     process.env.MURAGE_WARM_POOL_MIN_FREE_MB = "1000000000";
     await warmPool.tick();

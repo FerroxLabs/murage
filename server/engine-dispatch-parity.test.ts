@@ -27,7 +27,10 @@
 // 1.0.19 EP B2 / S134 4.3: add only the per-turn unavailable-browser context.
 // Every other field remains the base capture; see CHANGED-EXPECTATIONS.md in the integration evidence.
 //
-// Regenerate on a base checkout with ENGINE_DISPATCH_WRITE=<file>.
+// 1.0.29: a warm process keeps its launch argv. The rewind starts a fresh
+// session with quoted history, then eviction and restart resume that session.
+// The note universe includes the source forms of four recorded statements.
+// Compare a base capture with ENGINE_DISPATCH_WRITE=<file>.
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
@@ -136,6 +139,7 @@ posixOnly("what the engine is handed (lane E dispatch golden)", () => {
         },
         stdio: ["ignore", "pipe", "pipe"],
       });
+      child.stdout!.resume(); // unread, a full pipe stops the server on Windows
       child.stderr!.on("data", (chunk) => (stderr += chunk));
       const deadline = Date.now() + 40_000;
       for (;;) {

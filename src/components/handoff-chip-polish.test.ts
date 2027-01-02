@@ -1,22 +1,33 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-import { readFileSync } from "node:fs";
-import React from "react";
+import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import ts from "typescript";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
+import { ActivityChip } from "./ChatView";
 
-const source = readFileSync(new URL("./ChatView.tsx", import.meta.url), "utf8");
-const start = source.indexOf("function ActivityChip(");
-const component = source.slice(start, source.indexOf("// The exact frame already", start));
-const code = ts.transpileModule(component, { compilerOptions: { jsx: ts.JsxEmit.React, target: ts.ScriptTarget.ES2023, module: ts.ModuleKind.None } }).outputText;
-const icon = () => React.createElement("span");
-const cn = (...classes: unknown[]) => classes.filter(Boolean).join(" ");
+const { isPhoneClient } = vi.hoisted(() => ({ isPhoneClient: vi.fn() }));
+vi.mock("@/lib/phone-client", async original => ({
+  ...await original<typeof import("@/lib/phone-client")>(),
+  isPhoneClient,
+}));
+vi.mock("@/state/store", async original => ({
+  ...await original<typeof import("@/state/store")>(),
+  useStoreActions: () => ({ dispatch: vi.fn() }),
+  useStoreSelector: () => ({ groupVisible: false }),
+}));
 
 it.each([true, false])("a failed hand-off is red in the open and blocked branches (blocked=%s)", blocked => {
-  const deps = { React, useStoreActions: () => ({ dispatch() {} }), useStoreSelector: () => ({ groupVisible: true }), useMemo: (fn: Function) => fn(), activitySelector: () => ({}), commChipAction: () => blocked ? "blocked" : "open", isPhoneClient: () => blocked, cn, CHIP: "chip", CHIP_NAME: "name", CommAvatar: icon, ChevronRight: icon, X: icon };
-  const Chip = new Function(...Object.keys(deps), code + "return ActivityChip;")(...Object.values(deps));
-  const render = (ok: boolean | undefined) => renderToStaticMarkup(React.createElement(Chip, { botName: "Lead", message: { tool: { name: "Partner could not finish", ok }, comm: { groupId: "room", withBotId: "peer", withName: "Partner" } } }));
-  expect(render(false)).toContain("text-danger");
+  isPhoneClient.mockReturnValue(blocked);
+  const render = (ok: boolean | undefined) => renderToStaticMarkup(createElement(ActivityChip, {
+    botName: "Lead",
+    message: {
+      id: "handoff", at: 1, role: "bot", kind: "activity",
+      tool: { name: "Partner could not finish", ok },
+      comm: { groupId: "room", withBotId: "peer", withName: "Partner", withColor: "blue" },
+    },
+  }));
+  const failed = render(false);
+  expect(failed).toContain(blocked ? 'aria-disabled="true"' : "<button");
+  expect(failed).toContain("text-danger");
   expect(render(true)).not.toContain("text-danger");
   expect(render(undefined)).not.toContain("text-danger");
 });

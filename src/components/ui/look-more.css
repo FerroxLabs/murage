@@ -226,7 +226,7 @@ dialog.lk-dialog::backdrop { background: rgb(0 0 0 / 50%); }
   .lk-error > .lk-lead { width: 36px; height: 36px; border-radius: var(--lk-r-row); }
   .lk-error-text { margin-top: 2px; max-width: 60ch; color: var(--color-ink-secondary); font: 400 13.5px/20px var(--font-sans); }
   .lk-error-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--lk-2); margin-top: var(--lk-3); }
-  .lk-error-actions .lk-btn { max-width: 100%; min-height: var(--lk-h); height: auto; white-space: normal; }
+  .lk-error-actions .lk-btn { gap: 6px; max-width: 100%; min-height: var(--lk-h); height: auto; white-space: normal; }
   .lk-error-actions [aria-expanded] { font: 500 12.5px/18px var(--font-sans); }
   .lk-error-actions [aria-expanded="true"] .lk-ico { rotate: 180deg; }
   .lk-error [data-details] { margin-top: var(--lk-2); padding: var(--lk-3); border-radius: var(--lk-r-row); background: var(--color-inset); font: var(--lk-t-meta); }

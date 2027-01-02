@@ -204,9 +204,12 @@ describe("the routes keep a refused chip until its replacement is accepted", () 
     expect(start).toBeGreaterThan(0);
     expect(source.slice(start, source.indexOf("\n", start))).toContain("inCommit: retireReopened");
     expect(source.slice(source.indexOf("The earlier failed or refused attempt of this send id stays"), start)).not.toMatch(/retireReopened\(\);/);
-    const queued = source.indexOf('verb: "owner_send",\n                fromKind: "owner",');
+    const queued = source.indexOf("const waitInRoom = () => {");
     expect(queued).toBeGreaterThan(0);
-    expect(source.slice(queued, source.indexOf("roomRequestsChanged", queued))).toContain('}); retireReopened(); return inserted; }, { op: "room-queue-owner-send" });');
+    const wait = source.slice(queued, source.indexOf("\n          };", queued));
+    expect(wait).toMatch(/const inserted = insertRoomRequest\(database\(\), \{\s+groupId: current\.id,\s+verb: "owner_send",\s+fromKind: "owner",[^;]+\}\);\s+if \(defaultResponder && inserted\.created\) setQueuedResponder\([^;]+;\s+retireReopened\(\);\s+return inserted;/);
+    expect(wait.match(/retireReopened\(\)/g)).toHaveLength(1);
+    expect(source.slice(queued, start)).toContain('transaction(waitInRoom, { op: "room-queue-owner-send" })');
     expect(source).toMatch(/\/\/ The words were accepted[^\n]*\n\s*\/\/[^\n]*\n\s*[^\n]*\n\s*afterRoomCompletion\(completeRequest\(database\(\), request\.id, \{ state: "failed", now: Date\.now\(\), outcomeNote: "could not start", ending: status\("delegated_turn_could_not_start", \{ why: "setup" \}\), diagnostic: words \}, roomCompletionHooks\)\);/);
     expect(source).not.toContain("Your queued message could not start:");
   });

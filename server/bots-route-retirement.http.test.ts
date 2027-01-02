@@ -3,6 +3,7 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, expect, it } from "vitest";
+import { pidAlive } from "./procs.ts";
 import { removeTempDir, waitForExit } from "./testing/cleanup.ts";
 import {
   birth, boot, call, chiefOf, chiefOnClaude, eventsOf, heldTurn, onDisk, paidScan, posixOnly, residentConfig, residentOptions,
@@ -23,33 +24,48 @@ posixOnly("ENGINE-DEFAULT held disposal", () => {
     bot.threadId = (await call(w, "GET", "/api/bots")).body.bots.find((b: any) => b.id === bot.id).threadId;
     let siblingPid: number | undefined;
     if (stop) {
-      const siblingStart = eventsOf(w).length;
       const other = (await call(w, "POST", "/api/bots", { name: "Resident sibling", modelSelection: bot.modelSelection })).body.bot;
+      const held = join(w.home, "hold-seen");
+      const before = readFileSync(held, "utf8").length;
       await heldTurn(w, other);
-      siblingPid = eventsOf(w).slice(siblingStart).find(e => e.event === "resident")?.pid;
-      expect(siblingPid).toBeTypeOf("number");
+      siblingPid = Number(readFileSync(held, "utf8").slice(before).trim());
+      expect(siblingPid).toBeGreaterThan(0);
     }
     let settled = false;
     const change = call(w, "PATCH", "/api/instances/claude", { enabled: false }).then(result => { settled = true; return result; });
       void change.catch(() => {});
     await until(() => JSON.parse(readFileSync(join(w.home, ".murage", "config.json"), "utf8")).instances.claude.enabled === false, "disabled file");
     expect(settled).toBe(false);
-    if (!stop) await birth(w, "fuigo");
     if (stop) {
-      expect((await call(w, "POST", `/api/bots/${bot.id}/interrupt`, { threadId: bot.threadId })).status).toBe(200);
-      await until(async () => (await call(w, "GET", "/api/bots")).body.bots.find((b: any) => b.id === bot.id).busy === false, "Stop completed before birth");
-      await until(() => eventsOf(w).some(e => e.event === "term" && e.pid === siblingPid), "sibling disposal started after Stop");
-      expect(eventsOf(w).some(e => e.event === "close" && e.pid === siblingPid)).toBe(false);
-    }
-    writeFileSync(join(w.home, "hold-gate"), "release");
-    expect(settled).toBe(false); await birth(w, "fuigo");
-    if (stop) {
-      expect(settled, "PATCH must stay pending through the birth response").toBe(false);
-      expect(eventsOf(w).some(e => e.event === "close" && e.pid === siblingPid)).toBe(false);
-      writeFileSync(join(w.home, "sibling-term-gate"), "release");
+      const term = () => eventsOf(w).find(e => e.event === "term" && e.pid === siblingPid);
+      const closed = () => eventsOf(w).some(e => e.event === "close" && e.pid === siblingPid);
+      try {
+        const stopped = await call(w, "POST", `/api/bots/${bot.id}/interrupt`, { threadId: bot.threadId });
+        expect(stopped).toEqual({ status: 200, body: { ok: true } });
+        await Promise.all([
+          until(async () => (await call(w, "GET", `/api/bots/${bot.id}/tasks/${bot.threadId}`)).body.task?.busy === false, "Stop completed before birth"),
+          until(() => Boolean(term()) && existsSync(join(w.home, "sibling-term-gate.seen")), "held sibling received TERM"),
+        ]);
+        expect(closed()).toBe(false);
+        expect(pidAlive(siblingPid!), "the sibling is alive before birth").toBe(true);
+        expect(settled).toBe(false);
+        await birth(w, "fuigo");
+        const sinceTerm = Date.now() - term()!.at;
+        expect(settled, `PATCH must stay pending through the birth response (${sinceTerm} ms after TERM)`).toBe(false);
+        expect(closed()).toBe(false);
+        expect(pidAlive(siblingPid!), `the sibling is alive through the birth response (${sinceTerm} ms after TERM)`).toBe(true);
+      } finally {
+        writeFileSync(join(w.home, "hold-gate"), "release");
+        writeFileSync(join(w.home, "sibling-term-gate"), "release");
+      }
+    } else {
+      await birth(w, "fuigo");
+      writeFileSync(join(w.home, "hold-gate"), "release");
+      expect(settled).toBe(false);
+      await birth(w, "fuigo");
     }
     expect((await change).status).toBe(200);
-    if (stop) expect(eventsOf(w).some(e => e.event === "close" && e.pid === siblingPid)).toBe(true);
+    if (stop) expect(pidAlive(siblingPid!), "the sibling is gone when the PATCH responds").toBe(false);
     await birth(w, "fuigo");
     const messages = (await call(w, "GET", `/api/threads/${bot.threadId}/messages?limit=200`)).body.messages;
     if (!stop) expect(JSON.stringify(messages)).toContain("the engine it was using was turned off or changed in Settings");

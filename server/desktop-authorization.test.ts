@@ -10,6 +10,7 @@ let fixture: VerificationServer;
 let desktop: Record<string, string>;
 let botId: string;
 let groupId: string;
+let modelSelection: { instanceId: string; model: string };
 /** The companion marker plus the door header the real door stamps (audit C5):
  * where the request came from, not owner proof. */
 const DOOR_TOKEN = "d".repeat(64);
@@ -61,7 +62,7 @@ const failRoutineStamp = String.raw`
     const loaded = next(url, context);
     if (!url.endsWith('/server/routine-requests.ts')) return loaded;
     const source = readFileSync(new URL(url), 'utf8');
-    const stamp = /if \(!(?:this\.)?store\.patchMessage\(receipt\.threadId, receipt\.messageId, \{ card: \{ \.\.\.card, answeredAt: receipt\.appliedAt \} \}, undefined, message\)\) \{/;
+    const stamp = /if \(!store\.patchMessage\(receipt\.threadId, receipt\.messageId, [^\n]+answeredAt: receipt\.appliedAt[^\n]+\}, undefined, message\)\)/;
     if (!stamp.test(source)) throw Error('routine stamp write moved');
     const fault = "const marker = stampPath.join(process.env.MURAGE_DATA_DIR, 'routine-stamp-fault'); "
       + "if (stampFs.existsSync(marker)) { stampFs.unlinkSync(marker); "
@@ -73,14 +74,17 @@ const failRoutineStamp = String.raw`
 
 beforeAll(async () => {
   fixture = await launchVerificationServer(process.env, undefined, {
-    env: { MURAGE_COMPANION_TOKEN: DOOR_TOKEN, FAKE_CLAUDE_DUMP_EACH_TURN: "1" }, instrumentationSource: failRoutineStamp,
+    env: { MURAGE_COMPANION_TOKEN: DOOR_TOKEN, FAKE_CLAUDE_DUMP_EACH_TURN: "1" },
+    instrumentationSource: failRoutineStamp + `\nprocess.env.FAKE_CLAUDE_MCP_CATALOG_ONLY = '1';`,
   });
   const proof = await api("GET", "/api/desktop-secret");
   expect(proof.status).toBe(200);
   expect(proof.body.secret).toBeTruthy();
   desktop = { "x-murage-surface": "desktop", "x-murage-surface-secret": proof.body.secret };
-  const first = await api("POST", "/api/bots", { name: "Authority fixture A" }, desktop);
-  const second = await api("POST", "/api/bots", { name: "Authority fixture B" }, desktop);
+  const { body } = await api("GET", "/api/instances", undefined, desktop);
+  modelSelection = { instanceId: "verification", model: body.instances.find((row: { instanceId: string }) => row.instanceId === "verification").models.options[0].id };
+  const first = await api("POST", "/api/bots", { name: "Authority fixture A", modelSelection }, desktop);
+  const second = await api("POST", "/api/bots", { name: "Authority fixture B", modelSelection }, desktop);
   expect(first.status).toBe(201);
   expect(second.status).toBe(201);
   botId = first.body.bot.id;
@@ -93,6 +97,17 @@ beforeAll(async () => {
 });
 
 afterAll(async () => { await fixture?.close(); });
+
+async function waitForReply(targetBotId: string, threadId: string) {
+  await expect.poll(async () => {
+    const thread = await api("GET", `/api/threads/${threadId}/messages`, undefined, desktop);
+    const bots = await api("GET", "/api/bots?messages=0", undefined, desktop);
+    return {
+      replied: thread.body.messages.some((row: { text?: string }) => row.text === "hello from fake claude"),
+      busy: bots.body.bots.find((bot: { id: string }) => bot.id === targetBotId)?.busy,
+    };
+  }, { timeout: 10_000 }).toEqual({ replied: true, busy: false });
+}
 
 async function proposeRoutine(targetBotId: string, threadId: string, name = "Reviewed fixture routine"): Promise<string> {
   rmSync(fixture.fixtureDumpPath, { force: true });
@@ -173,10 +188,7 @@ describe("desktop authority at the actual harness boundary", () => {
   it("preserves remote chat, tasks and room sends, and approves a content-bound routine only from the owner's surface", async () => {
     const sent = await api("POST", `/api/bots/${botId}/messages`, { text: "Fixture authority chat" }, remote);
     expect(sent.status).toBe(202);
-    await expect.poll(async () => {
-      const bots = await api("GET", "/api/bots", undefined, desktop);
-      return bots.body.bots.find((bot: { id: string }) => bot.id === botId)?.busy ?? false;
-    }, { timeout: 10_000 }).toBe(false);
+    await waitForReply(botId, sent.body.threadId);
     const requestId = await proposeRoutine(botId, sent.body.threadId);
     // The companion marker alone is not the paired phone: any local process
     // can send it. It may not approve (the real phone door adds the launch
@@ -198,16 +210,13 @@ describe("desktop authority at the actual harness boundary", () => {
   it("restores the applied stamp of an approved routine after restart", async () => {
     const routineCount = async () => (await api("GET", "/api/routines", undefined, desktop)).body.routines.length;
     const beforeCount = await routineCount();
-    const bot = await api("POST", "/api/bots", { name: "Routine recovery fixture" }, desktop);
+    const bot = await api("POST", "/api/bots", { name: "Routine recovery fixture", modelSelection }, desktop);
     expect(bot.status).toBe(201);
     const targetBotId = bot.body.bot.id;
     const sent = await api("POST", `/api/bots/${targetBotId}/messages`, { text: "Fixture routine recovery" }, desktop);
     expect(sent.status).toBe(202);
     const threadId = sent.body.threadId;
-    await expect.poll(async () => {
-      const bots = await api("GET", "/api/bots", undefined, desktop);
-      return bots.body.bots.find((bot: { id: string }) => bot.id === targetBotId)?.busy ?? false;
-    }, { timeout: 10_000 }).toBe(false);
+    await waitForReply(targetBotId, threadId);
     const requestId = await proposeRoutine(targetBotId, threadId, "Routine restart fixture");
     const marker = join(fixture.info.dataDir, "routine-stamp-fault");
     writeFileSync(marker, "");

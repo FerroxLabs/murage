@@ -1711,6 +1711,16 @@ for (const code of ["key_budget_reached", "budget_exceeded"]) it(`budget close $
   mic.close();
   vi.unstubAllGlobals();
 });
+it("Flux credit microphone ends without a paid fallback", async () => {
+  const { mic, uplink, ends, uplinks } = await setup();
+  try {
+    uplink().emit({ type: "error", error: { code: "credit_unresolved", type: "api_error", message: "please wait", fatal: true, close_code: 4402, retry_after_ms: null } });
+    expect(ends).toEqual([{ code: 1, reason: "unresolved" }]);
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(uplinks).toHaveLength(1);
+  } finally { mic.close(); }
+});
+
 it("an in-band budget frame stops before the socket close", async () => {
   const { mic, uplink, ends, uplinks } = await setup();
   uplink().emit({ type: "error", error: { code: "key_budget_reached", type: "api_error", message: "spent", fatal: true, close_code: 4402, retry_after_ms: null } });

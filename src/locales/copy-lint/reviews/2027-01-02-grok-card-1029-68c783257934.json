@@ -1,0 +1,816 @@
+{
+  "version": 1,
+  "reviewer": {
+    "kind": "agent",
+    "name": "fable-copyrev-0101",
+    "account": "claude-fable-5-2, independent read-only copy reader for MurageMain, 1 January 2027"
+  },
+  "author": "cl-1029-grokway",
+  "date": "2027-01-02",
+  "base": "a8efcc6ea63e51b4e165d874378f0e48f8c77311",
+  "scope": "Grok account card for Murage 1.0.29",
+  "strings": {
+    "en:grokPlan.title": {
+      "text": "Sign in once with Grok's own program",
+      "en": "Sign in once with Grok's own program",
+      "verdict": "pass"
+    },
+    "en:grokPlan.body": {
+      "text": "Still on your earlier Grok sign-in: {bots}. Sign in once with Grok's own program and your bots carry on there with the same chats, memory and model. Answers in progress finish first. Then Murage removes the earlier sign-in from this computer.",
+      "en": "Still on your earlier Grok sign-in: {bots}. Sign in once with Grok's own program and your bots carry on there with the same chats, memory and model. Answers in progress finish first. Then Murage removes the earlier sign-in from this computer.",
+      "verdict": "pass"
+    },
+    "en:grokPlan.bodyNoBots": {
+      "text": "Your earlier Grok sign-in is still on this computer.",
+      "en": "Your earlier Grok sign-in is still on this computer.",
+      "verdict": "pass"
+    },
+    "en:grokPlan.moving": {
+      "text": "Moving to Grok's own program as soon as current work is done: {bots}.",
+      "en": "Moving to Grok's own program as soon as current work is done: {bots}.",
+      "verdict": "pass"
+    },
+    "en:grokPlan.otherModel": {
+      "text": "Grok's own program doesn't have the model chosen for: {bots}. Nothing changes until you choose another model.",
+      "en": "Grok's own program doesn't have the model chosen for: {bots}. Nothing changes until you choose another model.",
+      "verdict": "pass"
+    },
+    "en:grokPlan.choose": {
+      "text": "Choose a model for {bot}",
+      "en": "Choose a model for {bot}",
+      "verdict": "pass"
+    },
+    "en:grokPlan.use": {
+      "text": "Move my bots",
+      "en": "Move my bots",
+      "verdict": "pass"
+    },
+    "en:grokPlan.failed": {
+      "text": "Your bots didn't move. Try again.",
+      "en": "Your bots didn't move. Try again.",
+      "verdict": "pass"
+    },
+    "en:grokPlan.useNoBots": {
+      "text": "Remove the earlier sign-in",
+      "en": "Remove the earlier sign-in",
+      "verdict": "pass"
+    },
+    "en:grokPlan.readyBody": {
+      "text": "Ready to move: {bots}. Chats, memory and model stay the same. Answers in progress finish first. Then Murage removes the earlier sign-in from this computer.",
+      "en": "Ready to move: {bots}. Chats, memory and model stay the same. Answers in progress finish first. Then Murage removes the earlier sign-in from this computer.",
+      "verdict": "pass"
+    },
+    "en:grokPlan.readyTitle": {
+      "text": "Move your bots to Grok's own program",
+      "en": "Move your bots to Grok's own program",
+      "verdict": "pass"
+    },
+    "en:grokPlan.account": {
+      "text": "Grok account: {account}",
+      "en": "Grok account: {account}",
+      "verdict": "pass"
+    },
+    "en:grokPlan.accountOther": {
+      "text": "Your bots will use {account} instead of {earlier}.",
+      "en": "Your bots will use {account} instead of {earlier}.",
+      "verdict": "pass"
+    },
+    "en:grokPlan.accountUnknown": {
+      "text": "Murage can't tell which Grok account your earlier sign-in used. Your bots move only after you see the account here and press {button}.",
+      "en": "Murage can't tell which Grok account your earlier sign-in used. Your bots move only after you see the account here and press {button}.",
+      "verdict": "pass"
+    },
+    "en:grokPlan.learning": {
+      "text": "memory learning",
+      "en": "memory learning",
+      "verdict": "pass"
+    },
+    "en:grokPlan.update": {
+      "text": "Your bots need a newer Grok before they can move: {bots}. Update Grok first. Until then they carry on as they are.",
+      "en": "Your bots need a newer Grok before they can move: {bots}. Update Grok first. Until then they carry on as they are.",
+      "verdict": "pass"
+    },
+    "en:grokPlan.why": {
+      "text": "This is xAI's own app for Grok plans, the same way Murage already works with Claude and ChatGPT.",
+      "en": "This is xAI's own app for Grok plans, the same way Murage already works with Claude and ChatGPT.",
+      "verdict": "pass"
+    },
+    "en:grokPlan.later": {
+      "text": "Not now",
+      "en": "Not now",
+      "verdict": "pass"
+    },
+    "en:grokPlan.laterDone": {
+      "text": "Nothing changed. Your bots keep working. Find this again in Settings under AI subscriptions.",
+      "en": "Nothing changed. Your bots keep working. Find this again in Settings under AI subscriptions.",
+      "verdict": "pass"
+    },
+    "en:engineInstall.otherWays": {
+      "text": "Other ways to install",
+      "en": "Other ways to install",
+      "verdict": "pass"
+    },
+    "de:grokPlan.title": {
+      "text": "Melde dich einmal mit Groks eigenem Programm an",
+      "en": "Sign in once with Grok's own program",
+      "verdict": "pass"
+    },
+    "de:grokPlan.body": {
+      "text": "Noch mit deiner früheren Grok-Anmeldung unterwegs: {bots}. Melde dich einmal mit Groks eigenem Programm an, dann machen deine Bots dort mit denselben Chats, demselben Gedächtnis und demselben Modell weiter. Laufende Antworten werden zuerst fertiggestellt. Danach entfernt Murage die frühere Anmeldung von diesem Computer.",
+      "en": "Still on your earlier Grok sign-in: {bots}. Sign in once with Grok's own program and your bots carry on there with the same chats, memory and model. Answers in progress finish first. Then Murage removes the earlier sign-in from this computer.",
+      "verdict": "pass"
+    },
+    "de:grokPlan.bodyNoBots": {
+      "text": "Deine frühere Grok-Anmeldung ist noch auf diesem Computer.",
+      "en": "Your earlier Grok sign-in is still on this computer.",
+      "verdict": "pass"
+    },
+    "de:grokPlan.moving": {
+      "text": "Wechseln zu Groks eigenem Programm, sobald die laufende Arbeit fertig ist: {bots}.",
+      "en": "Moving to Grok's own program as soon as current work is done: {bots}.",
+      "verdict": "pass"
+    },
+    "de:grokPlan.otherModel": {
+      "text": "Groks eigenes Programm hat das gewählte Modell nicht für: {bots}. Es ändert sich nichts, bis du ein anderes Modell auswählst.",
+      "en": "Grok's own program doesn't have the model chosen for: {bots}. Nothing changes until you choose another model.",
+      "verdict": "pass"
+    },
+    "de:grokPlan.choose": {
+      "text": "Modell für {bot} auswählen",
+      "en": "Choose a model for {bot}",
+      "verdict": "pass"
+    },
+    "de:grokPlan.use": {
+      "text": "Meine Bots umstellen",
+      "en": "Move my bots",
+      "verdict": "pass"
+    },
+    "de:grokPlan.failed": {
+      "text": "Deine Bots wurden nicht umgestellt. Versuche es noch einmal.",
+      "en": "Your bots didn't move. Try again.",
+      "verdict": "pass"
+    },
+    "de:grokPlan.useNoBots": {
+      "text": "Frühere Anmeldung entfernen",
+      "en": "Remove the earlier sign-in",
+      "verdict": "pass"
+    },
+    "de:grokPlan.readyBody": {
+      "text": "Bereit zum Umstellen: {bots}. Chats, Gedächtnis und Modell bleiben gleich. Laufende Antworten werden zuerst fertiggestellt. Danach entfernt Murage die frühere Anmeldung von diesem Computer.",
+      "en": "Ready to move: {bots}. Chats, memory and model stay the same. Answers in progress finish first. Then Murage removes the earlier sign-in from this computer.",
+      "verdict": "pass"
+    },
+    "de:grokPlan.readyTitle": {
+      "text": "Stelle deine Bots auf Groks eigenes Programm um",
+      "en": "Move your bots to Grok's own program",
+      "verdict": "pass"
+    },
+    "de:grokPlan.account": {
+      "text": "Grok-Konto: {account}",
+      "en": "Grok account: {account}",
+      "verdict": "pass"
+    },
+    "de:grokPlan.accountOther": {
+      "text": "Deine Bots nutzen dann {account} statt {earlier}.",
+      "en": "Your bots will use {account} instead of {earlier}.",
+      "verdict": "pass"
+    },
+    "de:grokPlan.accountUnknown": {
+      "text": "Murage kann nicht erkennen, welches Grok-Konto deine frühere Anmeldung genutzt hat. Deine Bots werden erst umgestellt, wenn du das Konto hier siehst und auf „{button}“ drückst.",
+      "en": "Murage can't tell which Grok account your earlier sign-in used. Your bots move only after you see the account here and press {button}.",
+      "verdict": "pass"
+    },
+    "de:grokPlan.learning": {
+      "text": "Gedächtnis-Lernen",
+      "en": "memory learning",
+      "verdict": "pass"
+    },
+    "de:grokPlan.update": {
+      "text": "Deine Bots brauchen ein neueres Grok, bevor sie umgestellt werden können: {bots}. Aktualisiere zuerst Grok. Bis dahin machen sie unverändert weiter.",
+      "en": "Your bots need a newer Grok before they can move: {bots}. Update Grok first. Until then they carry on as they are.",
+      "verdict": "pass"
+    },
+    "de:grokPlan.why": {
+      "text": "Das ist xAIs eigene App für Grok-Abos, so wie Murage schon mit Claude und ChatGPT arbeitet.",
+      "en": "This is xAI's own app for Grok plans, the same way Murage already works with Claude and ChatGPT.",
+      "verdict": "pass"
+    },
+    "de:grokPlan.later": {
+      "text": "Jetzt nicht",
+      "en": "Not now",
+      "verdict": "pass"
+    },
+    "de:grokPlan.laterDone": {
+      "text": "Es hat sich nichts geändert. Deine Bots arbeiten weiter. Du findest das in den Einstellungen unter KI-Abos wieder.",
+      "en": "Nothing changed. Your bots keep working. Find this again in Settings under AI subscriptions.",
+      "verdict": "pass"
+    },
+    "de:engineInstall.otherWays": {
+      "text": "Andere Installationswege",
+      "en": "Other ways to install",
+      "verdict": "pass"
+    },
+    "es:grokPlan.title": {
+      "text": "Inicia sesión una vez con el programa propio de Grok",
+      "en": "Sign in once with Grok's own program",
+      "verdict": "pass"
+    },
+    "es:grokPlan.body": {
+      "text": "Con tu inicio de sesión anterior de Grok: {bots}. Inicia sesión una vez con el programa propio de Grok y tus bots continuarán allí con los mismos chats, la misma memoria y el mismo modelo. Las respuestas en curso terminan primero. Después, Murage elimina de este ordenador el inicio de sesión anterior.",
+      "en": "Still on your earlier Grok sign-in: {bots}. Sign in once with Grok's own program and your bots carry on there with the same chats, memory and model. Answers in progress finish first. Then Murage removes the earlier sign-in from this computer.",
+      "verdict": "pass"
+    },
+    "es:grokPlan.bodyNoBots": {
+      "text": "Tu inicio de sesión anterior de Grok sigue en este ordenador.",
+      "en": "Your earlier Grok sign-in is still on this computer.",
+      "verdict": "pass"
+    },
+    "es:grokPlan.moving": {
+      "text": "Cambio al programa propio de Grok en cuanto acabe el trabajo en curso: {bots}.",
+      "en": "Moving to Grok's own program as soon as current work is done: {bots}.",
+      "verdict": "pass"
+    },
+    "es:grokPlan.otherModel": {
+      "text": "El programa propio de Grok no tiene el modelo elegido para: {bots}. No cambia nada hasta que elijas otro modelo.",
+      "en": "Grok's own program doesn't have the model chosen for: {bots}. Nothing changes until you choose another model.",
+      "verdict": "pass"
+    },
+    "es:grokPlan.choose": {
+      "text": "Elegir un modelo para {bot}",
+      "en": "Choose a model for {bot}",
+      "verdict": "pass"
+    },
+    "es:grokPlan.use": {
+      "text": "Pasar mis bots",
+      "en": "Move my bots",
+      "verdict": "pass"
+    },
+    "es:grokPlan.failed": {
+      "text": "No se han podido pasar tus bots. Inténtalo de nuevo.",
+      "en": "Your bots didn't move. Try again.",
+      "verdict": "pass"
+    },
+    "es:grokPlan.useNoBots": {
+      "text": "Eliminar el inicio de sesión anterior",
+      "en": "Remove the earlier sign-in",
+      "verdict": "pass"
+    },
+    "es:grokPlan.readyBody": {
+      "text": "Listos para pasar: {bots}. Los chats, la memoria y el modelo siguen igual. Las respuestas en curso terminan primero. Después, Murage elimina de este ordenador el inicio de sesión anterior.",
+      "en": "Ready to move: {bots}. Chats, memory and model stay the same. Answers in progress finish first. Then Murage removes the earlier sign-in from this computer.",
+      "verdict": "pass"
+    },
+    "es:grokPlan.readyTitle": {
+      "text": "Pasa tus bots al programa propio de Grok",
+      "en": "Move your bots to Grok's own program",
+      "verdict": "pass"
+    },
+    "es:grokPlan.account": {
+      "text": "Cuenta de Grok: {account}",
+      "en": "Grok account: {account}",
+      "verdict": "pass"
+    },
+    "es:grokPlan.accountOther": {
+      "text": "Tus bots usarán {account} en lugar de {earlier}.",
+      "en": "Your bots will use {account} instead of {earlier}.",
+      "verdict": "pass"
+    },
+    "es:grokPlan.accountUnknown": {
+      "text": "Murage no puede saber qué cuenta de Grok usaba tu inicio de sesión anterior. Tus bots solo se pasan cuando veas aquí la cuenta y pulses «{button}».",
+      "en": "Murage can't tell which Grok account your earlier sign-in used. Your bots move only after you see the account here and press {button}.",
+      "verdict": "pass"
+    },
+    "es:grokPlan.learning": {
+      "text": "aprendizaje de la memoria",
+      "en": "memory learning",
+      "verdict": "pass"
+    },
+    "es:grokPlan.update": {
+      "text": "Tus bots necesitan una versión más reciente de Grok antes de pasar: {bots}. Actualiza Grok primero. Hasta entonces siguen como están.",
+      "en": "Your bots need a newer Grok before they can move: {bots}. Update Grok first. Until then they carry on as they are.",
+      "verdict": "pass"
+    },
+    "es:grokPlan.why": {
+      "text": "Es la aplicación propia de xAI para los planes de Grok, igual que Murage ya funciona con Claude y ChatGPT.",
+      "en": "This is xAI's own app for Grok plans, the same way Murage already works with Claude and ChatGPT.",
+      "verdict": "pass"
+    },
+    "es:grokPlan.later": {
+      "text": "Ahora no",
+      "en": "Not now",
+      "verdict": "pass"
+    },
+    "es:grokPlan.laterDone": {
+      "text": "No ha cambiado nada. Tus bots siguen funcionando. Lo encontrarás de nuevo en Ajustes, en Suscripciones de IA.",
+      "en": "Nothing changed. Your bots keep working. Find this again in Settings under AI subscriptions.",
+      "verdict": "pass"
+    },
+    "es:engineInstall.otherWays": {
+      "text": "Otras formas de instalarlo",
+      "en": "Other ways to install",
+      "verdict": "pass"
+    },
+    "fr:grokPlan.title": {
+      "text": "Connecte-toi une fois avec le programme de Grok",
+      "en": "Sign in once with Grok's own program",
+      "verdict": "pass"
+    },
+    "fr:grokPlan.body": {
+      "text": "Encore sur ton ancienne connexion Grok : {bots}. Connecte-toi une fois avec le programme de Grok et tes bots y continuent avec les mêmes chats, la même mémoire et le même modèle. Les réponses en cours se terminent d’abord. Ensuite, Murage supprime l’ancienne connexion de cet ordinateur.",
+      "en": "Still on your earlier Grok sign-in: {bots}. Sign in once with Grok's own program and your bots carry on there with the same chats, memory and model. Answers in progress finish first. Then Murage removes the earlier sign-in from this computer.",
+      "verdict": "pass"
+    },
+    "fr:grokPlan.bodyNoBots": {
+      "text": "Ton ancienne connexion Grok est encore sur cet ordinateur.",
+      "en": "Your earlier Grok sign-in is still on this computer.",
+      "verdict": "pass"
+    },
+    "fr:grokPlan.moving": {
+      "text": "Passage au programme de Grok dès que le travail en cours est terminé : {bots}.",
+      "en": "Moving to Grok's own program as soon as current work is done: {bots}.",
+      "verdict": "pass"
+    },
+    "fr:grokPlan.otherModel": {
+      "text": "Le programme de Grok n’a pas le modèle choisi pour : {bots}. Rien ne change tant que tu n’en choisis pas un autre.",
+      "en": "Grok's own program doesn't have the model chosen for: {bots}. Nothing changes until you choose another model.",
+      "verdict": "pass"
+    },
+    "fr:grokPlan.choose": {
+      "text": "Choisir un modèle pour {bot}",
+      "en": "Choose a model for {bot}",
+      "verdict": "pass"
+    },
+    "fr:grokPlan.use": {
+      "text": "Déplacer mes bots",
+      "en": "Move my bots",
+      "verdict": "pass"
+    },
+    "fr:grokPlan.failed": {
+      "text": "Tes bots n’ont pas été déplacés. Réessaie.",
+      "en": "Your bots didn't move. Try again.",
+      "verdict": "pass"
+    },
+    "fr:grokPlan.useNoBots": {
+      "text": "Supprimer l’ancienne connexion",
+      "en": "Remove the earlier sign-in",
+      "verdict": "pass"
+    },
+    "fr:grokPlan.readyBody": {
+      "text": "À déplacer : {bots}. Les chats, la mémoire et le modèle restent les mêmes. Les réponses en cours se terminent d’abord. Ensuite, Murage supprime l’ancienne connexion de cet ordinateur.",
+      "en": "Ready to move: {bots}. Chats, memory and model stay the same. Answers in progress finish first. Then Murage removes the earlier sign-in from this computer.",
+      "verdict": "pass"
+    },
+    "fr:grokPlan.readyTitle": {
+      "text": "Déplace tes bots vers le programme de Grok",
+      "en": "Move your bots to Grok's own program",
+      "verdict": "pass"
+    },
+    "fr:grokPlan.account": {
+      "text": "Compte Grok : {account}",
+      "en": "Grok account: {account}",
+      "verdict": "pass"
+    },
+    "fr:grokPlan.accountOther": {
+      "text": "Tes bots utiliseront {account} au lieu de {earlier}.",
+      "en": "Your bots will use {account} instead of {earlier}.",
+      "verdict": "pass"
+    },
+    "fr:grokPlan.accountUnknown": {
+      "text": "Murage ne peut pas savoir quel compte Grok ton ancienne connexion utilisait. Tes bots ne sont déplacés qu’une fois que tu vois le compte ici et que tu appuies sur « {button} ».",
+      "en": "Murage can't tell which Grok account your earlier sign-in used. Your bots move only after you see the account here and press {button}.",
+      "verdict": "pass"
+    },
+    "fr:grokPlan.learning": {
+      "text": "apprentissage de la mémoire",
+      "en": "memory learning",
+      "verdict": "pass"
+    },
+    "fr:grokPlan.update": {
+      "text": "Tes bots ont besoin d’une version plus récente de Grok avant d’être déplacés : {bots}. Mets d’abord Grok à jour. D’ici là, ils continuent comme avant.",
+      "en": "Your bots need a newer Grok before they can move: {bots}. Update Grok first. Until then they carry on as they are.",
+      "verdict": "pass"
+    },
+    "fr:grokPlan.why": {
+      "text": "C’est l’application de xAI pour les abonnements Grok, comme Murage le fait déjà avec Claude et ChatGPT.",
+      "en": "This is xAI's own app for Grok plans, the same way Murage already works with Claude and ChatGPT.",
+      "verdict": "fail",
+      "note": "Fluency: 'comme Murage le fait déjà' has no verb for 'le fait' to refer to (the sentence is 'C’est l’application…'), so it reads as a broken sentence. The English says 'the same way Murage already works with Claude and ChatGPT'. Meaning, names and placeholders are otherwise right."
+    },
+    "fr:grokPlan.later": {
+      "text": "Pas maintenant",
+      "en": "Not now",
+      "verdict": "pass"
+    },
+    "fr:grokPlan.laterDone": {
+      "text": "Rien n’a changé. Tes bots continuent de fonctionner. Tu retrouveras ceci dans Réglages, sous Abonnements IA.",
+      "en": "Nothing changed. Your bots keep working. Find this again in Settings under AI subscriptions.",
+      "verdict": "pass"
+    },
+    "fr:engineInstall.otherWays": {
+      "text": "Autres façons de l’installer",
+      "en": "Other ways to install",
+      "verdict": "pass"
+    },
+    "hi:grokPlan.title": {
+      "text": "Grok के अपने प्रोग्राम से एक बार साइन इन करें",
+      "en": "Sign in once with Grok's own program",
+      "verdict": "pass"
+    },
+    "hi:grokPlan.body": {
+      "text": "अभी भी आपके पुराने Grok साइन-इन पर: {bots}। Grok के अपने प्रोग्राम से एक बार साइन इन करें और आपके बॉट वहीं उन्हीं चैट, उसी मेमोरी और उसी मॉडल के साथ काम जारी रखेंगे। चल रहे जवाब पहले पूरे होंगे। इसके बाद Murage पुराने साइन-इन को इस कंप्यूटर से हटा देगा।",
+      "en": "Still on your earlier Grok sign-in: {bots}. Sign in once with Grok's own program and your bots carry on there with the same chats, memory and model. Answers in progress finish first. Then Murage removes the earlier sign-in from this computer.",
+      "verdict": "pass"
+    },
+    "hi:grokPlan.bodyNoBots": {
+      "text": "आपका पुराना Grok साइन-इन अभी भी इस कंप्यूटर पर है।",
+      "en": "Your earlier Grok sign-in is still on this computer.",
+      "verdict": "pass"
+    },
+    "hi:grokPlan.moving": {
+      "text": "मौजूदा काम पूरा होते ही Grok के अपने प्रोग्राम पर चले जाएँगे: {bots}।",
+      "en": "Moving to Grok's own program as soon as current work is done: {bots}.",
+      "verdict": "pass"
+    },
+    "hi:grokPlan.otherModel": {
+      "text": "Grok के अपने प्रोग्राम में इनके लिए चुना गया मॉडल नहीं है: {bots}। जब तक आप दूसरा मॉडल नहीं चुनते, कुछ नहीं बदलेगा।",
+      "en": "Grok's own program doesn't have the model chosen for: {bots}. Nothing changes until you choose another model.",
+      "verdict": "pass"
+    },
+    "hi:grokPlan.choose": {
+      "text": "{bot} के लिए मॉडल चुनें",
+      "en": "Choose a model for {bot}",
+      "verdict": "pass"
+    },
+    "hi:grokPlan.use": {
+      "text": "मेरे बॉट ले जाएँ",
+      "en": "Move my bots",
+      "verdict": "pass"
+    },
+    "hi:grokPlan.failed": {
+      "text": "आपके बॉट नहीं ले जाए जा सके। फिर से कोशिश करें।",
+      "en": "Your bots didn't move. Try again.",
+      "verdict": "pass"
+    },
+    "hi:grokPlan.useNoBots": {
+      "text": "पुराना साइन-इन हटाएँ",
+      "en": "Remove the earlier sign-in",
+      "verdict": "pass"
+    },
+    "hi:grokPlan.readyBody": {
+      "text": "ले जाने के लिए तैयार: {bots}। चैट, मेमोरी और मॉडल वही रहेंगे। चल रहे जवाब पहले पूरे होंगे। इसके बाद Murage पुराने साइन-इन को इस कंप्यूटर से हटा देगा।",
+      "en": "Ready to move: {bots}. Chats, memory and model stay the same. Answers in progress finish first. Then Murage removes the earlier sign-in from this computer.",
+      "verdict": "pass"
+    },
+    "hi:grokPlan.readyTitle": {
+      "text": "अपने बॉट Grok के अपने प्रोग्राम पर ले जाएँ",
+      "en": "Move your bots to Grok's own program",
+      "verdict": "pass"
+    },
+    "hi:grokPlan.account": {
+      "text": "Grok खाता: {account}",
+      "en": "Grok account: {account}",
+      "verdict": "pass"
+    },
+    "hi:grokPlan.accountOther": {
+      "text": "आपके बॉट {earlier} की जगह {account} का उपयोग करेंगे।",
+      "en": "Your bots will use {account} instead of {earlier}.",
+      "verdict": "pass"
+    },
+    "hi:grokPlan.accountUnknown": {
+      "text": "Murage यह नहीं बता सकता कि आपके पुराने साइन-इन में कौन सा Grok खाता था। आपके बॉट तभी जाएँगे जब आप यहाँ खाता देखकर “{button}” दबाएँगे।",
+      "en": "Murage can't tell which Grok account your earlier sign-in used. Your bots move only after you see the account here and press {button}.",
+      "verdict": "pass"
+    },
+    "hi:grokPlan.learning": {
+      "text": "मेमोरी की सीख",
+      "en": "memory learning",
+      "verdict": "pass"
+    },
+    "hi:grokPlan.update": {
+      "text": "ले जाने से पहले आपके बॉट को नया Grok चाहिए: {bots}। पहले Grok अपडेट करें। तब तक वे पहले की तरह काम करते रहेंगे।",
+      "en": "Your bots need a newer Grok before they can move: {bots}. Update Grok first. Until then they carry on as they are.",
+      "verdict": "pass"
+    },
+    "hi:grokPlan.why": {
+      "text": "यह Grok प्लान के लिए xAI का अपना ऐप है, ठीक वैसे ही जैसे Murage पहले से Claude और ChatGPT के साथ काम करता है।",
+      "en": "This is xAI's own app for Grok plans, the same way Murage already works with Claude and ChatGPT.",
+      "verdict": "pass"
+    },
+    "hi:grokPlan.later": {
+      "text": "अभी नहीं",
+      "en": "Not now",
+      "verdict": "pass"
+    },
+    "hi:grokPlan.laterDone": {
+      "text": "कुछ नहीं बदला। आपके बॉट काम करते रहेंगे। यह आपको सेटिंग में AI सदस्यताएँ के अंतर्गत फिर मिलेगा।",
+      "en": "Nothing changed. Your bots keep working. Find this again in Settings under AI subscriptions.",
+      "verdict": "pass"
+    },
+    "hi:engineInstall.otherWays": {
+      "text": "इंस्टॉल करने के अन्य तरीके",
+      "en": "Other ways to install",
+      "verdict": "pass"
+    },
+    "ja:grokPlan.title": {
+      "text": "Grok 公式プログラムで一度サインインしてください",
+      "en": "Sign in once with Grok's own program",
+      "verdict": "pass"
+    },
+    "ja:grokPlan.body": {
+      "text": "以前の Grok サインインを使用中：{bots}。Grok 公式プログラムで一度サインインすると、ボットは同じチャット、メモリ、モデルのままそちらで続けます。実行中の回答は先に完了します。その後、Murage が以前のサインインをこのコンピューターから削除します。",
+      "en": "Still on your earlier Grok sign-in: {bots}. Sign in once with Grok's own program and your bots carry on there with the same chats, memory and model. Answers in progress finish first. Then Murage removes the earlier sign-in from this computer.",
+      "verdict": "pass"
+    },
+    "ja:grokPlan.bodyNoBots": {
+      "text": "以前の Grok サインインがまだこのコンピューターにあります。",
+      "en": "Your earlier Grok sign-in is still on this computer.",
+      "verdict": "pass"
+    },
+    "ja:grokPlan.moving": {
+      "text": "現在の作業が終わりしだい、Grok 公式プログラムに移ります：{bots}。",
+      "en": "Moving to Grok's own program as soon as current work is done: {bots}.",
+      "verdict": "pass"
+    },
+    "ja:grokPlan.otherModel": {
+      "text": "Grok 公式プログラムには、次のボットで選んだモデルがありません：{bots}。別のモデルを選ぶまで、何も変わりません。",
+      "en": "Grok's own program doesn't have the model chosen for: {bots}. Nothing changes until you choose another model.",
+      "verdict": "pass"
+    },
+    "ja:grokPlan.choose": {
+      "text": "{bot} のモデルを選ぶ",
+      "en": "Choose a model for {bot}",
+      "verdict": "pass"
+    },
+    "ja:grokPlan.use": {
+      "text": "ボットを移す",
+      "en": "Move my bots",
+      "verdict": "pass"
+    },
+    "ja:grokPlan.failed": {
+      "text": "ボットを移せませんでした。もう一度お試しください。",
+      "en": "Your bots didn't move. Try again.",
+      "verdict": "pass"
+    },
+    "ja:grokPlan.useNoBots": {
+      "text": "以前のサインインを削除",
+      "en": "Remove the earlier sign-in",
+      "verdict": "pass"
+    },
+    "ja:grokPlan.readyBody": {
+      "text": "移すボット：{bots}。チャット、メモリ、モデルはそのままです。実行中の回答は先に完了します。その後、Murage が以前のサインインをこのコンピューターから削除します。",
+      "en": "Ready to move: {bots}. Chats, memory and model stay the same. Answers in progress finish first. Then Murage removes the earlier sign-in from this computer.",
+      "verdict": "pass"
+    },
+    "ja:grokPlan.readyTitle": {
+      "text": "ボットを Grok 公式プログラムに移してください",
+      "en": "Move your bots to Grok's own program",
+      "verdict": "pass"
+    },
+    "ja:grokPlan.account": {
+      "text": "Grok アカウント：{account}",
+      "en": "Grok account: {account}",
+      "verdict": "pass"
+    },
+    "ja:grokPlan.accountOther": {
+      "text": "ボットは {earlier} の代わりに {account} を使います。",
+      "en": "Your bots will use {account} instead of {earlier}.",
+      "verdict": "pass"
+    },
+    "ja:grokPlan.accountUnknown": {
+      "text": "以前のサインインで使っていた Grok アカウントは Murage では分かりません。ここでアカウントを確認して「{button}」を押すまで、ボットは移りません。",
+      "en": "Murage can't tell which Grok account your earlier sign-in used. Your bots move only after you see the account here and press {button}.",
+      "verdict": "pass"
+    },
+    "ja:grokPlan.learning": {
+      "text": "メモリの学習",
+      "en": "memory learning",
+      "verdict": "pass"
+    },
+    "ja:grokPlan.update": {
+      "text": "ボットを移すには新しい Grok が必要です：{bots}。先に Grok を更新してください。それまではこれまでどおり動きます。",
+      "en": "Your bots need a newer Grok before they can move: {bots}. Update Grok first. Until then they carry on as they are.",
+      "verdict": "pass"
+    },
+    "ja:grokPlan.why": {
+      "text": "これは Grok プラン向けの xAI 公式アプリです。Murage はすでに Claude や ChatGPT とも同じ方法で連携しています。",
+      "en": "This is xAI's own app for Grok plans, the same way Murage already works with Claude and ChatGPT.",
+      "verdict": "pass"
+    },
+    "ja:grokPlan.later": {
+      "text": "今はしない",
+      "en": "Not now",
+      "verdict": "pass"
+    },
+    "ja:grokPlan.laterDone": {
+      "text": "何も変わっていません。ボットはそのまま動きます。設定の「AI サブスクリプション」でいつでも確認できます。",
+      "en": "Nothing changed. Your bots keep working. Find this again in Settings under AI subscriptions.",
+      "verdict": "pass"
+    },
+    "ja:engineInstall.otherWays": {
+      "text": "ほかのインストール方法",
+      "en": "Other ways to install",
+      "verdict": "pass"
+    },
+    "pt-br:grokPlan.title": {
+      "text": "Entre uma vez com o programa do próprio Grok",
+      "en": "Sign in once with Grok's own program",
+      "verdict": "pass"
+    },
+    "pt-br:grokPlan.body": {
+      "text": "Ainda no seu login anterior do Grok: {bots}. Entre uma vez com o programa do próprio Grok e seus bots continuam por lá com os mesmos chats, a mesma memória e o mesmo modelo. As respostas em andamento terminam primeiro. Depois, o Murage remove o login anterior deste computador.",
+      "en": "Still on your earlier Grok sign-in: {bots}. Sign in once with Grok's own program and your bots carry on there with the same chats, memory and model. Answers in progress finish first. Then Murage removes the earlier sign-in from this computer.",
+      "verdict": "pass"
+    },
+    "pt-br:grokPlan.bodyNoBots": {
+      "text": "Seu login anterior do Grok ainda está neste computador.",
+      "en": "Your earlier Grok sign-in is still on this computer.",
+      "verdict": "pass"
+    },
+    "pt-br:grokPlan.moving": {
+      "text": "Mudança para o programa do próprio Grok assim que o trabalho atual terminar: {bots}.",
+      "en": "Moving to Grok's own program as soon as current work is done: {bots}.",
+      "verdict": "pass"
+    },
+    "pt-br:grokPlan.otherModel": {
+      "text": "O programa do próprio Grok não tem o modelo escolhido para: {bots}. Nada muda até você escolher outro modelo.",
+      "en": "Grok's own program doesn't have the model chosen for: {bots}. Nothing changes until you choose another model.",
+      "verdict": "pass"
+    },
+    "pt-br:grokPlan.choose": {
+      "text": "Escolher um modelo para {bot}",
+      "en": "Choose a model for {bot}",
+      "verdict": "pass"
+    },
+    "pt-br:grokPlan.use": {
+      "text": "Mover meus bots",
+      "en": "Move my bots",
+      "verdict": "pass"
+    },
+    "pt-br:grokPlan.failed": {
+      "text": "Seus bots não foram movidos. Tente de novo.",
+      "en": "Your bots didn't move. Try again.",
+      "verdict": "pass"
+    },
+    "pt-br:grokPlan.useNoBots": {
+      "text": "Remover o login anterior",
+      "en": "Remove the earlier sign-in",
+      "verdict": "pass"
+    },
+    "pt-br:grokPlan.readyBody": {
+      "text": "Para mover: {bots}. Chats, memória e modelo continuam os mesmos. As respostas em andamento terminam primeiro. Depois, o Murage remove o login anterior deste computador.",
+      "en": "Ready to move: {bots}. Chats, memory and model stay the same. Answers in progress finish first. Then Murage removes the earlier sign-in from this computer.",
+      "verdict": "pass"
+    },
+    "pt-br:grokPlan.readyTitle": {
+      "text": "Mova seus bots para o programa do próprio Grok",
+      "en": "Move your bots to Grok's own program",
+      "verdict": "pass"
+    },
+    "pt-br:grokPlan.account": {
+      "text": "Conta do Grok: {account}",
+      "en": "Grok account: {account}",
+      "verdict": "pass"
+    },
+    "pt-br:grokPlan.accountOther": {
+      "text": "Seus bots vão usar {account} em vez de {earlier}.",
+      "en": "Your bots will use {account} instead of {earlier}.",
+      "verdict": "pass"
+    },
+    "pt-br:grokPlan.accountUnknown": {
+      "text": "O Murage não consegue saber qual conta do Grok o seu login anterior usava. Seus bots só são movidos depois que você vê a conta aqui e pressiona “{button}”.",
+      "en": "Murage can't tell which Grok account your earlier sign-in used. Your bots move only after you see the account here and press {button}.",
+      "verdict": "pass"
+    },
+    "pt-br:grokPlan.learning": {
+      "text": "aprendizado da memória",
+      "en": "memory learning",
+      "verdict": "pass"
+    },
+    "pt-br:grokPlan.update": {
+      "text": "Seus bots precisam de um Grok mais recente antes de mudar: {bots}. Atualize o Grok primeiro. Até lá, eles continuam como estão.",
+      "en": "Your bots need a newer Grok before they can move: {bots}. Update Grok first. Until then they carry on as they are.",
+      "verdict": "pass"
+    },
+    "pt-br:grokPlan.why": {
+      "text": "Este é o app da própria xAI para planos do Grok, do mesmo jeito que o Murage já funciona com o Claude e o ChatGPT.",
+      "en": "This is xAI's own app for Grok plans, the same way Murage already works with Claude and ChatGPT.",
+      "verdict": "pass"
+    },
+    "pt-br:grokPlan.later": {
+      "text": "Agora não",
+      "en": "Not now",
+      "verdict": "pass"
+    },
+    "pt-br:grokPlan.laterDone": {
+      "text": "Nada mudou. Seus bots continuam funcionando. Você encontra isto de novo em Configurações, em Assinaturas de IA.",
+      "en": "Nothing changed. Your bots keep working. Find this again in Settings under AI subscriptions.",
+      "verdict": "pass"
+    },
+    "pt-br:engineInstall.otherWays": {
+      "text": "Outras formas de instalar",
+      "en": "Other ways to install",
+      "verdict": "pass"
+    },
+    "zh:grokPlan.title": {
+      "text": "使用 Grok 自己的程序登录一次",
+      "en": "Sign in once with Grok's own program",
+      "verdict": "pass"
+    },
+    "zh:grokPlan.body": {
+      "text": "仍在使用你之前的 Grok 登录：{bots}。使用 Grok 自己的程序登录一次，你的机器人就会在那里继续，聊天、记忆和模型都不变。正在进行的回答会先完成。之后，Murage 会从这台电脑上移除之前的登录。",
+      "en": "Still on your earlier Grok sign-in: {bots}. Sign in once with Grok's own program and your bots carry on there with the same chats, memory and model. Answers in progress finish first. Then Murage removes the earlier sign-in from this computer.",
+      "verdict": "pass"
+    },
+    "zh:grokPlan.bodyNoBots": {
+      "text": "你之前的 Grok 登录仍在这台电脑上。",
+      "en": "Your earlier Grok sign-in is still on this computer.",
+      "verdict": "pass"
+    },
+    "zh:grokPlan.moving": {
+      "text": "当前工作完成后将转到 Grok 自己的程序：{bots}。",
+      "en": "Moving to Grok's own program as soon as current work is done: {bots}.",
+      "verdict": "pass"
+    },
+    "zh:grokPlan.otherModel": {
+      "text": "Grok 自己的程序没有为以下机器人选择的模型：{bots}。在你选择其他模型之前，不会有任何变化。",
+      "en": "Grok's own program doesn't have the model chosen for: {bots}. Nothing changes until you choose another model.",
+      "verdict": "pass"
+    },
+    "zh:grokPlan.choose": {
+      "text": "为 {bot} 选择模型",
+      "en": "Choose a model for {bot}",
+      "verdict": "pass"
+    },
+    "zh:grokPlan.use": {
+      "text": "转移我的机器人",
+      "en": "Move my bots",
+      "verdict": "pass"
+    },
+    "zh:grokPlan.failed": {
+      "text": "你的机器人没有转移。请重试。",
+      "en": "Your bots didn't move. Try again.",
+      "verdict": "pass"
+    },
+    "zh:grokPlan.useNoBots": {
+      "text": "移除之前的登录",
+      "en": "Remove the earlier sign-in",
+      "verdict": "pass"
+    },
+    "zh:grokPlan.readyBody": {
+      "text": "待转移：{bots}。聊天、记忆和模型都不变。正在进行的回答会先完成。之后，Murage 会从这台电脑上移除之前的登录。",
+      "en": "Ready to move: {bots}. Chats, memory and model stay the same. Answers in progress finish first. Then Murage removes the earlier sign-in from this computer.",
+      "verdict": "pass"
+    },
+    "zh:grokPlan.readyTitle": {
+      "text": "把你的机器人转移到 Grok 自己的程序",
+      "en": "Move your bots to Grok's own program",
+      "verdict": "pass"
+    },
+    "zh:grokPlan.account": {
+      "text": "Grok 账号：{account}",
+      "en": "Grok account: {account}",
+      "verdict": "pass"
+    },
+    "zh:grokPlan.accountOther": {
+      "text": "你的机器人将使用 {account}，而不是 {earlier}。",
+      "en": "Your bots will use {account} instead of {earlier}.",
+      "verdict": "pass"
+    },
+    "zh:grokPlan.accountUnknown": {
+      "text": "Murage 无法得知你之前的登录使用的是哪个 Grok 账号。只有当你在这里看到账号并按下“{button}”后，机器人才会转移。",
+      "en": "Murage can't tell which Grok account your earlier sign-in used. Your bots move only after you see the account here and press {button}.",
+      "verdict": "pass"
+    },
+    "zh:grokPlan.learning": {
+      "text": "记忆学习",
+      "en": "memory learning",
+      "verdict": "pass"
+    },
+    "zh:grokPlan.update": {
+      "text": "你的机器人需要更新版本的 Grok 才能转移：{bots}。请先更新 Grok。在此之前，它们会照常工作。",
+      "en": "Your bots need a newer Grok before they can move: {bots}. Update Grok first. Until then they carry on as they are.",
+      "verdict": "pass"
+    },
+    "zh:grokPlan.why": {
+      "text": "这是 xAI 自己为 Grok 套餐提供的应用，Murage 与 Claude 和 ChatGPT 也是这样配合的。",
+      "en": "This is xAI's own app for Grok plans, the same way Murage already works with Claude and ChatGPT.",
+      "verdict": "pass"
+    },
+    "zh:grokPlan.later": {
+      "text": "暂不",
+      "en": "Not now",
+      "verdict": "pass"
+    },
+    "zh:grokPlan.laterDone": {
+      "text": "没有任何更改。你的机器人会继续工作。你可以在“设置”的“AI 订阅”中再次找到它。",
+      "en": "Nothing changed. Your bots keep working. Find this again in Settings under AI subscriptions.",
+      "verdict": "pass"
+    },
+    "zh:engineInstall.otherWays": {
+      "text": "其他安装方式",
+      "en": "Other ways to install",
+      "verdict": "pass"
+    }
+  },
+  "files": {}
+}

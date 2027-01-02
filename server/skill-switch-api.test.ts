@@ -421,7 +421,7 @@ it("Grok H2: a guest transcript has no skill body or metadata, and only the owne
   expect(spoofedReview.status).toBe(404);
   expect(anonymousReview.body).toEqual({ error: "no such route" });
   expect(spoofedReview.body).toEqual({ error: "no such route" });
-  expect(guestAnswer.status).toBe(403);
+  expect(guestAnswer).toEqual({ status: 409, body: { error: "request_unavailable" } });
 });
 it("RED_no_limits_review_is_status_not_card turn_on (Grok H1)", async () => {
   const bot = await makeBot();

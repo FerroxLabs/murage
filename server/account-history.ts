@@ -31,7 +31,7 @@ function neutralLine(line: string, engine: string): string {
   if (text.includes(" shares a limit with ") && text.endsWith("Pick an engine with its own limit."))
     return prefix + backupRefusalLine("billing", "Account 2", engine);
   if (text.includes(" needs you to sign in again, so Murage did not send your message again."))
-    return prefix + engine + " needs you to sign in again, so Murage did not send your message again. Sign in to " + engine + " in Settings, Models & engines, then send it again.";
+    return prefix + engine + " needs you to sign in again, so Murage did not send your message again. Sign in to " + engine + " in Settings, then send it again.";
   for (const { prefix: beforeEngine, afterEngine, afterTime } of localizedLimits) {
     if (!text.startsWith(beforeEngine) || !text.endsWith(afterTime ?? afterEngine)) continue;
     const end = afterTime === undefined ? text.length - afterEngine.length : text.lastIndexOf(afterEngine);
@@ -77,7 +77,7 @@ export function neutralRoutineDiagnostics<T extends Pick<RoutineRun, "error" | "
 }
 
 /** Apply to a display copy, never the saved action or its answer. Exports also pass here on a private desktop. */
-export function neutralAccountHistory(row: Message): Message {
+export function neutralAccountHistory(row: Message, ownerOnly = false): Message {
   if (row.role === "user" && !row.origin && row.kind === "text" && typeof row.text === "string" && row.text.startsWith(TEAM_INCIDENT_REPORT_HEADER + "\n")) {
     const [header, failure = "", ...rest] = row.text.split("\n");
     const shown = neutralIncidentLine(failure, "This engine");
@@ -104,7 +104,7 @@ export function neutralAccountHistory(row: Message): Message {
     const errorDetails = tool.errorDetails && neutralLines(tool.errorDetails, engine);
     if (name !== tool.name || errorDetails !== tool.errorDetails || tool.busy) {
       result = { ...result, ...(row.text === tool.name && { text: name }), tool: { ...tool, name, errorDetails,
-        ...(tool.busy && { busy: { ...tool.busy, engine: tool.busy.engine === "«redacted»" || Object.values(LOCAL_ENGINE_LABELS).includes(tool.busy.engine) ? tool.busy.engine : engine } }) } };
+        ...(tool.busy && { busy: { ...tool.busy, engine: (!ownerOnly && tool.busy.engine === "«redacted»") || Object.values(LOCAL_ENGINE_LABELS).includes(tool.busy.engine) ? tool.busy.engine : engine } }) } };
     }
   }
   const card = row.card;

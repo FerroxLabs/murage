@@ -127,7 +127,7 @@ describe("W10 a fresh keyless install (FABLE-DESIGN 2060 H1)", () => {
       await act(async () => { await vi.advanceTimersByTimeAsync(15_000); });
     } finally { vi.useRealTimers(); }
     const summary = node.querySelector("details:not([open]) > summary");
-    expect([summary?.textContent, node.querySelector('[data-setting-control="phone-calls-heading"]'), fake.log], "fresh keyless install").toEqual([T("phoneCalls.title"), null, ["GET /api/phone-calls/status"]]);
+    expect([summary?.textContent, node.querySelector('[data-setting-control="phone-calls-heading"]'), fake.log], "fresh keyless install").toEqual([T("phoneCalls.key.label"), null, ["GET /api/phone-calls/status"]]);
     expect(node.querySelector("details input[type=\"password\"]")).not.toBeNull();
   });
 });
@@ -270,6 +270,7 @@ describe("P26 fine control", () => {
       ? { supported: true, keyPresent: true, active: { revision: 1, settings: { aiLine: { on: true, edits: {} }, notice: { on: true, edits: {} }, language: "auto", maxSeconds: 300, voices: {}, recordAudio: false, phoneNumberId: "pn-1", ownerName: "Sam" } }, olderScheduled: [] }
       : path === "/api/phone-calls" ? { calls: [] } : path.startsWith("/api/phone-calls/bots") ? { bots: [] } : path === "/api/phone-calls/retention" ? { days: null } : {});
     const node = await mountScreen();
+    await act(async () => buttons(node, T("phoneCalls.form.title"))[0]!.click());
     expect(node.textContent).toContain(T("phoneCalls.settings.responsibility"));
     expect(node.textContent!.split(`(${T("phoneCalls.settings.recommended")})`).length - 1).toBe(2);
     const checks = [...node.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')];
@@ -291,6 +292,7 @@ describe("P26 fine control", () => {
       return {};
     });
     const node = await mountScreen();
+    await act(async () => buttons(node, T("phoneCalls.form.title"))[0]!.click());
     const warning = () => node.querySelector('[data-testid="phone-recording-warning"]');
     const record = node.querySelector<HTMLButtonElement>(`button[aria-label="${T("phoneCalls.form.recordAudio")}"]`)!;
     expect(warning()).toBeNull();
@@ -307,6 +309,7 @@ describe("P26 fine control", () => {
     fake.bots = Array.from({ length: 1200 }, (_, i) => ({ id: `bot-${i + 1}`, name: `Bot ${i + 1}`, allowed: true }));
     fake.badCursorOnce = true;
     const node = await mountScreen();
+    await act(async () => buttons(node, T("phoneCalls.settings.whichBots"))[0]!.click());
     expect(node.textContent).toContain("Bot 200");
     expect(node.textContent).not.toContain("Bot 201");
     // the first "Show more" is answered bad_cursor: the list restarts from page 1 once, then pages again
@@ -336,6 +339,7 @@ describe("failures never read as an empty or settled page", () => {
   it("a switch answered 404 reads the bot list again instead of keeping a value the server may not hold", async () => {
     fake.bots = [{ id: "b1", name: "Alpha", allowed: true }, { id: "b2", name: "Beta", allowed: true }];
     const node = await mountScreen();
+    await act(async () => buttons(node, T("phoneCalls.settings.whichBots"))[0]!.click());
     fake.bots = [{ id: "b2", name: "Beta", allowed: true }];
     fake.failNext.set("PUT /api/phone-calls/bots/b1", fail(404, "not_found"));
     const reads = count("GET /api/phone-calls/bots");

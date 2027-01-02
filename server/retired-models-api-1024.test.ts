@@ -40,8 +40,6 @@ const rpc = (): Array<{ method: string; params: any }> => {
   const log = join(home, "rpc-full.log");
   return existsSync(log) ? readFileSync(log, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line)) : [];
 };
-/** The model ids the server asked the engine to switch to (the opencode-shaped surface: session/set_config_option configId model). */
-const modelsSent = () => rpc().filter((r) => r.method === "session/set_config_option" && r.params?.configId === "model").map((r) => String(r.params.value));
 function findFile(dir: string, name: string): string | undefined {
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
     const path = join(dir, entry.name);
@@ -60,7 +58,7 @@ async function boot(): Promise<void> {
   writeFileSync(join(home, ".fuigo", "auth.json"), "{}");
   const instances = { [INSTANCE]: {
     driver: "customAcp",
-    environment: { FAKE_ACP_RPC_FULL_LOG: join(home, "rpc-full.log"), FAKE_ACP_MODELS: `fake-acp-model,${RETIRED},${REPLACEMENT}` },
+    environment: { FAKE_ACP_RPC_FULL_LOG: join(home, "rpc-full.log"), FAKE_ACP_UNIQUE_SESSIONS: "1", FAKE_ACP_MODELS: `fake-acp-model,${RETIRED},${REPLACEMENT}` },
     config: { cli: FAKE_ACP, fullAuto: false },
   } };
   const configFile = join(home, ".murage", "config.json");
@@ -152,8 +150,15 @@ posixOnly("retired Anthropic models through the server (fake ACP engine)", () =>
     expect(sent.status, JSON.stringify(sent.body)).toBe(202);
     await expect.poll(() => rpc().filter((r) => r.method === "session/prompt").length, { timeout: 30_000 }).toBeGreaterThanOrEqual(1);
     // the engine is switched to the replacement, never asked for the retired id (soft: a base run reaches the notice assertion too)
-    expect.soft(modelsSent()).not.toContain(RETIRED);
-    expect.soft(modelsSent()).toContain(REPLACEMENT);
+    const calls = rpc();
+    const prompt = calls.find(r => r.method === "session/prompt")!;
+    const switches = calls.filter(r => r.method === "session/set_model" || (r.method === "session/set_config_option" && r.params.configId === "model"));
+    const model = (r: typeof prompt) => r.method === "session/set_model" ? r.params.modelId : r.params.value;
+    const inTurn = (r: typeof prompt) => r.params.sessionId === prompt.params.sessionId;
+    const trace = switches.map(r => `${inTurn(r) ? "turn" : "discovery"}=${model(r)}`).join(", ");
+    expect.soft(switches.map(model), trace).not.toContain(RETIRED);
+    // A discovery probe of the replacement cannot vouch for the chat's own selection.
+    expect.soft(switches.filter(inTurn).map(model), trace).toEqual([REPLACEMENT]);
     // and the chat says why (the notice is written before the engine is handed the turn, so it is there once the prompt arrived)
     expect.soft((await messages(bot.threadId)).some((m) => m.text === `Anthropic retired ${RETIRED}; this bot now uses ${REPLACEMENT}. Change it in Settings if you prefer another model.`)).toBe(true);
   }, 90_000);

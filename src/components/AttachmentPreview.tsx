@@ -33,11 +33,11 @@ export function AttachmentPreviewDialog({ image, onClose }: { image: PreviewImag
   return <ImageLightbox items={items} index={0} onClose={onClose} />;
 }
 
-export function AttachedImageGallery({ paths, className }: { paths: string[]; className?: string }) {
+export function AttachedImageGallery({ paths, names, className }: { paths: string[]; names?: string[]; className?: string }) {
   const items = useMemo(() => paths.flatMap((path, index) => {
-    const item = attachmentImageItem(path, attachmentBasename(path), index);
+    const item = attachmentImageItem(path, names?.[index] ?? attachmentBasename(path), index);
     return item ? [item] : [];
-  }), [paths]);
+  }), [paths, names]);
   if (items.length === 0) return null;
   return (
     <ImageGallery

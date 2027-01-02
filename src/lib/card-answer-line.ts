@@ -11,12 +11,13 @@ function answeredOnCard(message: Message | undefined): boolean {
 export interface CardAnswerLines {
   /** ids of the owner lines that are drawn on their card */
   onCard: ReadonlySet<string>;
+  times: ReadonlyMap<string, number>;
   /** the words of the answer, by card id */
   words: ReadonlyMap<string, string>;
   /** ids of the cards whose answer no bot read before Murage closed, and that nobody sent again: the room's stop line names it */
   lost: ReadonlySet<string>;
 }
-const NONE: CardAnswerLines = { onCard: new Set(), words: new Map(), lost: new Set() };
+const NONE: CardAnswerLines = { onCard: new Set(), words: new Map(), times: new Map(), lost: new Set() };
 
 /** A line whose card is not among `messages` (not loaded, or taken away) keeps its bubble: words are never hidden without a card that
  *  shows them. */
@@ -25,6 +26,7 @@ export function cardAnswerLines(messages: readonly Message[]): CardAnswerLines {
   if (!lines.length) return NONE;
   const byId = new Map(messages.map((message) => [message.id, message]));
   const onCard = new Set<string>();
+  const times = new Map<string, number>();
   const words = new Map<string, string>();
   const lost = new Set<string>();
   const left = new Set(messages.flatMap((message) => (message.id.startsWith("restart-stop-") && message.resendOf && !message.resendUsed ? [message.resendOf.messageId] : [])));
@@ -32,11 +34,12 @@ export function cardAnswerLines(messages: readonly Message[]): CardAnswerLines {
     const cardId = answerCardId(line.queueId)!;
     if (!answeredOnCard(byId.get(cardId))) continue;
     if (!line.steerUnread && !line.steerUnconfirmed) onCard.add(line.id);
+    times.set(cardId, line.at);
     if (line.text) words.set(cardId, line.text);
     sent.delete(cardId); // from here the chat says it, or no longer does
     if (left.has(line.id)) lost.add(cardId); else lost.delete(cardId);
   }
-  return { onCard, words, lost };
+  return { onCard, words, times, lost };
 }
 
 // A typed answer to a bot that is busy has no line yet, and the wire card names only the picks. The words this device sent are kept

@@ -6,6 +6,7 @@
 import { act, createElement, useSyncExternalStore } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { vi } from "vitest";
+import { owedNote as deletionOwedNote } from "@/lib/deletion-notes";
 import { initialWorkspacePaneState, workspacePaneReducer, type WorkspacePaneState } from "@/lib/workspace-pane";
 
 export type Body = Record<string, any> & { action: string };
@@ -25,6 +26,11 @@ const defaults: Record<string, Answer> = {
 };
 async function api(path: string, init?: { method?: string; body?: string; signal?: AbortSignal }) {
   if (path === "/api/memory/status") { if (server.status instanceof Error) throw server.status; return server.status; }
+  if (path === "/api/deletions/retry" && init?.method === "POST") {
+    const body = { action: "deletions-retry" };
+    server.sent.push(body);
+    return await server.on[body.action]?.(body, init);
+  }
   if (path !== "/api/memory/action") return null;
   const body = JSON.parse(init?.body ?? "{}") as Body;
   server.sent.push(body);
@@ -32,13 +38,14 @@ async function api(path: string, init?: { method?: string; body?: string; signal
 }
 
 const bots = [{ id: "sable", name: "Sable", threadId: "task", tasks: [{ threadId: "task", title: "Launch day plan" }], resumeCursors: {} }, { id: "moss", name: "Moss", threadId: "moss-task", resumeCursors: {} }];
-type State = { bots: typeof bots; groups: unknown[]; selectedId: string; appSettingsAnchor: null; config: object; workspacePane: WorkspacePaneState };
+type State = { owedNote?: ReturnType<typeof deletionOwedNote>; bots: typeof bots; groups: unknown[]; selectedId: string; appSettingsAnchor: null; config: object; workspacePane: WorkspacePaneState };
 let state: State;
 const listeners = new Set<() => void>();
 export const dispatched: Array<Record<string, any>> = [];
 const dispatch = (action: Record<string, any>) => {
   dispatched.push(action);
   if (action.type === "workspacePane") state = { ...state, workspacePane: workspacePaneReducer(state.workspacePane, action.action) };
+  if (action.type === "deletionOwed") state = { ...state, owedNote: deletionOwedNote(action.notices) };
   if (action.type === "select") state = { ...state, selectedId: action.id };
   for (const listener of [...listeners]) listener();
 };
@@ -71,6 +78,7 @@ export async function open(botId = "sable") {
   for (let turn = 0; turn < 40 && !host.querySelector('[data-testid="memory-panel"],[data-testid="memory-settings"]'); turn++) await wait();
   await wait(); await wait();
 }
+export const owed = (notices: unknown) => act(async () => dispatch({ type: "deletionOwed", notices }));
 export const select = (botId: string) => act(async () => dispatch({ type: "select", id: botId }));
 export const text = () => host.textContent ?? "";
 export const button = (label: string, within: ParentNode = host) => [...within.querySelectorAll<HTMLElement>('button,[role^="menuitem"]')].find(item => item.textContent?.trim() === label || item.getAttribute("aria-label") === label);

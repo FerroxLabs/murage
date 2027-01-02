@@ -9,7 +9,7 @@ import { classifyConnectedAppCall } from "../shared/connected-app-readonly.ts";
 import { accessRoleBinding, botAccessPolicy as baseBotAccessPolicy } from "./bot-access-role.ts";
 import { explicitPermission, inheritedPermissions, type PermissionSetting } from "./permission-inheritance.ts";
 import { isWorkspaceChief, sectionKey, type BotRecord, type Store } from "./store.ts";
-import { admission, admittedKnownSlugs, appAccessFor, assertLevelsCall, assertLevelsStored, commitAccess, fullyOpen, isReadSlug, levelsOf } from "./bot-access-levels.ts";
+import { admission, admittedKnownSlugs, appAccessFor, assertLevelsCall, assertLevelsStored, commitAccess, connectedAppRequestMeta, fullyOpen, isReadSlug, levelsOf, readSlugs } from "./bot-access-levels.ts";
 import type { InventoryServices } from "./connected-inventory.ts";
 /** Refusals outlive role-binding changes; only a matching later owner grant
  * clears them. The existing role checker still determines all positive grants. */
@@ -251,16 +251,13 @@ function deniedGrants(values: readonly AccessGrant[], source: AppAccessDenial["s
  }));
 }
 const object=(value:unknown):value is Record<string,unknown>=>!!value&&typeof value==="object"&&!Array.isArray(value);
-// RMCP adds protocol progress metadata outside tool arguments. It grants no
-// authority: admit only the supported token shape, then check every app call.
-const requestMeta=z.object({progressToken:z.union([z.string().max(256),z.number().int().safe()]).optional()}).strict();
 /** Enforce synchronously at the actual harness relay, before any auto-approval
  * or upstream request. No model-supplied safety classifications are trusted.
  * Discovery/workbench/proxy meta-tools can reveal other accounts or execute
  * dynamic code, so restricted mode exposes only the finite approved path.
  */
 export function assertConnectedAppCall(bot:BotRecord,input:unknown,options:{noLimits?:boolean;inventory?:InventoryServices|null}={}):void {
- if(bot.hidden||bot.staged||bot.composio===false)fail("Connected apps are off for this bot; enable them in Settings → Connections → Connected apps.");
+ if(bot.hidden||bot.staged||bot.composio===false)fail("Connected apps are off for this bot; enable them in Settings → Connected apps.");
  if(options.noLimits)return;
  if(bot.draftOnly)assertDraftOnlyCall(input);
  const levels=levelsOf(bot);
@@ -272,7 +269,7 @@ export function assertConnectedAppCall(bot:BotRecord,input:unknown,options:{noLi
  if(["initialize","notifications/initialized","initialized","tools/list","ping"].includes(String(message.method)))return;
  if(message.method!=="tools/call"||!object(message.params))fail("This connected-app operation is not allowed by the owner’s restrictions.");
  const params=message.params as Record<string,unknown>;
- if(Object.keys(params).some(key=>!["name","arguments","_meta"].includes(key))||(params._meta!==undefined&&!requestMeta.safeParse(params._meta).success))fail("Unsupported connected-app request fields.");
+ if(Object.keys(params).some(key=>!["name","arguments","_meta"].includes(key))||(params._meta!==undefined&&!connectedAppRequestMeta.safeParse(params._meta).success))fail("Unsupported connected-app request fields.");
  // Collecting the outcome of this bot's own earlier action runs nothing new.
  if(isConnectedAppStatusTool(String(params.name??"")))return;
  if(params.name!=="COMPOSIO_MULTI_EXECUTE_TOOL"||!object(params.arguments))fail("Restricted access only permits approved tools with an explicit account. Dynamic and discovery tools are blocked.");
@@ -290,6 +287,28 @@ export function assertConnectedAppCall(bot:BotRecord,input:unknown,options:{noLi
   if(!policy.grants.some(grant=>grant.toolkit===known!.toolkit&&grant.accountId===call.account&&grant.tools.includes(call.tool_slug)))fail("This tool or connected account has not been approved for this bot.");
   if(forbiddenAuthArguments(call.arguments)||(known!.toolkit==="gmail"&&call.arguments.user_id!==undefined&&call.arguments.user_id!=="me"))fail("Tool arguments cannot override the approved connected account.");
  }
+}
+
+/** An app counts once if its account has an action the relay would admit. This only checks policy. */
+export function countReachableConnectedApps(bot: BotRecord, accounts: ReadonlyArray<{ toolkit: string; accountId: string }>, inventory: InventoryServices, noLimits: boolean): number {
+ if (bot.hidden || bot.staged || bot.composio === false) return 0;
+ const levels = levelsOf(bot);
+ const policy = botAccessPolicy(bot);
+ const open = levels ? fullyOpen(levels) : policy.mode === "unrestricted";
+ if (noLimits || (open && !bot.draftOnly)) return new Set(accounts.map(account => account.toolkit)).size;
+ const reachable = new Set<string>();
+ for (const { toolkit, accountId } of accounts) {
+  if (reachable.has(toolkit)) continue;
+  const tools = open ? readSlugs(toolkit) : levels ? admittedKnownSlugs(levels, toolkit, accountId)
+   : policy.grants.filter(grant => grant.toolkit === toolkit && grant.accountId === accountId).flatMap(grant => grant.tools);
+  const allowed = tools.some(tool => {
+   const call = { method: "tools/call", params: { name: "COMPOSIO_MULTI_EXECUTE_TOOL", arguments: { tools: [{ tool_slug: tool, account: accountId, arguments: {} }] } } };
+   try { assertConnectedAppCall(bot, call, { inventory }); return true; }
+   catch (error) { if ((error as { status?: number }).status !== 403) throw error; return false; }
+  });
+  if (allowed) reachable.add(toolkit);
+ }
+ return reachable.size;
 }
 
 export const DRAFT_ONLY_REFUSAL="This bot prepares drafts and does not send. It can read your connected apps; give the owner the draft to review and send.";
@@ -320,7 +339,7 @@ export function assertDraftOnlyCall(input:unknown):void {
  * never handed a stored result whose provenance is incomplete or empty: when
  * nothing says what the action needed, nothing says the bot may see it. */
 export function assertStoredConnectedAppAccess(bot:BotRecord,used:{requirements:ReadonlyArray<{tool:string;account?:string}>;complete:boolean},options:{noLimits?:boolean;inventory?:InventoryServices|null}={}):void {
- if(bot.hidden||bot.staged||bot.composio===false)fail("Connected apps are off for this bot; enable them in Settings → Connections → Connected apps.");
+ if(bot.hidden||bot.staged||bot.composio===false)fail("Connected apps are off for this bot; enable them in Settings → Connected apps.");
  if(options.noLimits)return;
  const levels=levelsOf(bot);
  if(levels)return assertLevelsStored(levels,used,options.inventory);

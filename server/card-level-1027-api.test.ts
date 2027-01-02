@@ -84,7 +84,8 @@ const launch = async () => {
         return start;
       }
       if (url.endsWith('/webhooks.ts')) return edit('kind: "webhook-event" }),', 'kind: "webhook-event" }), "${HOLD}",');
-      if (url.endsWith('/project-prompt.ts')) return edit('do it now or hand it over.",', 'do it now or hand it over. ${HOLD}",');
+      // the last line of a returned result, for a project's lead and for everyone else: the fixture holds only on a marker in the last line
+      if (url.endsWith('/project-prompt.ts')) return edit('    ].filter(Boolean).join("\\\\n");\\n  });\\n}\\n\\n/** A member the room', '    ].filter(Boolean).join("\\\\n") + " ${HOLD}";\\n  });\\n}\\n\\n/** A member the room');
       if (url.endsWith('/browser-extension-approvals.ts')) return edit('const waitMs=input.waitMs??45000;', 'const waitMs=2000;');
       if (url.endsWith('/browser-extension-broker.ts')) return { format: 'module', shortCircuit: true, source: 'export { startBrowserExtensionBroker } from ' + browser + ';' };
       if (url.endsWith('/browser-extension-integration.ts')) return edit('this.options = options;',

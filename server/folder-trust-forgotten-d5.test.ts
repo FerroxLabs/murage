@@ -2,7 +2,7 @@
 // forgotten mark lives in the store file Murage already has, lands in the same atomic write as the record removal, and is cleared
 // only by an explicit card Trust. Real FolderTrustStore on a real file.
 import { createHash } from "node:crypto";
-import { chmodSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -11,11 +11,13 @@ import { removeTempDirSync } from "./testing/cleanup.ts";
 // Recovery (page rev5 section 6, after K8): an I/O fault in the one write that carries a given text, before the rename (the temp file
 // is never written, so the store file keeps its old bytes). Every other write passes through to the real atomic write.
 let failWriteHolding: string | undefined;
+let refuseTempOpen = false;
 vi.mock("./atomic.ts", async (original) => {
   const actual = await original<typeof import("./atomic.ts")>();
-  return { ...actual, writeFileAtomic: (...args: Parameters<typeof actual.writeFileAtomic>) => {
-    if (failWriteHolding !== undefined && String(args[1]).includes(failWriteHolding)) throw Object.assign(new Error("EIO: i/o error, write"), { code: "EIO" });
-    return actual.writeFileAtomic(...args);
+  return { ...actual, writeFileAtomic: (path: string, data: string | Uint8Array, options?: import("./atomic.ts").WriteFileAtomicOptions) => {
+    if (failWriteHolding !== undefined && String(data).includes(failWriteHolding)) throw Object.assign(new Error("EIO: i/o error, write"), { code: "EIO" });
+    if (refuseTempOpen) return actual.writeFileAtomic(path, data, { ...options, ops: { open: () => { throw Object.assign(new Error("EACCES: cannot create sibling temp file"), { code: "EACCES" }); } } });
+    return actual.writeFileAtomic(path, data, options);
   } };
 });
 // the test setup already loaded the store through message-db.ts, so load it again with the fault in place
@@ -32,7 +34,7 @@ beforeEach(() => {
   dir = realpathSync(mkdtempSync(join(tmpdir(), "folder-trust-forgotten-")));
   file = join(dir, "folder-trust.json");
 });
-afterEach(() => { failWriteHolding = undefined; chmodSync(dir, 0o700); removeTempDirSync(dir); });
+afterEach(() => { failWriteHolding = undefined; refuseTempOpen = false; removeTempDirSync(dir); });
 
 describe("H261 D5 Part A: the forgotten mark in folder-trust.json", () => {
   it("A1/A2 W22: Forget of a Trust removes the record and writes the key's digest in one file; Forget of a no marks nothing", () => {
@@ -57,10 +59,9 @@ describe("H261 D5 Part A: the forgotten mark in folder-trust.json", () => {
     const yes = join(dir, "yes");
     writeFileSync(file, JSON.stringify({ version: 1, folders: { [yes]: card(yes) } }));
     const store = new FolderTrustStore(file);
-    if (fault === "directory") chmodSync(dir, 0o500);
+    if (fault === "directory") refuseTempOpen = true;
     else failWriteHolding = digest(yes);
-    expect(() => store.forgetKey(yes)).toThrow();
-    chmodSync(dir, 0o700);
+    expect(() => store.forgetKey(yes)).toThrow(fault === "directory" ? "cannot create sibling temp file" : "EIO");
     const reloaded = new FolderTrustStore(file);
     expect(reloaded.decision(yes)).toBe("trust");
     expect(reloaded.forgottenFor(yes)).toBe(false);

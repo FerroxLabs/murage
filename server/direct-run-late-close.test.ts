@@ -119,7 +119,11 @@ describe("direct run settlement across a late close and a pre-accept exit", () =
           // The owner's next turn can reply or hold at the fixture gate.
           claudeRetry: {
             driver: "claudeAgent",
-            environment: { FAKE_CLAUDE_MODE: "happy", FAKE_CLAUDE_DUMP: retryDump, FAKE_CLAUDE_PRE_ACCEPT_TRANSIENTS: "1", FAKE_CLAUDE_STATE: retryLaunches, FAKE_CLAUDE_RETRY_SCALE: "0.001", FAKE_CLAUDE_FINISH_GATE_DIR: finishGateDir },
+            environment: {
+              FAKE_CLAUDE_MODE: "happy", FAKE_CLAUDE_DUMP: retryDump, FAKE_CLAUDE_PRE_ACCEPT_TRANSIENTS: "1",
+              FAKE_CLAUDE_PRE_ACCEPT_STDERR: 'claude: API error: read ECONNRESET\n[io-census] {"OWNED_NODE":0,"ENGINE_EXCLUDED":0,"UNMAPPED_NODE":1}',
+              FAKE_CLAUDE_STATE: retryLaunches, FAKE_CLAUDE_RETRY_SCALE: "0.001", FAKE_CLAUDE_FINISH_GATE_DIR: finishGateDir,
+            },
             config: { cli: FAKE_CLAUDE, permissionMode: "bypassPermissions" },
           },
         },
@@ -139,6 +143,7 @@ describe("direct run settlement across a late close and a pre-accept exit", () =
       },
       stdio: ["ignore", "pipe", "pipe"],
     });
+    child.stdout!.resume(); // unread, a full pipe stops the server on Windows
     child.stderr!.on("data", (c) => (stderr += c));
     const deadline = Date.now() + 30_000;
     for (;;) {

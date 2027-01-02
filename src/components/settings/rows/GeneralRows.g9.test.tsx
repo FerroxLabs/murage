@@ -12,16 +12,18 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const api = vi.fn();
 let config: { profile?: { name: string; email: string } } | null = null;
 const dispatch = vi.fn();
-vi.mock("@/state/store", () => ({ api: (...args: unknown[]) => api(...args), useStore: () => ({ state: { config }, dispatch }) }));
+vi.mock("@/state/store", async (original) => ({ ...await original<typeof import("@/state/store")>(), api: (...args: unknown[]) => api(...args), useStore: () => ({ state: { config, bots: [] }, dispatch }) }));
 vi.mock("@/lib/use-surface", () => ({ useDesktopSurface: () => true }));
 
 import { ProfileFields } from "./GeneralRows";
+import GeneralPage from "../pages/GeneralPage";
 
 let root: Root, container: HTMLDivElement;
 beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   localStorage.clear();
   api.mockReset();
+  dispatch.mockClear();
   config = null;
   container = document.createElement("div");
   document.body.append(container);
@@ -74,4 +76,23 @@ describe("H2: profile fields never write without an edit", () => {
     expect(api).toHaveBeenCalledTimes(1);
     expect(JSON.parse(api.mock.calls[0]![1].body)).toEqual({ profile: { name: "Ann B", email: "ann@example.test" } });
   });
+});
+
+it("lets the owner edit their saved name from the You group on desktop General", async () => {
+  config = { profile: { name: "Ann", email: "ann@example.test" } };
+  api.mockImplementation(async (path: string, options?: { method?: string; body?: string }) => {
+    if (path === "/api/config" && options?.method === "PUT") return JSON.parse(options.body!);
+    throw new Error("Unavailable in this fixture");
+  });
+  vi.stubGlobal("muragebox", { platform: "darwin" });
+  try {
+    await mount(<GeneralPage page="general" mode="simple" desktop cloud={false} anchor={null} />);
+    const field = input("Your name");
+    expect(field.closest("section")?.querySelector("h2")?.textContent).toBe("You");
+    await type(field, "Ann B");
+    await blur(field);
+    expect(api.mock.calls.filter(([url, options]) => url === "/api/config" && options?.method === "PUT"))
+      .toEqual([["/api/config", { method: "PUT", body: JSON.stringify({ profile: { name: "Ann B", email: "ann@example.test" } }) }]]);
+    expect(dispatch).toHaveBeenCalledWith({ type: "configStatus", config: { profile: { name: "Ann B", email: "ann@example.test" } } });
+  } finally { vi.unstubAllGlobals(); }
 });

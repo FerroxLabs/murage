@@ -9,11 +9,11 @@ import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
-import { registerPhoneFixture, PHONE_A, PHONE_B, ASKING_LINE, desktop, askDir, api, phoneDoor, jobsOn, idle, arm, release, turns, messages, createBot, noLimits, heldBy, sendLine, unnamedDoor, callLandsOn, answerDoor, TWO, typedParts, nextSendNumber } from "./testing/phone-asking-device-fixture.ts";
+import { registerAskingDeviceFixture, PHONE_A, PHONE_B, ASKING_LINE, desktop, askDir, api, phoneDoor, jobsOn, idle, arm, release, turns, messages, createBot, noLimits, heldBy, sendLine, unnamedDoor, callLandsOn, answerDoor, TWO, typedParts, nextSendNumber } from "./testing/phone-asking-device-fixture.ts";
 
 const posixOnly = describe.skipIf(process.platform === "win32");
 posixOnly("a turn started from a phone uses the asking phone (q1026-askphone)", () => {
-  registerPhoneFixture();
+  registerAskingDeviceFixture();
   type Row = { site: string; instance?: string; noLimits?: false; expected: string[]; run: (bot: { id: string; threadId: string }) => Promise<string[]> };
   const steered = async (bot: { id: string; threadId: string }, headers: Record<string, string>) => {
     const env = await heldBy(bot, () => sendLine(bot, "check my phone's calendar", phoneDoor(PHONE_A)));

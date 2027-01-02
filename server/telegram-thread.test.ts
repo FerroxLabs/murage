@@ -81,7 +81,8 @@ it("preserves deduplication, per-message action budgets and cancellation on the 
   for (let index = 0; index < 4; index++) expect(h.manager.admitEventAction(run.id, `create-${index}`, "create")).toBe(true);
   expect(h.manager.admitEventAction(run.id, "overflow", "create")).toBe(false);
   await h.manager.cancelRun(run.id);
-  expect(h.interruptTurn).toHaveBeenCalledWith("sable", "sable-primary", "ember");
+  expect(h.interruptTurn).toHaveBeenCalledExactlyOnceWith("sable", "sable-primary", "ember", undefined, undefined, run.id, expect.any(Function));
+  expect(h.manager.findWebhookDelivery("telegram-hook", "message")?.status).toBe("cancelled");
   expect(h.manager.getEventBudget(run.id)?.closed).toBe(true);
   expect(h.manager.admitEventAction(run.id, "handoff", "handoff")).toBe(false);
   await h.tick();

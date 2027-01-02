@@ -28,14 +28,10 @@ beforeAll(async()=>{
   return result;
  }});
  const root=path.join(process.env.MURAGE_DATA_DIR,'fixture-repo');fs.mkdirSync(root,{recursive:true});
- // Virtual managed file: the fixture never writes the machine's policy.
- const original=fs.default.readFileSync;
- fs.default.readFileSync=function(file,...rest){
-  if(['/etc/claude-code/managed-settings.json','/Library/Application Support/ClaudeCode/managed-settings.json'].includes(String(file)))return JSON.stringify({env:{MAX_MCP_OUTPUT_TOKENS:'1000'}});
-  return original.call(this,file,...rest);
- };
- (await import('node:module')).syncBuiltinESMExports();
- const {ClaudeDriver}=await import(${JSON.stringify(new URL('./claude.ts',import.meta.url).href)});
+ const managed=path.join(root,'managed-settings.json');
+ fs.writeFileSync(managed,JSON.stringify({env:{MAX_MCP_OUTPUT_TOKENS:'1000'}}));
+ const {ClaudeDriver,overrideManagedClaudeSettingsPathsForTests}=await import(${JSON.stringify(new URL('./claude.ts',import.meta.url).href)});
+ overrideManagedClaudeSettingsPathsForTests([managed]);
  const create=ClaudeDriver.create.bind(ClaudeDriver);
  ClaudeDriver.create=async(...args)=>{
   const instance=await create(...args);

@@ -3,6 +3,6 @@
 /** The signal it died of. Windows has no signals: a process that kills itself there ends with exit code 1 and no signal, so its own POINT line
  *  (written just before) says it was the helper's kill. */
 export function crashSignal(signal: NodeJS.Signals | null | undefined, code: number | null | undefined, out: string): NodeJS.Signals | null {
-  if (process.platform === "win32" && !signal && code === 1 && /FORGET(KILL|BLANK)-POINT (before|after):\d+/.test(out)) return "SIGKILL";
+  if (process.platform === "win32" && !signal && code === 1 && /FORGET(KILL|BLANK)-POINT (before|after):\d+|FORGETSTART-STOPPED (saved|notebook)\b/.test(out)) return "SIGKILL";
   return signal ?? null;
 }

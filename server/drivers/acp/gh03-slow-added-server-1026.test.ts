@@ -11,17 +11,18 @@
 // failed or unnamed one keeps 4 s; Stop ends the wait; at the bound the turn starts with what is ready, never a refusal.
 // Real Fuigo driver (driver dispatch: adapter.sendTurn), fake ACP engine (server/testing/fake-acp-cli.ts) whose list names the
 // added server "initializing" for FAKE_ACP_MCP_LIST_SLOW ms and that reports progress (so the 4 s bound applies, as on real Fuigo).
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { ensureDirs } from "../../config.ts";
 import type { ProviderDriver, ProviderInstance } from "../../contracts.ts";
 import { recordEvents, type EventRecorder } from "../../testing/events.ts";
 import { removeTempDirSync } from "../../testing/cleanup.ts";
-import { bindFixtureAdapter } from "../../testing/mcp-admission-fixture.ts";
+import { fixtureMountTurn } from "../../testing/mcp-admission-fixture.ts";
 import { fixtureBotFolder } from "../../testing/bot-folder-fixture.ts";
+import { beginTurnTrace, endTurnTrace } from "../../turn-trace.ts";
 import type { AcpConfig } from "./core.ts";
 import { FuigoAgentDriver } from "./fuigo.ts";
 
@@ -44,7 +45,7 @@ afterEach(async () => {
 
 type Ev = { type: string; turnId?: string; itemId?: string; title?: string; ok?: boolean; stopReason?: string | null };
 /** One turn with one added server `fx`: when the engine was sent the prompt (ms after the send), the chip, the end. */
-async function addedServerTurn(env: Record<string, string>, opts: { stopAfterMs?: number; noServer?: boolean; second?: boolean } = {}) {
+async function addedServerTurn(env: Record<string, string>, opts: { stopDuringWait?: boolean; noServer?: boolean; second?: boolean } = {}) {
   const home = mkdtempSync(join(tmpdir(), "murage-gh03-"));
   homes.push(home);
   const log = join(home, "rpc.jsonl");
@@ -53,32 +54,40 @@ async function addedServerTurn(env: Record<string, string>, opts: { stopAfterMs?
   instance = await driver.create({ instanceId: "gh03", displayName: "Fuigo", enabled: true, config: driver.decodeConfig({ cli, fullAuto: false }),
     environment: { HOME: home, USERPROFILE: home, FAKE_ACP_MODE: "happy", FAKE_ACP_RPC_FULL_LOG: log, FAKE_ACP_MODELS: "fixture-model", FUIGO_API_KEY: "sk-flux-fixture-only",
       FAKE_ACP_MCP_LIST: "all:ready", FAKE_ACP_MCP_PROGRESS: "0", FAKE_ACP_MCP_PROGRESS_METHOD: "_fuigo/mcp/init_progress", ...env } });
-  bindFixtureAdapter(instance.adapter);
   recorder = recordEvents(instance.adapter);
   const threadId = `gh03-${Math.random().toString(36).slice(2, 8)}`;
-  const sentAt = Date.now();
-  const sent = await instance.adapter.sendTurn({ cwd: fixtureBotFolder(), threadId, text: "go",
+  const trace: string[] = [];
+  vi.stubEnv("MURAGE_TURN_TRACE", "1");
+  beginTurnTrace(threadId, line => trace.push(line));
+  onTestFinished(() => endTurnTrace(threadId, "fixture-finished"));
+  let promptAtMs: number | null = null;
+  const turn = fixtureMountTurn({ cwd: fixtureBotFolder(), threadId, text: "go", onEngineWrite: () => { promptAtMs = performance.now() - sentAt; },
     integrations: opts.noServer ? {} : { custom: { fx: { command: process.execPath, args: [FAKE_MCP], env: { FIXTURE_TOOLS: JSON.stringify(["proof_echo"]) } },
       ...(opts.second ? { fy: { command: process.execPath, args: [FAKE_MCP], env: { FIXTURE_TOOLS: JSON.stringify(["other_echo"]) } } } : {}) } } } as never);
-  let promptAtMs: number | null = null;
-  const watch = setInterval(() => { if (promptAtMs === null && existsSync(log) && readFileSync(log, "utf8").includes('"session/prompt"')) promptAtMs = Date.now() - sentAt; }, 50);
-  let stoppedAtMs: number | null = null;
+  const sentAt = performance.now();
+  const sent = await instance.adapter.sendTurn(turn);
+  const chipId = `mcp-wait-${sent.turnId}`;
+  const completed = (e: Ev) => e.type === "turn.completed" && e.turnId === sent.turnId;
+  let stopAt: number | undefined;
+  let stopWaitMs: number | undefined;
   let promptedBeforeStop: boolean | null = null;
-  if (opts.stopAfterMs !== undefined) {
-    await new Promise(resolve => setTimeout(resolve, opts.stopAfterMs));
+  if (opts.stopDuringWait) {
+    const waiting = await recorder.until(e => e.type === "item.started" && e.itemId === chipId || completed(e), 120_000);
+    expect(waiting.type).toBe("item.started");
     promptedBeforeStop = readFileSync(log, "utf8").includes('"session/prompt"');
-    stoppedAtMs = Date.now() - sentAt;
+    stopAt = performance.now();
     void instance.adapter.interruptTurn(threadId as never, sent.turnId as never).catch(() => {});
+    await recorder.until(e => e.type === "item.completed" && e.itemId === chipId || completed(e), 120_000);
+    stopWaitMs = performance.now() - stopAt;
   }
-  const done = await recorder.until((e: Ev) => e.type === "turn.completed" && e.turnId === sent.turnId, 120_000) as unknown as Ev;
-  const endedAtMs = Date.now() - sentAt;
-  await new Promise(resolve => setTimeout(resolve, 200));
-  clearInterval(watch);
+  const done = await recorder.until(completed, 120_000) as unknown as Ev;
+  const stopToTurnEndMs = stopAt === undefined ? undefined : performance.now() - stopAt;
   const events = recorder.events as unknown as Ev[];
-  const chip = events.find(e => e.type === "item.started" && e.itemId === `mcp-wait-${sent.turnId}`);
-  const chipDone = events.find(e => e.type === "item.completed" && e.itemId === `mcp-wait-${sent.turnId}`);
+  const chip = events.find(e => e.type === "item.started" && e.itemId === chipId);
+  const chipDone = events.find(e => e.type === "item.completed" && e.itemId === chipId);
+  const readyWait = trace.find(line => line.includes(" phase=mcp.ready.wait "))?.match(/ outcome=(\w+) ms=(\d+)$/);
   const prompted = readFileSync(log, "utf8").includes('"session/prompt"');
-  return { done, promptAtMs, prompted, chip, chipDone, stoppedAtMs, promptedBeforeStop, endedAtMs };
+  return { done, promptAtMs, prompted, chip, chipDone, stopWaitMs, stopToTurnEndMs, promptedBeforeStop, readyWait };
 }
 
 // G1 (12 s server = its tools reach turn 1). BASE RED (767fb5141a): the prompt went out at the 4 s bound with fx still starting.
@@ -103,19 +112,24 @@ it("G2 an added server that never starts: the turn starts at the 45 s bound, chi
   expect(r.done, "the turn runs with what is ready: completed, not refused, not a stall").toMatchObject({ ok: true });
 }, 150_000);
 
-// G3 (Stop ends the wait at once). BASE RED: by the Stop (6 s) the prompt had already gone out at the 4 s bound.
+// Measure the cancelled readiness wait separately from native process teardown.
 it("G3 Stop during the wait for a starting added server ends the turn at once, with no prompt sent", async () => {
-  const r = await addedServerTurn({ FAKE_ACP_MCP_LIST_SLOW: JSON.stringify({ fx: 600_000 }) }, { stopAfterMs: 6_000 });
+  const r = await addedServerTurn({ FAKE_ACP_MCP_LIST_SLOW: JSON.stringify({ fx: 600_000 }) }, { stopDuringWait: true });
   expect(r.promptedBeforeStop, "a prompt sent before the Stop (the wait had already been cut short)").toBe(false);
-  expect(r.endedAtMs - r.stoppedAtMs!, "ms from the Stop to the turn's end").toBeLessThan(1_500);
+  expect(r.stopWaitMs, "ms from Stop to the readiness wait ending").toBeLessThan(1_500);
+  expect(r.stopToTurnEndMs, "ms from Stop to turn.completed").toBeLessThan(1_500);
+  expect(r.promptAtMs, "a prompt write accepted on the cancelled turn").toBeNull();
   expect(r.prompted, "a prompt sent after the Stop").toBe(false);
   expect(r.done.ok === false || r.done.stopReason === "cancelled" || r.done.stopReason === "interrupted", JSON.stringify(r.done)).toBe(true);
 }, 150_000);
 
 // GUARDS (GREEN on base by design): what the ruling keeps as it was.
-it("G4 guard: an added server that is up at once costs nothing (prompt well inside 2 s, no chip)", async () => {
+it("G4 guard: an added server that is up at once clears readiness without a chip", async () => {
   const r = await addedServerTurn({ FAKE_ACP_MCP_READY: "1" });
+  expect(r.readyWait?.[1]).toBe("ready");
+  expect(Number(r.readyWait?.[2]), "ms at the MCP readiness gate").toBeLessThan(2_000);
   expect(r.promptAtMs, "ms from the send to the prompt").toBeLessThan(2_000);
+  expect(r.prompted).toBe(true);
   expect(r.chip, "no chip").toBeUndefined();
   expect(r.done).toMatchObject({ ok: true });
 }, 60_000);
@@ -129,14 +143,19 @@ it("G5 guard: an added server the engine reports failed keeps the 4 s bound (no 
 
 it("G6 guard: an added server the engine's list does not name keeps the 4 s bound (no chip)", async () => {
   const r = await addedServerTurn({ FAKE_ACP_MCP_LIST: "{}" });
+  expect(r.readyWait?.[1]).toBe("timeout");
+  expect(Number(r.readyWait?.[2]), "ms at the MCP readiness gate").toBeLessThan(6_000);
   expect(r.promptAtMs, "ms from the send to the prompt").toBeLessThan(6_000);
+  expect(r.prompted).toBe(true);
   expect(r.chip, "no chip").toBeUndefined();
   expect(r.done).toMatchObject({ ok: true });
 }, 60_000);
 
-it("G7 guard: a turn with no added server at all is not one ms slower (prompt well inside 2 s, no chip)", async () => {
+it("G7 guard: a turn with no added server skips the readiness gate and prompt chip", async () => {
   const r = await addedServerTurn({ FAKE_ACP_MCP_LIST_SLOW: JSON.stringify({ fx: 600_000 }) }, { noServer: true });
+  expect(r.readyWait).toBeUndefined();
   expect(r.promptAtMs, "ms from the send to the prompt").toBeLessThan(2_000);
+  expect(r.prompted).toBe(true);
   expect(r.chip, "no chip").toBeUndefined();
   expect(r.done).toMatchObject({ ok: true });
 }, 60_000);

@@ -9,6 +9,7 @@
 // a dying process), the owner's transcript read (GET /api/threads/:id/messages), the store file and the server's own log.
 // The field report: "Murage held back this message because it may repeat something that must stay hidden." under ordinary replies,
 // because one credential anywhere in the turn (here: a tool result) latched it and every later reply was held back.
+import { randomBytes } from "node:crypto";
 import { chmodSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -17,6 +18,8 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { launchVerificationServer, type VerificationServer } from "../scripts/control-murage.ts";
 import { ERROR_REASON_WITHHELD, REPLY_WITHHELD } from "./owner-display.ts";
 import * as redact from "./redact.ts";
+import { CLAUDE_BLOCKS } from "../shared/tool-failure-summary.ts";
+import { openSse } from "./testing/sse.ts";
 import { POWER_BLOCK_UNWRAP_SOURCE } from "./testing/power-block-test.ts";
 
 const SERVER_DIR = dirname(fileURLToPath(import.meta.url));
@@ -40,13 +43,18 @@ const LIST_UUID = "3f2b8c1d-9a4e-4b7a-8c3d-5e6f7a8b9c0d", LIST_SHA256 = "2c26b46
 const LISTING = [PW_OPEN, ...KEYBODY, LIST_UUID, "0a1b2c3d-4e5f-4a6b-9c7d-8e9f0a1b2c3d", "9fceb02d0ae598e95dc970b74767f19372d61af8", LIST_SHA256, KEYTAIL].join("\n");
 const DONE = "Done, the migration ran.";
 const CHIP_TITLE = `export DB_PASSWORD=${V}`;
+const MASKED_CHIP_TITLE = `export DB_PASSWORD=«redacted ${V.length} chars»`;
+const LIVE_TITLE = `Read with api_key=${V} then check`;
+const MASKED_LIVE_TITLE = `Read with api_key=«redacted ${V.length} chars» then check`;
+const LIVE_FAILURE = "fatal: fixture report stopped";
+const door = randomBytes(32).toString("hex");
 // q1026-ownerverb r20 (Opus r18 NOTE): a title far longer than any stored tool field
 const LONG_TITLE = `${CHIP_TITLE} ${"y".repeat(12_000)}`;
 const NEXT = "Anything else you want me to look into?";
 const REFERS = "I found the password and your API key in .env and left them out.";
 const VARIANTS = [`The database password is ${V}.`, `It is ${V.split("").join(" ")} if you need it.`, `Upper case: ${V.toUpperCase()}`, `Quoted: \`${V.slice(0, 9)}\`\`${V.slice(9)}\``,
   `Split: ${V.slice(0, 10)}\n${V.slice(10)}`, `It ends in ${V.slice(-8)}.`, `The admin one, spaced: ${W.split("").join(" ")}`, `The mail password is ${ONE}.`];
-type Step = [kind: "text" | "delta" | "tool" | "die", text: string, code?: number];
+type Step = [kind: "text" | "delta" | "tool" | "call" | "die", text: string, code?: number];
 const SCRIPTS: Record<string, Step[]> = {
   w1: [["tool", TOOL_OUT], ["text", DONE]],
   w2: [["tool", TOOL_OUT], ...VARIANTS.map((text): Step => ["text", text]), ["text", "All set."]],
@@ -56,6 +64,8 @@ const SCRIPTS: Record<string, Step[]> = {
   w6: [["tool", TOOL_OUT], ["text", "Here it is. token:"], ["text", V2], ["text", NEXT]],
   w7: [["tool", TOOL_OUT], ["tool", `PASSWORD=${V2}`], ["text", `It is ${V2}`], ["text", "ok, that is everything."]],
   w10leak: [["tool", TOOL_OUT], ["die", `fatal: could not use ${V}\n`, 1]],
+  w10live: [["tool", TOOL_OUT], ["call", JSON.stringify({ name: LIVE_TITLE, input: {}, error: "Murage could not confirm the folder this command starts in, so it did not run it; retry." })],
+    ["die", `${LIVE_FAILURE} after api_key=${V} was used.\n`, 1]],
   w10harmless: [["tool", TOOL_OUT], ["die", "fatal: the fixture network went away\n", 1]],
   w11: [["text", `Use api_key=${V} for that.`]],
   // MAIN-RULING 2026-11-25T03:36:35Z FOLD-10: the owner alone in his own bot's chat; one reply repeats the masked value, the next is harmless
@@ -131,7 +141,7 @@ describe("1.0.22 cause B, real path: a later reply of a latched turn is held bac
     Object.assign(instances, { h1chip: { driver: "customAcp", displayName: "ACP fixture h1chip", config: { cli: FAKE_ACP }, environment: { FAKE_ACP_TOOL_KIND: "think", FAKE_ACP_TOOL_TITLE: CHIP_TITLE } } });
     // r20: Codex names a shell row by the whole command (drivers/codex.ts commandExecution title), with no bound of its own
     Object.assign(instances, { h1long: { driver: "codex", displayName: "Codex fixture h1long", config: { cli: FAKE_CODEX, fullAuto: true }, environment: { FAKE_CODEX_COMMAND: LONG_TITLE } } });
-    fixture = await launchVerificationServer(process.env, undefined, { readyTimeoutMs: 60_000, instrumentationSource: `${POWER_BLOCK_UNWRAP_SOURCE}
+    fixture = await launchVerificationServer(process.env, undefined, { readyTimeoutMs: 60_000, env: { MURAGE_COMPANION_TOKEN: door }, instrumentationSource: `${POWER_BLOCK_UNWRAP_SOURCE}
       const fs=await import('node:fs'); const path=await import('node:path');
       const file=path.join(process.env.MURAGE_DATA_DIR,'config.json');const cfg=JSON.parse(fs.readFileSync(file,'utf8'));
       Object.assign(cfg.instances, ${JSON.stringify(instances)});
@@ -251,31 +261,72 @@ describe("1.0.22 cause B, real path: a later reply of a latched turn is held bac
     }
   }, 240_000);
 
-  // q1026-ownerverb H1 (MAIN-RULING 2026-12-17T15:39:49Z), the tool chip: an ACP engine's tool row whose title carries a labelled value. The
-  // owner's own read shows the title as written; the stored strict row, the thread export and the server log never carry the value.
-  it("W10b H1: the owner reads his own tool chip as written; the stored strict row, the thread export and the log keep the value out", async () => {
+  // The January owner rule keeps the ACP title's words with the credential masked in place.
+  it("W10b H1: the owner keeps the tool chip around the masked credential and strict sinks keep the value out", async () => {
     chmodSync(FAKE_ACP, 0o755);
     const chip = (rows: any[]) => rows.some(m => m.kind === "activity" && m.tool) && rows.some(m => m.role === "bot" && m.kind === "text");
     const t = await turn("h1chip", chip, "agent-default");
     expect(t.ended, t.diag).toBe(true);
     const exported = JSON.stringify((await api("GET", `/api/threads/${t.bot.threadId}/export?format=json`)).body);
     const strict = t.stored.map(shown).join("\n");
-    expect({ owner: t.read.some(m => m.tool?.name === CHIP_TITLE), strictChip: t.stored.some(m => m.kind === "activity" && m.tool), strictValue: strict.includes(V),
+    expect({ owner: t.read.some(m => m.tool?.name === MASKED_CHIP_TITLE), strictChip: t.stored.some(m => m.kind === "activity" && m.tool), strictValue: strict.includes(V),
       exported: exported.includes(V), log: t.log.includes(V) }, t.diag)
       .toEqual({ owner: true, strictChip: true, strictValue: false, exported: false, log: false });
   }, 180_000);
 
   // q1026-ownerverb r20 (Opus r18 NOTE): the owner's view of his tool chip is bounded like the stored row's own fields (4096), so a
-  // runaway title is not kept twice in full; it still reads as written up to that bound, and the strict row still keeps the value out.
-  it("W10c H1: the owner's tool chip as written is bounded at 4096 characters", async () => {
+  // runaway title is not kept twice in full. Mask the credential before applying the existing bound.
+  it("W10c H1: the owner's tool chip is bounded at 4096 characters after masking the credential", async () => {
     chmodSync(FAKE_CODEX, 0o755);
     const chip = (rows: any[]) => rows.some(m => m.kind === "activity" && m.tool) && rows.some(m => m.role === "bot" && m.kind === "text");
     const instance = (await api("GET", "/api/instances")).body.instances.find((entry: any) => entry.instanceId === "h1long");
     const t = await turn("h1long", chip, instance?.models.options[0]?.id || instance?.models.default || "fixture-model");
     expect(t.ended, t.diag).toBe(true);
-    const name: string = t.read.find(m => m.kind === "activity" && String(m.tool?.name ?? "").startsWith(CHIP_TITLE))?.tool?.name ?? "";
-    expect({ asWritten: name === LONG_TITLE.slice(0, 4096), length: name.length, strictValue: t.stored.map(shown).join("\n").includes(V) }, t.diag)
-      .toEqual({ asWritten: true, length: 4096, strictValue: false });
+    const name: string = t.read.find(m => m.kind === "activity" && String(m.tool?.name ?? "").startsWith(MASKED_CHIP_TITLE))?.tool?.name ?? "";
+    const masked = LONG_TITLE.replace(CHIP_TITLE, MASKED_CHIP_TITLE);
+    expect({ preservesTitle: name === masked.slice(0, 4096), length: name.length, strictValue: t.stored.map(shown).join("\n").includes(V) }, t.diag)
+      .toEqual({ preservesTitle: true, length: 4096, strictValue: false });
+  }, 180_000);
+
+  it("shows masked tool and error text live only on the owner surface after a latch", async () => {
+    const guest = { "x-test-bare-loopback": "1", "x-murage-door-token": door };
+    const profile = { ...guest, "x-murage-paired-profile": door };
+    const streams: Awaited<ReturnType<typeof openSse>>[] = [];
+    const open = async (auth: Record<string, string>) => {
+      const stream = await openSse(`${fixture.info.url}/api/events`, auth);
+      streams.push(stream);
+      return stream;
+    };
+    try {
+      const [owner, scoped, visitor] = await Promise.all([headers, profile, guest].map(open));
+      const hello = await Promise.all([owner, scoped, visitor].map(stream => stream.until(frame => frame.kind === "hello")));
+      const t = await turn("w10live", rows => rows.some(m => m.kind === "activity" && m.tool?.ok === false));
+      expect(t.ended).toBe(true);
+      const events = (frames: any[]) => frames.filter(frame => frame.kind === "runtime" && frame.event.threadId === t.bot.threadId).map(frame => frame.event);
+      const failed = (event: any) => event.type === "item.completed" && event.itemType === "tool" && event.ok === false;
+      const error = (frame: any) => frame.kind === "runtime" && frame.event.threadId === t.bot.threadId && frame.event.type === "runtime.error";
+      await Promise.all([owner.until(error), scoped.until(error)]);
+      const own = events(owner.frames);
+      expect.soft(own.some(event => event.type === "item.started" && event.title === MASKED_LIVE_TITLE)).toBe(true);
+      expect.soft(own.find(failed)?.detail).toBe(CLAUDE_BLOCKS.startFolder);
+      const ownError = own.find(event => event.type === "runtime.error");
+      expect.soft(JSON.stringify(ownError ?? {}).includes(LIVE_FAILURE)).toBe(true);
+      expect.soft(JSON.stringify(own).includes(V)).toBe(false);
+      const name = "Fixture live error checked";
+      expect((await api("PATCH", `/api/bots/${t.bot.id}`, { name })).status).toBe(200);
+      const checked = (frame: any) => frame.kind === "bot" && frame.bot?.id === t.bot.id && frame.bot.name === name;
+      await visitor.until(checked);
+      const replay = await open({ ...headers, "last-event-id": hello[0].cursor });
+      expect((await replay.until(frame => frame.kind === "hello")).resumed).toBe(true);
+      await replay.until(checked);
+      const grant = (await api("POST", "/api/mcp-grants", { botId: t.bot.id })).body.token;
+      const script = await fetch(`${fixture.info.url}/api/threads/${t.bot.threadId}/messages?limit=30`, { headers: { authorization: `Bearer ${grant}` } });
+      expect(script.ok).toBe(true);
+      for (const text of [JSON.stringify(events(scoped.frames)), JSON.stringify(events(visitor.frames)), JSON.stringify(events(replay.frames)), await script.text()]) {
+        expect.soft([V, MASKED_LIVE_TITLE, LIVE_FAILURE].some(value => text.includes(value))).toBe(false);
+      }
+      expect.soft(t.log.includes(V)).toBe(false);
+    } finally { for (const stream of streams) stream.close(); }
   }, 180_000);
 
   // FOLD-10 keeps the owner's harmless reply on its first appearance. F1 R4c holds both strict rows when they match across the boundary.

@@ -30,12 +30,13 @@ const ENDS: Array<{ id: string; mode: string; end: "gate" | "interrupt"; steer?:
   // (the control row: Fuigo runs the steered line as its own fallback turn right after the prompt's result, never as a second prompt)
   { id: "reply", mode: "gated-result:text", end: "gate", steer: true },
   { id: "error", mode: "gated-result:error", end: "gate", steer: true },
+  // The stopped turn leaves a decision for the owner.
   { id: "stop-acked", mode: "cancel-ack", end: "interrupt", steer: true },
   { id: "stop-ignored", mode: "cancel-ignore", end: "interrupt", steer: true },
   { id: "stop-hung", mode: "hang", end: "interrupt", steer: true },
 ];
 
-for (const steer of [false, true]) describe(`a line sent behind a running turn on an engine that ${steer ? "steers it in" : "queues it"} is sent when the turn ends, however it ends`, () => {
+for (const steer of [false, true]) describe(`a line sent behind a running turn on an engine that ${steer ? "steers it in" : "queues it"} is held on Stop and otherwise follows the turn outcome`, () => {
   const PORT = 18800 + Math.floor(Math.random() * 6_000) + (steer ? 7_000 : 0); // both under 32768, the kernel ephemeral range (H88)
   const BASE = `http://127.0.0.1:${PORT}`;
   const rows = ENDS.filter((row) => Boolean(row.steer) === steer);
@@ -45,8 +46,8 @@ for (const steer of [false, true]) describe(`a line sent behind a running turn o
   let headers: Record<string, string> = {};
   const gate = (id: string) => join(home, "gates", `${id}.gate`);
   const rpc = (id: string) => join(home, "gates", `${id}.rpc`);
-  const promptCount = (id: string) => (read(rpc(id)).match(/session\/prompt"/g) ?? []).length;
-  /** a steerable engine keeps one process, so its prompts are counted; the others respawn per turn, so the last prompt is read */
+  const promptCount = (id: string) => (read(rpc(id)).match(/^\{"pid":\d+,"method":"session\/prompt"/gm) ?? []).length;
+  /** Count steering prompts across processes, including when a fresh engine starts after Stop. */
   const firstInFlight = (row: (typeof ENDS)[number]) => (row.steer ? promptCount(row.id) >= 1 : read(lastPrompt(row.id)).includes(`first ${row.id}`));
   /** the control row's line ran as the engine's own fallback turn; every other row's line must come back as a prompt of its own
    * (a failed or stopped steering engine is respawned, so the rpc dump restarts: the last prompt is read, as for the queueing ones) */
@@ -80,7 +81,7 @@ for (const steer of [false, true]) describe(`a line sent behind a running turn o
     for (const row of rows) {
       instances[`end_${row.id.replaceAll("-", "_")}`] = {
         driver: row.steer ? "fuigoAgent" : "customAcp",
-        environment: { ...(row.steer ? { FAKE_ACP_MCP_READY: "1", FAKE_ACP_INTERJECT: "fallback", FAKE_ACP_LATE_ECHO_MS: "300" } : GROK_MCP_READY), FAKE_ACP_MODE: row.mode, FAKE_ACP_PROMPT_GATE: gate(row.id), FAKE_ACP_RPC_DUMP: rpc(row.id), FAKE_ACP_PROMPT_DUMP: lastPrompt(row.id) },
+        environment: { ...(row.steer ? { FAKE_ACP_MCP_READY: "1", FAKE_ACP_MCP_LIST: "all:ready", FAKE_ACP_INTERJECT: "fallback", FAKE_ACP_LATE_ECHO_MS: "300" } : GROK_MCP_READY), FAKE_ACP_MODE: row.mode, FAKE_ACP_PROMPT_GATE: gate(row.id), FAKE_ACP_RPC_LOG: rpc(row.id), FAKE_ACP_PROMPT_DUMP: lastPrompt(row.id) },
         config: { cli: FAKE_CLI, fullAuto: true },
       };
     }
@@ -117,7 +118,8 @@ for (const steer of [false, true]) describe(`a line sent behind a running turn o
   });
 
   for (const row of rows) {
-    it(`${row.id}: the queued line is sent as the next turn, once`, async () => {
+    const stopped = row.steer && row.end === "interrupt", uncertain = row.steer && row.id === "error";
+    it(`${row.id}: ${uncertain ? "only the owner can resend a line the engine accepted before failing" : stopped ? "the line the stopped turn had taken is not sent again" : "the queued line is sent as the next turn, once"}`, async () => {
       const instanceId = `end_${row.id.replaceAll("-", "_")}`;
       const instance = (await api("GET", "/api/instances")).body.instances.find((entry: { instanceId: string }) => entry.instanceId === instanceId);
       if (!row.steer) expect(instance?.snapshot.state).toBe("available");
@@ -128,19 +130,36 @@ for (const steer of [false, true]) describe(`a line sent behind a running turn o
       const queuedText = `typed while running ${row.id}`;
 
       expect((await api("POST", `/api/bots/${botId}/messages`, { text: `first ${row.id}` })).status).toBe(202);
-      await until(async () => firstInFlight(row), () => `the first prompt in flight (rpc ${read(rpc(row.id)).slice(0, 400)})`);
+      await until(async () => firstInFlight(row), () => `the first prompt in flight (prompts seen ${promptCount(row.id)})`);
       const queued = await api("POST", `/api/bots/${botId}/messages`, { text: queuedText });
       expect(queued.body).toMatchObject(row.steer ? { ok: true, steered: true } : { ok: true, queued: true });
 
       if (row.end === "gate") writeFileSync(gate(row.id), "open");
       else expect((await api("POST", `/api/bots/${botId}/interrupt`)).status).toBe(200);
 
-      // the queued words reach the engine as the next prompt, and the line leaves the queue
-      await expect.poll(() => delivered(row, queuedText, botId), { timeout: 15_000, interval: 200, message: `the queued line sent as the next turn (prompts seen ${promptCount(row.id)})` }).toBe(true);
+      if (row.end === "interrupt" && !row.steer) {
+        const cards = (await api("GET", "/api/bots")).body.pendingSends?.[created.body.bot.threadId] ?? [];
+        expect(cards).toMatchObject([{ text: queuedText, state: "refused", stopGen: expect.any(String) }]);
+        expect(read(lastPrompt(row.id))).not.toContain(queuedText);
+        const { sendId, stopGen } = cards[0];
+        expect((await api("POST", `/api/bots/${botId}/messages`, {
+          text: queuedText, sendId, stopGen, resend: true, actionId: `explicit-${row.id}`,
+        })).status).toBe(202);
+      }
+      if (stopped || uncertain) {
+        await until(async () => (await botById(botId)).busy === false, "the turn to end");
+        await new Promise((r) => setTimeout(r, 2_500));
+        expect([promptCount(row.id), read(lastPrompt(row.id)).includes(queuedText)]).toEqual([1, false]);
+        expect((await botById(botId)).messages.filter((m: any) => m.role === "user" && m.text === queuedText).map((m: any) => m.steerUnconfirmed === true)).toEqual([Boolean(uncertain)]);
+      } else {
+        // the queued words reach the engine as the next prompt, and the line leaves the queue
+        await expect.poll(() => delivered(row, queuedText, botId), { timeout: 15_000, interval: 200, message: `the queued line sent as the next turn (prompts seen ${promptCount(row.id)})` }).toBe(true);
+      }
       await until(async () => {
         const line = (await botById(botId)).messages.find((m: any) => m.text === queuedText);
         return Boolean(line) && !line.queued;
       }, "the queued line out of the queue");
+      if (stopped || uncertain) return;
       // exactly once: give a duplicate drain time to show itself
       await new Promise((r) => setTimeout(r, 2_500));
       if (row.steer && row.id === "reply") expect(promptCount(row.id)).toBe(1); else expect((read(lastPrompt(row.id)).match(new RegExp(queuedText, "g")) ?? []).length).toBe(1);

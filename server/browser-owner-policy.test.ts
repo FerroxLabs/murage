@@ -84,6 +84,7 @@ describe("the tier answers (DESIGN 3)", () => {
   it.each(door)("%s %s is the fresh door (%s)", (method, path, body, label) => { const answer = tier(method, path, body); expect(answer.tier, `${method} ${path}`).toBe("fresh-door"); expect(answer.label).toBe(label); });
 
   const refused: [string, string, unknown?][] = [
+    ["POST", "/api/spend/warnings", {}], ["PUT", "/api/spend/warnings", { enabled: false }], ["PUT", "/api/config", { limitWarnings: { enabled: false } }],
     ["PATCH", "/api/bots/b1", { noLimits: true }], ["PATCH", "/api/bots/b1", { permissionMode: "unlimited" }], ["PATCH", "/api/bots/b1", { computer: "local" }], ["PATCH", "/api/bots/b1", { name: "x", hostComputerConsent: "allowed" }],
     ["PATCH", "/api/bots/b1", { acknowledgeLocalAuto: true }], ["PATCH", "/api/bots/b1", { alwaysAllow: ["x"] }], ["PATCH", "/api/bots/b1/tasks/t1", { acknowledgeNoLimits: true }], ["POST", "/api/bots", { computer: "local" }],
     ["POST", "/api/bots/b1/always-allow", {}], ["POST", "/api/routines/r1/always-allow", {}], ["POST", "/api/bots/b1/permissions/refresh", {}], ["POST", "/api/bots/b1/tasks/t1/permissions/refresh", {}],
@@ -93,13 +94,13 @@ describe("the tier answers (DESIGN 3)", () => {
     ["POST", "/api/browser/linux-sandbox/enable", {}], ["POST", "/api/storage/attachments/remove", {}], ["POST", "/api/desktop/resource-ticket", {}], ["GET", "/api/desktop-secret"], ["GET", "/api/cli-candidates"], ["GET", "/api/teams/scout"],
     ["POST", "/api/bots/b1/browser", { action: "reclaim" }], ["POST", "/api/threads/t1/browser-setup/m1", { action: "accept" }], ["PATCH", "/api/bots/b1/browser-extension/mode", { mode: "full" }],
     ["POST", "/api/bots/b1/browser-extension/sites", { origin: "https://a.example", rule: "allow" }], ["POST", "/api/bots/b1/browser-extension/check", {}], ["POST", "/api/bots/b1/browser-extension/start-task", {}],
-    ["POST", "/api/browser-extension/clients", {}], ["POST", "/api/browser-extension/mcp", {}], ["GET", "/api/internal/memory/get"], ["POST", "/api/model-gateway/x/v1/responses", {}], ["GET", "/api/phones/self"],
+    ["POST", "/api/browser-extension/clients", {}], ["POST", "/api/browser-extension/setup", { action: "connect" }], ["POST", "/api/browser-extension/mcp", {}], ["GET", "/api/internal/memory/get"], ["POST", "/api/model-gateway/x/v1/responses", {}], ["GET", "/api/phones/self"],
     ["POST", "/api/phones/minted", {}], ["POST", "/api/media/bytes/x", {}], ["POST", "/api/not-a-route-anyone-listed", {}], ["POST", "/api/terms", {}], ["PUT", "/api/bots/b1/browser-extension/mode", { mode: "step" }],
   ];
   it.each(refused)("%s %s is refused", (method, path, body) => { expect(tier(method, path, body).tier, `${method} ${path}`).toBe("refused"); });
 
-  it.each(["/api/bots/b1", "/api/bots/b1/tasks/t1", "/api/groups/g1/tasks/t1"])("an engine revision keeps the existing decision on %s", path => {
-    const pick = { modelSelection: { instanceId: "fixture", model: "sample" }, ifEngineRev: 3 };
+  it.each([["/api/bots/b1", {}], ["/api/bots/b1/tasks/t1", {}], ["/api/bots/b1/tasks/t1", { shownThreadId: "t1" }], ["/api/groups/g1/tasks/t1", {}]])("an engine revision keeps the existing decision on %s %j", (path, shown) => {
+    const pick = { modelSelection: { instanceId: "fixture", model: "sample" }, ifEngineRev: 3, ...shown };
     expect(tier("PATCH", path, pick).tier).toBe("plain");
     expect(tier("PATCH", path, { ...pick, fullAccess: true })).toMatchObject({ tier: "code", label: "full_access" });
   });
@@ -280,8 +281,10 @@ const INVENTORY_NO_RULE = [
   "POST /api/restore-job/start",
   "POST /api/room-shares/a/decline",
   "POST /api/room-shares/a/share",
+  "POST /api/routines/a/desk",
   "POST /api/sentinel/issues",
   "POST /api/sentinel/summary",
+  "POST /api/settings/payer/choices",
   "POST /api/signal/probe",
   "POST /api/skills",
   "POST /api/skills/a",
@@ -337,7 +340,7 @@ const INVENTORY_NO_RULE = [
   "PUT /api/terms",
   "PUT /api/threads/a/browser-setup/a",
 ];
-const REFUSED_GET = /^\/api\/(?:internal|backup\/status|bedrock\/profiles|model-gateway|phones\/self|desktop|desktop-secret|cli-candidates|teams\/scout|browser\/linux-sandbox|browser-extension\/(?:mcp|clients)|bots\/[\w-]+\/browser-choice|bots\/[\w-]+\/browser-extension\/(?:check|start-task))(?:\/|$)/;
+const REFUSED_GET = /^\/api\/(?:internal|backup\/status|bedrock\/profiles|model-gateway|phones\/self|desktop|desktop-secret|cli-candidates|teams\/scout|browser\/linux-sandbox|browser-extension\/(?:mcp|clients|setup)|bots\/[\w-]+\/browser-choice|bots\/[\w-]+\/browser-extension\/(?:check|start-task))(?:\/|$)/;
 
 function requests() {
   const out: { method: string; sample: string; entry: NonNullable<ReturnType<typeof routePolicy>> }[] = [], seen = new Set<string>();

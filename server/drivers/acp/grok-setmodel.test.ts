@@ -289,14 +289,26 @@ describe("first Grok turn on a fresh grok process (fake grok, scoped GROK_HOME)"
     expect(r.pins).toMatchObject([{ outcome: "unlisted" }]);
   });
 
-  it("T5 a set_model that never answers is a timeout, not a refusal: fails at once, no wait, no chip, no model", async () => {
+  function stalledModelPin(threadId: string) {
     process.env.MURAGE_GROK_MODELS_WAIT_MS = "10000";
-    const r = await grokTurn("grok-setmodel-t5", { env: { FAKE_ACP_SET_MODEL_STALL: "1" } });
+    return grokTurn(threadId, { env: { FAKE_ACP_SET_MODEL_STALL: "1" } });
+  }
+
+  it("T5 an unanswered model pin ends the turn without waiting for the catalog", async () => {
+    const r = await stalledModelPin("grok-setmodel-t5");
     expect(r.completed).toMatchObject({ ok: false });
     expect(r.error).toContain("Grok could not switch to grok-4.7. Try again");
     expect(r.setModels).toEqual(["grok-4.7"]);
+    expect(r.setModelAnswers).toBe(0);
     expect(r.chips).toEqual([]);
     expect(r.model).toBeNull();
+    expect(r.prompted).toBe(false);
+    expect(r.pins).toMatchObject([{ outcome: "error", waitedMs: 0 }]);
+  });
+
+  it("T5 an unanswered model pin settles within the turn budget", { tags: ["perf-budget"] }, async () => {
+    const r = await stalledModelPin("grok-setmodel-t5-budget");
+    console.info(`[grok-model-pin] wall=${r.elapsedMs}ms`);
     expect(r.elapsedMs).toBeLessThan(9000);
   });
 

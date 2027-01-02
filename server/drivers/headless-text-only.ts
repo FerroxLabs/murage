@@ -1,4 +1,5 @@
 import { pinEngineAccount } from "../engine-account-env.ts";
+import { FLUX_CLAUDE_DEFAULTS } from "../flux-routing.ts";
 import { registerBusyloopPayloadSite, fluxRouteFor, registerBusyloopRequestSite } from "../../shared/flux-route.ts";
 import { plainMentions } from "./outsider-turn.ts";
 import { classifyBedrockName } from "../bedrock-env.ts";
@@ -18,17 +19,19 @@ import { oneShots } from "../engine-one-shots.ts";
 import { fluxCallHeaders, fuigoConfigOverlay } from "../flux-memory-headers.ts";
 import { writeFileSync } from "../counted-fs.ts";
 import { existsSync, readFileSync, lstatSync, statSync } from "node:fs";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { execFile } from "node:child_process";
 import { homedir, userInfo } from "node:os";
 import { PIP_JOB_REFUSAL, PipJobRefusedError } from "../memory/pip-job.ts";
 import { join, posix as posixPath, win32 as win32Path } from "node:path";
 import { captureMemoryUsage, reportMemoryUsage, journalMemoryRetry, type MemoryUsageReport } from "../memory/extract.ts";
 import { augmentedPath } from "../env-path.ts";
+import { ensureFuigoAgentId, fuigoOwnerHome } from "./acp/fuigo-agent-id.ts";
 import { awaitCliTreeStopped, cliJobRefused, spawnCli } from "../procs.ts";
 import { cloudTurnBot } from "../cloud-home/turn-process.ts";
 import { registerChild } from "../memory/pip-reaper.ts";
 import { MemorySendCommitFailed, type LearningGate } from "../memory/learning-send.ts";
+import { reportLearningInterruption } from "../memory/learning-pause.ts";
 import { MemorySendFenced } from "../memory/learning-send-fence.ts";
 import {
   FIRST_BYTE_MS, MAX_OUTPUT_BYTES, RUN_BOUND_MS, assertSupportedSchema, bindReflectionRoute, buildIsolationReport, buildReflectionEnv, createTempRoot, pinReflectionFuigoConfig,
@@ -282,6 +285,7 @@ async function runHeadlessCliNow(o: HeadlessRunOptions): Promise<TextOnlyTurnRes
     const observation = { parsed, homeNewFiles, cwdNewFiles, rootNewFiles, exited, outputSchema: o.outputSchema, history: o.history, overBytes, allowedRootNew: o.allowedRootNew, engine: o.engine, structuredTool: o.engine === "claude", ...(o.schemaInPrompt ? { schemaInPrompt: true } : {}) };
     const isolation = buildIsolationReport(observation);
     // A first byte that never arrived is a start-up delay, not a bad answer.
+    if (o.gate && bytes === 0) reportLearningInterruption(o.gate);
     let verdict: Verdict = timedOut && bytes === 0 && exited
       ? { state: "refused", reason: "transient", detail: "no-first-byte", counted: false }
       : gateRun(observation);
@@ -455,11 +459,12 @@ async function headlessAttempt(input: TextOnlyTurnInput, cfg: HeadlessEngineConf
     if (cfg.engine === "fuigo") {
       env.FUIGO_DEFAULT_MODEL = model;
       pinReflectionFuigoConfig(temp.home);
+      ensureFuigoAgentId(temp.home, fuigoOwnerHome());
     }
     // Flux Memory: a reflection is background work, so a Flux-routed child carries off/off
     // (PROPOSAL-v2 5.4, same overlay the engine's turns use).
     if (reflectionRoutesToFlux(input, cfg)) {
-      const overlay = fuigoConfigOverlay(fluxCallHeaders("pip-reflection", { overlay: true, usage: { botId: input.context.botId } }));
+      const overlay = fuigoConfigOverlay(fluxCallHeaders("pip-reflection", { model, overlay: true, usage: { botId: input.context.botId } }));
       if (cfg.engine === "fuigo") env.FUIGO_CONFIG = overlay; else env.GROK_CONFIG = overlay;
     }
   } catch (error) { removeTempRoot(cfg.tmpBase, temp.root); throw error; }
@@ -487,7 +492,8 @@ export function claudeAllowlistEnv(full: NodeJS.ProcessEnv, temp: TempRoot, maxO
     PATH: full.PATH ?? augmentedPath(), HOME: temp.root, CLAUDE_CONFIG_DIR: temp.home,
     CLAUDE_CODE_MAX_OUTPUT_TOKENS: String(maxOutputTokens), DISABLE_TELEMETRY: "1", DISABLE_AUTOUPDATER: "1",
   };
-  for (const key of CLAUDE_ENV_KEEP) if (typeof full[key] === "string" && full[key]) env[key] = full[key] as string;
+  const keep = fluxRouteFor(full.ANTHROPIC_BASE_URL).routed ? [...CLAUDE_ENV_KEEP, ...FLUX_CLAUDE_DEFAULTS, "CLAUDE_CODE_MAX_CONTEXT_TOKENS"] : CLAUDE_ENV_KEEP;
+  for (const key of keep) if (typeof full[key] === "string" && full[key]) env[key] = full[key] as string;
   if (loginNamespace !== null) env.CLAUDE_SECURESTORAGE_CONFIG_DIR = loginNamespace;
   // M9: a text-only run on a Bedrock engine keeps the Bedrock Set (the bound profile and its two AWS files) and the proxy, CA and model names, and so
   // never runs first-party. Its temp HOME hides the SSO token cache, so an SSO profile fails closed here as an expired sign-in, never on another account.
@@ -604,6 +610,29 @@ export function ownerCredmanFlag(full: NodeJS.ProcessEnv): boolean {
     catch { return false; }
   }
   return false;
+}
+
+let signInMemo: { stamp: string; account: string } | undefined;
+/** Which account the owner's own Claude is signed in to: changes at a sign-out, another account or organisation, or a move to or from a
+ *  Console key, and stays the same when the CLI only renews its login. The credentials file is looked for, never read; of the CLI's
+ *  settings file only the two account ids count, and whether it holds a key; what is kept is a digest. Never logged, never written. */
+export function ownerClaudeSignInMark(full: NodeJS.ProcessEnv, platform: NodeJS.Platform = process.platform): string {
+  const own = ownerDefaultClaudeDir(full, platform);
+  const login = existsSync(join(full.CLAUDE_SECURESTORAGE_CONFIG_DIR || full.CLAUDE_CONFIG_DIR || own, ".credentials.json"));
+  const beside = full.CLAUDE_CONFIG_DIR || join(own, "..");
+  for (const file of [join(full.CLAUDE_CONFIG_DIR || own, ".config.json"), join(beside, CLAUDE_GLOBAL_CONFIG)]) {
+    try {
+      const stat = statSync(file, { throwIfNoEntry: false });
+      if (!stat?.size) continue;
+      const stamp = `${file}\0${stat.mtimeMs}\0${stat.size}\0${stat.ino}`;
+      if (signInMemo?.stamp !== stamp) {
+        const saved = parseOwnerClaudeConfig(readFileSync(file, "utf8")) as { oauthAccount?: { accountUuid?: unknown; organizationUuid?: unknown }; primaryApiKey?: unknown } | null;
+        signInMemo = { stamp, account: createHash("sha256").update(JSON.stringify([saved?.oauthAccount?.accountUuid ?? null, saved?.oauthAccount?.organizationUuid ?? null, Boolean(saved?.primaryApiKey)])).digest("hex") };
+      }
+      return `${login}:${signInMemo.account}`;
+    } catch { return `${login}:unread`; }
+  }
+  return `${login}:none`;
 }
 
 /** The probes for one native-login text-only run: macOS asks the Keychain only in the default-store case; Windows reads the owner's flag. */

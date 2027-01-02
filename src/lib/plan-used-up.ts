@@ -11,7 +11,7 @@ import { payerOf } from "./provider-model-picker";
 import "./settings-copy";
 
 export interface PlanUsedUp { text: string; until: number | null }
-export async function planUsedUp(bot: string, selection: ModelSelection, instances: readonly InstanceInfo[], connections: readonly PublicProviderConnection[]): Promise<PlanUsedUp | undefined> {
+export async function planUsedUp(bot: { id: string }, selection: ModelSelection, instances: readonly InstanceInfo[], connections: readonly PublicProviderConnection[]): Promise<PlanUsedUp | undefined> {
   const report = await api("/api/plan-usage").catch(() => undefined) as { accounts?: unknown; serverNow?: unknown } | undefined;
   const engine = instances.find((instance) => instance.instanceId === selection.instanceId) as unknown as AccountEngine | undefined;
   const connection = connections.find((row) => row.id === selection.connectionId);

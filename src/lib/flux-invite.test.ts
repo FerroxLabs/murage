@@ -242,6 +242,8 @@ describe("nothing in the app is gated on a Flux key", () => {
     // The Models page's own row for Flux says "Not connected" or "Connected" and offers Connect (settings-page-2, 1.0.29).
     // It gates nothing: every other account row, and every engine, stands whatever this one says.
     "lib/settings-accounts.ts",
+    // Helpers (MAIN r1747) uses the saved state only to offer the Connected apps sidebar tip.
+    "components/HelperCard.tsx",
   ]);
 
   const sources = (): string[] => {

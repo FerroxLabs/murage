@@ -207,6 +207,30 @@ function BackupStep() {
   return createElement(FirstRunBackupsRow, { backup: useFirstRunBackupRun() });
 }
 
+it("reports the settled backup tool result on first run", async ({ onTestFinished }) => {
+  vi.useFakeTimers();
+  onTestFinished(installDOMHarness());
+  const prior = window.muragebox;
+  onTestFinished(() => { window.muragebox = prior; vi.useRealTimers(); });
+  const setup = { supported: false, firstRun: { eligible: false, completed: null, owed: true } } as const;
+  const status = vi.fn(async () => base({ ...setup, unavailable: "tool" }))
+    .mockResolvedValueOnce(base({ ...setup, checking: true }));
+  window.muragebox = { backupSchedule: { status, finishFirstRun: vi.fn() } } as unknown as typeof window.muragebox;
+  const { container } = mount(createElement(BackupStep));
+  await settle();
+  expect(container.querySelector('[role="alert"]')).toBeNull();
+  await act(async () => { await vi.runOnlyPendingTimersAsync(); });
+  expect(container.querySelector('[role="alert"]')?.textContent).toContain("Backups can't run on this computer yet");
+  expect(container.textContent).toContain("Keep backups off");
+  status.mockResolvedValue(base({ ...setup, checking: true }));
+  act(() => [...container.querySelectorAll("button")].find(button => button.textContent === "Try again")!.click());
+  await act(async () => { await vi.advanceTimersByTimeAsync(5 * 60_000); });
+  expect(container.querySelector('[role="alert"]')?.parentElement?.textContent ?? "").toMatch(/Backups can't run on this computer yet.*Try again.*Keep backups off/s);
+  const pending = mount(createElement(BackupStep));
+  await settle().then(pending.unmount);
+  expect(vi.getTimerCount()).toBe(0);
+});
+
 it.each(["fresh", "reopened"])("shows the scheduled first backup time on a %s setup", async (path) => {
   const restore = installDOMHarness();
   const h = host(1);

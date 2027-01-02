@@ -67,6 +67,8 @@
 .mp-section, .mp-key { display: flex; align-items: center; gap: 10px; width: 100%; padding: 0 4px 8px; text-align: start; font: 600 13px/18px var(--font-sans); }
 .mp-section b { display: flex; align-items: center; gap: 7px; flex: 1; font-weight: inherit; }
 .mp-section span, .mp-section > svg, .mp-key small, .mp-key svg { color: var(--color-ink-secondary); font: 400 12px/18px var(--font-sans); }
+.mp-section:has([data-flux-credit-left]) { flex-wrap: wrap; row-gap: 0; }
+.mp-section:has([data-flux-credit-left]) b { flex: 1 0 auto; max-width: 100%; }
 .mp-section[aria-expanded=false] { min-height: 40px; padding: 6px 10px 6px 12px; border-radius: 11px; background: var(--tile); }
 .mp-section[aria-expanded=true] span { display: none; }
 .mp-key { min-height: 36px; padding: 5px 12px 5px 10px; border-radius: 9px; font-weight: 500; }

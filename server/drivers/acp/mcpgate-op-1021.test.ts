@@ -79,7 +79,7 @@ describe("1.0.20 ctxrev cause 3: the mounted gate's list wait", () => {
     const records = await create({ mcpReadyNotification: "_fuigo/mcp_initialized" });
     const sent = await instance!.adapter.sendTurn(mounted(UNDECIDED));
     expect(await completion(records, sent.turnId)).toMatchObject({ ok: false, stopReason: "memory-refused" });
-    expect(refusalLines(records)).toHaveLength(1);
+    expect(records.events.filter(event => event.type === "runtime.error").map(event => event.message)).toEqual(["I stopped this turn because required tools are unavailable."]);
     expect(prompts()).toEqual([]);
     expect(listReads()).toBeGreaterThan(1);
   }, 60_000);

@@ -303,7 +303,7 @@ export function failedEngineAnswers(db:DatabaseSync):RecordRow[]{return db.prepa
 export const phoneLeaseKey=(id:string)=>'phone-lease:'+id;
 export function openPhoneLeases(db:DatabaseSync){
  return db.prepare("SELECT key,value FROM decision_continuations WHERE key GLOB 'phone-lease:*'").all()
-  .map(row=>({key:String(row.key),id:String(row.key).slice(phoneLeaseKey('').length),threadId:String(row.value)}));
+  .map(row=>({key:String(row.key),threadId:String(row.value)}));
 }
 export function waitingPhoneApprovals(db:DatabaseSync,label:string):string[]{
  return db.prepare(`SELECT r.id FROM approval_records r JOIN messages m ON m.thread_id=r.thread_id AND m.id=r.chat_message_id

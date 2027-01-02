@@ -26,6 +26,13 @@ afterAll(() => { vi.doUnmock("node:path"); vi.resetModules(); });
 
 interface Node { dir?: boolean; ctime: number }
 const win = nodePath.win32;
+it.each(["D:\\work\\t100", '"D:\\work\\t100"', ".\\t100"])("Windows session edit run as %s marks only the edited file", async command => {
+  const { outsideScanMarks } = await import("./outside-scan.ts");
+  const hooks = { cwd: "D:\\work", sessionEdits: new Set(["D:\\work\\t100"]), probe: () => null, lookupProgram: () => null };
+  expect(outsideScanMarks(command.replace("t100", "other"), hooks)).toEqual([]);
+  expect(outsideScanMarks(command, hooks)).toEqual(["interpreter"]);
+});
+
 /** A Windows disk in memory. A path is found only in a spelling Windows itself resolves: `/` and `\` both separate, names
  *  compare without case, and a path with no drive (`\w\a`) or a drive with no root (`C:a`) is NOT this disk's `C:\...`. */
 function winDisk(nodes: Record<string, Node>, broken: readonly string[] = []) {

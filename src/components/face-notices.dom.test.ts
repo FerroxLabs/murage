@@ -155,6 +155,9 @@ it.each([
     await act(async () => host.querySelector("button")!.click());
     const notice = host.querySelector('[role="status"]')?.textContent;
     expect(notice).toContain('the folder "Shared" you chose');
+    expect(notice).toContain('Files from this conversation stay in the folder "Shared" you chose.');
+    expect(notice).toContain("The engine's history for that folder also stays.");
+    expect(notice).not.toContain("will finish removing these");
     expect(notice).not.toContain("locked.txt");
     expect(notice).not.toContain("Everything else was deleted.");
   } finally {

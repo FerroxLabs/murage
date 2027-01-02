@@ -458,6 +458,9 @@ const cannotRun: Record<number, string> = {
   67: "Provider route branch: Grok needs thread identity and Fuigo needs routed scratch lifecycle; Cloud routes are rendered by the privileged launcher, not this desktop writer.",
   69: "Skill installation branch: requires workspace ownership and staged skill validation; use isolated skill service fixture.",
 };
+const cloudOnly: Record<number, string> = {
+  25: "Cloud credential store: only the Linux Cloud home runs it. It demands owner-only mode bits and a uid, which Windows does not have.",
+};
 const partialBranches: Record<number, string> = {
   55: "Flux connector failed-probe rollback requires a synthetic rejected probe; successful install/remove runs here without network.",
   19: "Windows actual-profile fallback uses node:os homedir rather than the supplied HOME/USERPROFILE; requires an isolated Windows account.",
@@ -505,8 +508,13 @@ for (const [index, source] of writerSources.entries()) {
       checkCoverageCase(representative, row.source);
     });
   }
+  if (process.platform === "win32" && cloudOnly[number]) {
+    it(`${source}: named reason on Windows`, () => { expect(cloudOnly[number]!.length).toBeGreaterThan(30); });
+    continue;
+  }
   const run = fixtures[number];
   if (!run) continue;
+  if (process.platform === "win32" && !rows.some(row => row.cases.some(item => item.platform === "win32"))) continue; // named above
   it.each(["default", "relocated"])(`${source}: real writer at %s isolated root`, async branch => {
     const fixture = fs.mkdtempSync(join(tmpdir(), "murage-credential-matrix-"));
     const data = join(fixture, branch === "default" ? "home/.murage" : "relocated data");

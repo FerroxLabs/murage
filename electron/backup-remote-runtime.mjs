@@ -1,4 +1,6 @@
-import {lstatSync,mkdirSync,realpathSync,rmSync,rmdirSync} from "node:fs";
+import {acquireDataDirLeaseForProcess} from "./data-dir-lease.mjs";
+import {sweepScratch} from "./backup-archive.mjs";
+import {readdirSync,lstatSync,mkdirSync,realpathSync,rmSync,rmdirSync} from "node:fs";
 import path from "node:path";
 import {restrictToOwner,restrictToOwnerAsync} from "./backup-windows-acl.mjs";
 import {samePath} from "../shared/path-identity.mjs";
@@ -59,11 +61,23 @@ export function ensureRemoteControlDirectory(control){
  for(const directory of [parent,control]){makeDirectory(directory);const stat=lstatSync(directory);if(!stat.isDirectory()||stat.isSymbolicLink()||!owned(stat)||!privateMode(stat)||!canonical(directory))throw Error("BACKUP_REMOTE_REVIEW_REQUIRED");}
  return control;
 }
+let preparedWorkDirectory;
 export function remoteWorkDirectory(control,remoteRef,revision,platform){
  if(!/^[A-Za-z0-9][A-Za-z0-9_-]{0,119}$/.test(remoteRef)||!Number.isSafeInteger(revision)||revision<0)throw Error("BACKUP_REMOTE_REVIEW_REQUIRED");
  const inspect=directory=>{const stat=lstatSync(directory);if(!stat.isDirectory()||stat.isSymbolicLink()||!owned(stat)||!privateMode(stat)||!canonical(directory))throw Error("BACKUP_REMOTE_REVIEW_REQUIRED");};
  ensureRemoteControlDirectory(control);inspect(control);let directory=control;
  for(const segment of ["remote",remoteRef,String(revision)]){directory=path.join(directory,segment);makeDirectory(directory,{restrict:segment==="remote",platform});inspect(directory);}
+ // A password or destination change starts a new revision. No prior revision can resume.
+ if(directory!==preparedWorkDirectory){
+  const parent=path.dirname(directory);
+  for(const entry of readdirSync(parent,{withFileTypes:true})){
+   if(!entry.isDirectory()||!/^\d+$/.test(entry.name)||Number(entry.name)>=revision)continue;
+   const prior=path.join(parent,entry.name);inspect(prior);
+   const lease=acquireDataDirLeaseForProcess(prior);
+   try{sweepScratch(prior);}finally{lease.release();}
+  }
+  preparedWorkDirectory=directory;
+ }
  return directory;
 }
 /** The owner-only "remote" folder itself, for SSH material on Windows: one

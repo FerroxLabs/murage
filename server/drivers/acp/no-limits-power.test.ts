@@ -19,13 +19,13 @@ afterEach(async () => {
   vi.restoreAllMocks();
   if (scratch) await removeTempDir(scratch); scratch = undefined;
 });
-it("E2 ACP engines launch No limits after a failed macOS power profile", async () => {
+it("E2 ACP No limits launches with the host's power protection", async () => {
   ensureDirs(); scratch = mkdtempSync(join(tmpdir(), "acp-no-limits-power-"));
   const wrapper = join(scratch, "fake-seatbelt");
   writeFileSync(wrapper, '#!/bin/sh\necho "sandbox-exec: profile rejected" >&2\nexit 65\n'); chmodSync(wrapper, 0o755);
   const cli = join(process.cwd(), "server/testing/fake-acp-cli.ts"); chmodSync(cli, 0o755);
   Object.assign(hostPowerDeps, { platform: () => "darwin", sandboxExec: wrapper });
-  hostPowerProbeDeps.runSync = () => ({ code: 65, stderr: "profile rejected" });
+  const probe = vi.spyOn(hostPowerProbeDeps, "runSync").mockReturnValue({ code: 65, stderr: "profile rejected" });
   (globalThis as Record<symbol, unknown>)[HOST_POWER_TEST_UNWRAPPED] = false;
   const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
   instance = await GeminiAgentDriver.create({ instanceId: "acp-power", displayName: "Gemini", enabled: true,
@@ -36,7 +36,14 @@ it("E2 ACP engines launch No limits after a failed macOS power profile", async (
       const sent = await instance.adapter.sendTurn({ threadId, text: "fixture", cwd: scratch, stopLine: true, noLimits: true });
       expect(await recorder.until(e => e.type === "turn.completed" && e.turnId === sent.turnId)).toMatchObject({ ok: true });
     }
-    expect(warn.mock.calls.filter(([line]) => String(line).includes("No limits session"))).toHaveLength(1);
+    const fallbacks = warn.mock.calls.filter(([line]) => String(line).includes("No limits session"));
+    if (process.platform === "win32") {
+      expect(probe).not.toHaveBeenCalled();
+      expect(fallbacks).toEqual([]);
+    } else {
+      expect(probe).toHaveBeenCalled();
+      expect(fallbacks).toHaveLength(1);
+    }
   } finally { recorder.stop(); }
 });
 useOutsideStoreFixture();

@@ -39,12 +39,17 @@ posixOnly("memory off: a paraphrase of a memory-derived reply follows its source
     try { return handle.prepare(sql).all(...params) as T[]; } finally { handle.close(); }
   };
   const pendingJobs = (threadId: string) => Number(query<{ n: number }>("SELECT count(*) AS n FROM memory_jobs j JOIN memory_sources s ON s.id=j.source_id WHERE s.thread_id=? AND j.status NOT IN ('complete','cancelled','failed')", threadId)[0]!.n);
-  const turn = async (bot: { id: string; threadId: string }, text: string) => {
+  const turn = async (bot: { id: string; threadId: string }, text: string, off = false) => {
     const answered = (await replies(bot.threadId)).length;
     expect((await api("POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text })).status).toBeLessThan(300);
     await expect.poll(async () => (await replies(bot.threadId)).length, { timeout: 20000 }).toBe(answered + 1);
-    await expect.poll(() => pendingJobs(bot.threadId), { timeout: 30000 }).toBe(0);
-    return (await replies(bot.threadId)).at(-1) as { id: string; text: string };
+    await expect.poll(async () => (await api("GET", "/api/bots?messages=0")).body.bots.find((row: { id: string }) => row.id === bot.id)?.busy, { timeout: 30000 }).toBe(false);
+    if (!off) await expect.poll(() => pendingJobs(bot.threadId), { timeout: 30000 }).toBe(0);
+    const reply = (await replies(bot.threadId)).at(-1) as { id: string; text: string };
+    if (off) {
+      expect(query("SELECT id FROM memory_sources WHERE thread_id=? AND message_id=?", bot.threadId, reply.id)).toEqual([]);
+    }
+    return reply;
   };
   const dump = () => JSON.parse(readFileSync(join(fixture.info.dataDir, "claude-dump.json"), "utf8")) as { argv: string[]; prompt: unknown };
 
@@ -61,7 +66,7 @@ posixOnly("memory off: a paraphrase of a memory-derived reply follows its source
     expect(given.length).toBeGreaterThan(0);
     expect((await api("POST", "/api/memory/action", { action: "configure", mode: "off" })).status).toBe(200);
     // memory off: the turn is shown X' (still allowed) and paraphrases it
-    const y = await turn(bot, "say that again in other words");
+    const y = await turn(bot, "say that again in other words", true);
     expect(y.text).toContain("PARAPHRASE-Y");
     expect(JSON.stringify(dump().prompt)).toContain("X-PRIME");
     // Y rests on X' (1.0.2: the write-time line row carries it; root sets are frozen and no longer written). The withholding of Y and the
@@ -72,7 +77,7 @@ posixOnly("memory off: a paraphrase of a memory-derived reply follows its source
     expect(ySession).toBeTruthy();
     // X is revoked with memory still off
     for (const id of given) expect((await api("POST", "/api/memory/action", { action: "forget", kind: "source", id })).status).toBe(200);
-    const next = await turn(bot, "what colour is the gate");
+    const next = await turn(bot, "what colour is the gate", true);
     expect(next.text).toContain("FOURTH");
     const prompt = JSON.stringify(dump().prompt);
     // the paraphrase and its source are withheld from the next turn's replay

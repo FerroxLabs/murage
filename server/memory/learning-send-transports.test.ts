@@ -40,22 +40,6 @@ function settledCleanly() {
   const other = new DatabaseSync(join(DATA_DIR, "messages.db"));
   try { other.exec("PRAGMA busy_timeout=0"); other.exec("BEGIN IMMEDIATE; COMMIT"); } finally { other.close(); }
 }
-/** Runs `call` N times on fresh gates; each must release exactly once. Logs and bounds the hold p50/p99 for this transport. */
-async function holds(transport: string, call: (g: LearningGate) => Promise<unknown>) {
-  for (let i = 0; i < N; i++) {
-    const g = gate();
-    await call(g);
-    expect(g.released).toBe(1);
-  }
-  settledCleanly();
-  // each call above released once, so the last N samples are this transport's
-  const samples = [...learningSendHoldSamples()].slice(-N).sort((a, b) => a - b);
-  expect(samples.length).toBe(N);
-  const at = (q: number) => samples[Math.min(samples.length - 1, Math.ceil(samples.length * q) - 1)]!;
-  console.info(`[learning-send-hold] transport=${transport} n=${samples.length} p50=${at(0.5).toFixed(3)}ms p99=${at(0.99).toFixed(3)}ms max=${samples.at(-1)!.toFixed(3)}ms`);
-  expect(at(0.99)).toBeLessThan(50);
-}
-
 let server: Server, base = "";
 const hits: string[] = [];
 beforeAll(async () => {
@@ -74,23 +58,44 @@ beforeAll(async () => {
 });
 afterAll(async () => { await new Promise(resolve => server.close(resolve)); });
 
-describe("T5b and T18e per transport", () => {
+function transportCases(checkBudget: boolean) {
+  async function holds(transport: string, call: (g: LearningGate) => Promise<unknown>) {
+    for (let i = 0; i < N; i++) {
+      const g = gate();
+      await call(g);
+      expect(g.released).toBe(1);
+      expect(database().isTransaction).toBe(false);
+    }
+    settledCleanly();
+    if (!checkBudget) return;
+    // Each call released once, so the last N samples are this transport's.
+    const samples = [...learningSendHoldSamples()].slice(-N).sort((a, b) => a - b);
+    expect(samples.length).toBe(N);
+    const at = (q: number) => samples[Math.min(samples.length - 1, Math.ceil(samples.length * q) - 1)]!;
+    console.info(`[learning-send-hold] transport=${transport} n=${samples.length} p50=${at(0.5).toFixed(3)}ms p99=${at(0.99).toFixed(3)}ms max=${samples.at(-1)!.toFixed(3)}ms`);
+    expect(at(0.99)).toBeLessThan(50);
+  }
+
   it("HTTP extraction (requestMemoryTransport's fetch)", async () => {
     const sent = hits.length;
     await holds("http-extraction", g => requestMemoryExtraction({ url: base, apiKey: "k", model: "m" }, "zqtransport the owner prefers tea", 100, signal(), undefined, g));
     expect(hits.length - sent).toBe(N);
   });
   it("HTTP grounding (pin or fallback reach this same fetch)", async () => {
+    const sent = hits.length;
     await holds("http-grounding", g => requestMemoryGrounding({ url: base, apiKey: "k", model: "m" },
       { text: "The owner prefers tea.", quote: "prefers tea", claimType: "owner-statement", speaker: "owner", outcome: "sent" }, 64, signal(), g));
+    expect(hits.length - sent).toBe(N);
   });
   it("PIP HTTP (http-text-only's aliased fetch)", async () => {
+    const sent = hits.length;
     const turn = (g: LearningGate): TextOnlyTurnInput => ({ cwd: fixtureBotFolder(),
       system: fixedPrompt("SYS"), text: "USER", model: "m", signal: signal(), maxOutputTokens: 100, maxOutputBytes: 12 * 1024,
       outputSchema: { type: "object", required: ["ok"], properties: { ok: { type: "boolean" } }, additionalProperties: false },
       context: { botId: "b", runId: randomUUID(), family: "lived", attempt: 1 }, transport: { fence: () => "none", gate: g },
     } as TextOnlyTurnInput);
     await holds("pip-http", async g => { const r = await httpTextOnlyTurn(turn(g), { baseUrl: base, apiKey: "k", buildBody: (model, messages) => ({ model, messages }) }); expect(r.verdict.state).toBe("validated"); });
+    expect(hits.length - sent).toBe(N);
   });
   it("the hook form: Codex, ACP and Claude admit through beforeSubmit right before the write", async () => {
     const listeners = new Set<(event: RuntimeEvent) => void>();
@@ -149,7 +154,10 @@ describe("T5b and T18e per transport", () => {
       await holds("pip-headless-claude-stdin", async g => { const r = await claudeTextOnlyTurn(turn(g), cfg); expect(r.verdict.state).toBe("validated"); });
     } finally { removeTempDirSync(dir); }
   }, 300_000);
-});
+}
+
+describe("T5b learning gate releases per transport", () => transportCases(false));
+describe("T18e learning gate hold budget per transport", { tags: ["perf-budget"] }, () => transportCases(true));
 
 describe("no gate, no send (r6 section 0/4, MurageMain ruling 1)", () => {
   it("each HTTP transport refuses a call without a gate and nothing reaches the server", async () => {

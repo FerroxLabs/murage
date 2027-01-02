@@ -53,14 +53,14 @@ async function delegate(from: Bot, held: { token: string; threadId: string }, to
 }
 
 posixOnly("the Forget fence, ONE-BUILD scope (ARB-FENCE6 items 1 and 3)", () => {
-  it("W2-DELEG a hand-off waiting on a busy teammate when the sender's Forget commits never carries the words: no prompt, no mirror row, a word-free receipt, no Send again; the clean sibling runs once", async () => {
+  it.each([" ", "\\n", ": the list\\n\\n"])("W2-DELEG a hand-off waiting on a busy teammate when the sender's Forget commits never carries the words: no prompt, no mirror row, a word-free receipt, no Send again; the clean sibling runs once (%#)", async separator => {
     const word = "Thrandlecombe";
     const mate = await lf.newBot("Fence7 mate"), lead = await lf.newBot("Fence7 lead");
     await lf.holdTurn(mate, "Fixture: sort the crates", "fence7-w2-mate-start");
     const mateTurn = lf.liveTurnId()!;
     const from = lf.dump(mate.threadId).length;
     const held = await heldWithToken(lead, "Fixture: plan the week", "fence7-w2-lead-start", [mateTurn]);
-    const asked = await delegate(lead, held, mate, `Fixture: ask ${word} about the barn roof`);
+    const asked = await delegate(lead, held, mate, `Fixture: ask${separator}${word} about the barn roof`);
     const clean = await delegate(lead, held, mate, "Fixture: count the clean barrels");
     await release(lead, held.turnId);
     await expect.poll(() => handoffRows(lead.threadId).length, { timeout: 15_000 }).toBe(2);
@@ -72,7 +72,7 @@ posixOnly("the Forget fence, ONE-BUILD scope (ARB-FENCE6 items 1 and 3)", () => 
     await sleep(3_000);
     const mine = receipts().filter(receipt => receipt.sourceThreadId === lead.threadId);
     const result = {
-      forgot: forgot.status, asked, clean, rowsAfterForget, receipts: mine, rowsLeft: handoffRows(lead.threadId),
+      forgot: forgot.status, left: (forgot.left ?? []).includes("messages"), asked, clean, rowsAfterForget, receipts: mine, rowsLeft: handoffRows(lead.threadId),
       engineWord: engineHas(mate, from, word), engineHeldLine: engineHas(mate, from, "about the barn roof"), engineClean: engineHas(mate, from, "count the clean barrels"),
       mirror: rowsElsewhere(word, lead.threadId), dump: lf.dump(mate.threadId).slice(from).map(row => row.text.slice(-160)),
     };
@@ -80,13 +80,15 @@ posixOnly("the Forget fence, ONE-BUILD scope (ARB-FENCE6 items 1 and 3)", () => 
     expect({ forgot: result.forgot, queued: [asked.queued, clean.queued] }, "setup: both hand-offs queued and the Forget ran").toEqual({ forgot: 200, queued: [true, true] });
     expect({
       engineWord: result.engineWord, engineHeldLine: result.engineHeldLine, engineClean: result.engineClean, mirror: result.mirror,
-      // the waiting row itself keeps no word on disk once the Forget committed (pending_delegations.item, the place's scrub)
+      // the waiting row itself keeps no word on disk once the Forget committed (pending_delegations.item, the place's scrub); one the
+      // Forget cannot tell from a folder name stays as it was, held, and the answer says messages are left (MAIN r1712)
+      left: result.left,
       storedWords: rowsAfterForget.filter(row => row.words).length,
       receiptWords: mine.filter(receipt => JSON.stringify(receipt).includes(word)).length,
       // the held one is closed (a receipt, no row left): never held for the owner's Send again
       heldRows: result.rowsLeft.filter(row => row.phase === "started" && row.started_at === null).length,
       closed: mine.filter(receipt => receipt.status === "cancelled").length,
-    }).toEqual({ engineWord: 0, engineHeldLine: 0, engineClean: 1, mirror: [], storedWords: 0, receiptWords: 0, heldRows: 0, closed: 1 });
+    }).toEqual({ engineWord: 0, engineHeldLine: 0, engineClean: 1, mirror: [], left: separator !== " ", storedWords: separator === " " ? 0 : 1, receiptWords: 0, heldRows: 0, closed: 1 });
   }, 240_000);
 
   // W2-APPROVAL runs in forgetfence-deleg8-1026.test.ts (Astra fencebuild7 item 4, MC63 cl-fencebuild8): this fixture never presents the contact
@@ -115,6 +117,13 @@ posixOnly("the Forget fence, ONE-BUILD scope (ARB-FENCE6 items 1 and 3)", () => 
     const done = await resendThenClaim("Fence7 resend held", `Fixture: send ${word} the invoice`, [word]);
     expect({ forgot: done.forgot.status, messages: (done.forgot.messages ?? 0) > 0, resendOf: typeof done.resendOf?.messageId }, "setup: the Forget recorded the line").toEqual({ forgot: 200, messages: true, resendOf: "string" });
     expect({ claim: done.claim, sent: done.sendsAfter - done.sendsBefore }).toEqual({ claim: [200, { claimed: false }], sent: 0 });
+  }, 180_000);
+
+  it("W4-D7 pasted message", async () => {
+    const done = await resendThenClaim("Fence7 pasted", 'Fixture: {"place":"Visit\\nBrookmere"}', ["Brookmere"]);
+    expect(done.forgot.status).toBe(200);
+    expect(done.claim).toEqual([200, { claimed: false }]);
+    expect(done.forgot.messages).toBeGreaterThan(0);
   }, 180_000);
 
   it("W4-CLEAN control: a Forget that does not touch the line leaves Send again claimable once", async () => {

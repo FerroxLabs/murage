@@ -1,3 +1,4 @@
+import { ChevronRight, ListChecks } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Switch } from "./SettingsPrimitives";
 import { api } from "@/state/store";
@@ -10,11 +11,12 @@ import type { LocaleKey } from "@/locales";
 /** D25-V3: the owner's offer to give this bot its creator's connected apps (server/bot-access.ts copyFromView). */
 export type CopyFromView = { creatorId:string; creatorName:string; replaces:boolean }
  & ({ available:false; reason:"unavailable"|"nothing" } | { available:true; sourceDigest:string; unrestricted:boolean; allowWrites:boolean; grants:AccessGrant[]; noLimits:boolean; draftOnly:boolean });
-export interface AccessView { enabled:boolean; policy:ConnectedAppAccess; catalog:{toolkit:string;tool:string;label:string;writes:boolean}[]; accounts:{toolkit:string;accountId:string;label?:string}[]; pending:PendingPermissionStatus[]; copyFrom?:CopyFromView }
+export interface AccessView { enabled:boolean; policy:ConnectedAppAccess; catalog:{toolkit:string;tool:string;label:string;writes:boolean}[]; accounts:{toolkit:string;accountId:string;label?:string}[]; pending:PendingPermissionStatus[]; copyFrom?:CopyFromView; connectedAppCount?:number }
 /** The last answer per bot. The card paints from it at once on the next open and refreshes behind it,
  * so a slow connected-apps service never leaves a blank or loading card once one answer exists. */
 const views = rememberedViews<AccessView>();
 export const accessViews = views;
+export const BOT_ACCESS_CHANGED = "murage:bot-access-changed";
 const APP_NAMES:Record<string,string>={gmail:"Gmail",slack:"Slack",googlecalendar:"Google Calendar"};
 /** English for the access.copyFrom.* ids (section 7 of the D25-V3 design); L-COPY moves them into the catalog. */
 export const COPY_FROM={
@@ -75,7 +77,7 @@ export function BotAccessSettings({botId}:{botId:string}) {
  const [view,setView]=useState<AccessView|null>(()=>views.get(botId)),[open,setOpen]=useState(false),[error,setError]=useState<string|null>(null),[busy,setBusy]=useState(false);
  const [mode,setMode]=useState<"unrestricted"|"restricted">("restricted"),[writes,setWrites]=useState(false),[grants,setGrants]=useState<AccessGrant[]>([]);
  const [accountId,setAccountId]=useState(""),[given,setGiven]=useState(false);const gate=useRef(false);const url=`/api/bots/${encodeURIComponent(botId)}/access`;
- const apply=(next:AccessView)=>{views.set(botId,next);setView(next);setMode(next.policy.mode);setWrites(next.policy.allowWrites);setGrants(next.policy.grants);};
+ const apply=(next:AccessView)=>{window.dispatchEvent(new CustomEvent(BOT_ACCESS_CHANGED,{detail:botId}));views.set(botId,next);setView(next);setMode(next.policy.mode);setWrites(next.policy.allowWrites);setGrants(next.policy.grants);};
  useEffect(()=>{let active=true;setView(views.get(botId));void views.open(botId,()=>api(url),next=>{if(active){setView(next);setMode(next.policy.mode);setWrites(next.policy.allowWrites);setGrants(next.policy.grants);}},()=>setError("Could not load app access. Try again."),()=>active);return()=>{active=false;};},[url]);
  const refresh=async()=>{setError(null);try{apply(await api(url));}catch{setError("Could not load app access. Try again.");}};
  const save=async(body:object)=>{if(gate.current||!view)return;gate.current=true;setBusy(true);setError(null);try{apply(await api(url,{method:"PUT",body:JSON.stringify({...body,revision:view.policy.revision})}));}catch(e){setError(e instanceof Error?e.message:"Could not save access. Refresh and try again.");}finally{gate.current=false;setBusy(false);}};
@@ -85,7 +87,11 @@ export function BotAccessSettings({botId}:{botId:string}) {
  const toggle=(tool:string)=>{if(!account)return;setGrants(current=>{const row=current.find(item=>item.accountId===account.accountId&&item.toolkit===account.toolkit);const tools=row?.tools.includes(tool)?row.tools.filter(item=>item!==tool):[...(row?.tools??[]),tool];return [...current.filter(item=>item!==row),...(tools.length?[{toolkit:account.toolkit,accountId:account.accountId,tools}]:[])];});};
  const failure=<div role="alert" className="mt-2 text-[12px] text-danger">{error} <button type="button" onClick={()=>void refresh()} className="underline">Refresh</button></div>;
  return <div className="rounded-xl bg-card p-4">
-  <button type="button" onClick={()=>setOpen(value=>!value)} aria-expanded={open} className="w-full text-left text-[14px] font-medium text-ink">App access and approvals</button>
+  <button type="button" onClick={()=>setOpen(value=>!value)} aria-expanded={open} className="w-full text-left text-[14px] font-medium text-ink">
+    <ListChecks aria-hidden="true" size={18} className="bc-icon hidden" />
+    App access and approvals
+    <ChevronRight aria-hidden="true" size={16} className="bc-next hidden" />
+  </button>
   <p className="mt-1 text-[12px] text-ink-secondary">{view?view.pending.length?`${view.pending.length} waiting for your review`:view.copyFrom?.available&&!view.enabled?COPY_FROM.offer(view.copyFrom.creatorName):"No pending approvals":"Loading permission status…"}</p>
   {error&&!(open&&view)&&failure}
   {open&&view&&<div className="mt-3 space-y-3 text-[12px] text-ink-secondary">

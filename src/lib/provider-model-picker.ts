@@ -2,12 +2,12 @@
 // Apache-2.0): scoped identity, honest metadata and bounded grouped discovery.
 import type { KnownConnection, PublicProviderConnection, ProviderModel } from "../../shared/provider-connections.ts";
 import { providerEngineProtocol } from "../../shared/provider-engine.ts";
-import { LOCAL_DETECTION_TARGETS, LOCAL_SERVER_KIND_LABELS, isOllamaCloudModel, localEngineSupport, localPickerModel } from "../../shared/local-models.ts";
+import { canRecommendModel, LOCAL_DETECTION_TARGETS, LOCAL_SERVER_KIND_LABELS, isOllamaCloudModel, localEngineSupport, localPickerModel } from "../../shared/local-models.ts";
 import { resolveModelLabel } from "../../shared/model-label.ts";
 import { FLUX_SHIPPED_MODELS, FLUX_TIER_IDS, fluxModelId, isRetiredFluxModel } from "../../shared/flux-models.ts";
 import { fillModelMetadata, providerHint } from "./model-metadata.ts";
 export interface PickerSelection { instanceId: string; model: string; connectionId?: string }
-export interface PickerEngine { instanceId: string; driverKind: string; displayName: string; enabled?: boolean; snapshot: {state: "available"|"unavailable"; authenticated?: boolean}; models: {default:string;otherService?:"all"|string[];options:Array<{id:string;label:string;custom?:boolean;provider?:string;contextWindow?:number;pricing?:ProviderModel["pricing"];localServer?:string;localTools?:"pass"|"partial"|"failed";localPlace?:"here"|"elsewhere"}>} }
+export interface PickerEngine { instanceId: string; driverKind: string; displayName: string; enabled?: boolean; snapshot: {state: "available"|"unavailable"; authenticated?: boolean}; models: {default:string;otherService?:"all"|string[];options:Array<{id:string;selectionId?:string;label:string;custom?:boolean;provider?:string;contextWindow?:number;pricing?:ProviderModel["pricing"];localServer?:string;localTools?:"pass"|"partial"|"failed";localPlace?:"here"|"elsewhere"}>} }
 export interface PickerModel { older?: boolean; key: string; selection: PickerSelection; label: string; group: string; provider: string; contextWindow?: number; pricing?: ProviderModel["pricing"]; stale?: boolean;
   /** What this model can do, from the provider's own catalog where it says,
    *  and otherwise from the bundled models.dev snapshot (src/lib/model-metadata.ts).
@@ -142,8 +142,8 @@ export function pickerModels(instance: PickerEngine, connections: readonly Publi
     for(const option of instance.models.options){
       if(/(?:^|[\/_-])(image|video|audio|embedding|whisper|tts)(?:$|[\/_-])|dall-e|veo-/i.test(option.id))continue;
       if(instance.snapshot.authenticated===false&&!option.custom)continue;
-      const selection={instanceId:instance.instanceId,model:option.id};
-      const row:PickerModel={key:pickerKey(selection),selection,...(option.id===instance.models.default?{recommended:true}:{}),label:resolveModelLabel(option.id,{catalogLabel:option.label}),group:option.localServer?LOCAL_MODELS_GROUP:option.custom?CUSTOM_MODELS_GROUP:"Engine models",provider:option.provider??option.localServer??instance.displayName,contextWindow:option.contextWindow,...(!option.localServer&&option.pricing?{pricing:option.pricing}:{}),...(option.localServer?{localServer:option.localServer}:{}),...(option.localTools?{localTools:option.localTools}:{}),...(option.localServer&&localEngineSupport(instance.driverKind)==="any-model"?{anyModel:true as const}:{})};
+      const selection={instanceId:instance.instanceId,model:option.selectionId??option.id};
+      const row:PickerModel={key:pickerKey(selection),selection,...(option.id===instance.models.default&&canRecommendModel(instance.models)?{recommended:true}:{}),label:resolveModelLabel(option.id,{catalogLabel:option.label}),group:option.localServer?LOCAL_MODELS_GROUP:option.custom?CUSTOM_MODELS_GROUP:"Engine models",provider:option.provider??option.localServer??instance.displayName,contextWindow:option.contextWindow,...(!option.localServer&&option.pricing?{pricing:option.pricing}:{}),...(option.localServer?{localServer:option.localServer}:{}),...(option.localTools?{localTools:option.localTools}:{}),...(option.localServer&&localEngineSupport(instance.driverKind)==="any-model"?{anyModel:true as const}:{})};
       // A local model runs on this computer and costs nothing per token, so a
       // cloud price would be a lie about the user's own hardware — local rows
       // are left exactly as their server described them.

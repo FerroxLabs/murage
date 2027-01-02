@@ -9,12 +9,12 @@
 // 0.33 MiB a 5 s window of the 4 MiB/min bar allows). COMPLETE: pass after pass the hand-back still reaches an empty freelist, also once the
 // free share has fallen below the start bound (5% / 64 MiB), and the file stays sound.
 import { mkdirSync, readFileSync } from "node:fs";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { DATA_DIR } from "./config.ts";
 import { ioBudget } from "./io-budget.ts";
 import { closeDatabase, database } from "./database.ts";
 import { maintainLineageStorage } from "./memory/root-set-compaction.ts";
-import { stopWalMaintenance } from "./wal-maintenance.ts";
+import { settleWal, stopWalMaintenance } from "./wal-maintenance.ts";
 import { removeTempDirSync } from "./testing/cleanup.ts";
 
 const STEP_PAGES = 8;
@@ -41,10 +41,13 @@ const writeBytes = () => (LINUX ? Number(/write_bytes:\s+(\d+)/.exec(readFileSyn
 
 it("STEP: one idle pass hands back at most one small step of free pages", { timeout: 120_000 }, async () => {
   const { db, pragma } = fixture();
+  const setupBytes = writeBytes();
+  await vi.waitFor(async () => expect(await settleWal({ nudge: true })).toBe(true), { timeout: 20_000, interval: 50 });
   const before = pragma("freelist_count"), bytes0 = writeBytes();
   await maintainLineageStorage({ database: () => db, idle: () => true, pauseMs: 0 });
+  if (LINUX) expect(await settleWal(), "copy the pages written by the measured pass").toBe(true);
   const freed = before - pragma("freelist_count"), written = writeBytes() - bytes0;
-  console.log(`VACPACE STEP free-before=${before} freed=${freed} pass-write-bytes=${written}`);
+  console.log(`VACPACE STEP fixture-copy-bytes=${bytes0 - setupBytes} free-before=${before} freed=${freed} pass-write-bytes=${written}`);
   expect(freed, "STEP: the pass handed pages back").toBeGreaterThan(0);
   expect(freed, "STEP: one pass hands back at most one step").toBeLessThanOrEqual(STEP_PAGES);
   if (LINUX) expect(written, "STEP: one pass writes under the bar's 5 s window").toBeLessThanOrEqual(WINDOW_BYTES);

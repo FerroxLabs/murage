@@ -26,6 +26,7 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{1
 const UUID_TEXT = "[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}";
 const MAX_RECORD_BYTES = 4096;
 const MAX_CLAIM_ATTEMPTS = 32;
+const MAX_REPLACE_ATTEMPTS = 50;
 const MAX_REAPER_GENERATIONS = 128;
 const OWNER_KEYS = ["version", "pid", "host", "token", "createdAt"];
 
@@ -154,6 +155,9 @@ function ownerStillHolds(recordPath, owner) {
   return false;
 }
 const ownHeld = new Map();
+/** What a held file says about its record: the record's own file number and creation time. Damage in place and lost rights change
+ * neither, and no other record has both, whatever the clock or a re-used name did. */
+const heldRecord = (stat) => `record ${stat.ino} ${stat.birthtimeNs}\n`;
 
 /** The process's exact creation FILETIME (decimal) from the engine-exclusion addon, as 1.0.2 recorded it ($p.StartTime.ToFileTimeUtc()),
  * or null: not there, unreadable or malformed. null keeps PID exclusion. No PowerShell (murage-releases #1). */
@@ -237,7 +241,10 @@ function recordOwnIdentity(recordPath, owner, isReleased) {
   } catch { return; }
   ownHeld.set(owner.token, { fd, path: heldPath(recordPath, owner) });
   try {
+    const record = lstatSync(recordPath, { bigint: true });
     if (isReleased() || !sameOwner(readRecord(recordPath)?.owner, owner)) { removeIdentity(recordPath, owner); return; }
+    // Which record this file belongs to, should that record become unreadable (goneOwnerOfUnreadable).
+    try { writeFileSync(fd, heldRecord(record)); fsyncSync(fd); } catch { /* then an unreadable record stays refused */ }
     publishRecord(identityPath(recordPath, owner), { version: 2, pid: owner.pid, token: owner.token });
   } catch { /* Missing identity keeps the PID-only protocol. */ }
 }
@@ -396,7 +403,7 @@ function normalizedCanonicalPath(path) {
 
 /** Resolve existing symlink/junction aliases without creating DATA_DIR. A
  * dangling link or a file in the ancestor chain is not a missing directory. */
-function canonicalDataDir(dataDir) {
+function canonicalDataDir(dataDir, missingCode) {
   if (typeof dataDir !== "string" || !dataDir.trim() || /[\r\n\0]/.test(dataDir) || Buffer.byteLength(dataDir) > 32768) throw fail("INVALID_DATA_DIR");
   if (process.platform === "win32" && /^[a-z]:[^\\/]/i.test(dataDir)) throw fail("INVALID_DATA_DIR");
   // Native root resolution can reject the extended drive spelling even when
@@ -415,9 +422,10 @@ function canonicalDataDir(dataDir) {
   // the link's physical target, not necessarily the link's lexical parent.
   const absolute = isAbsolute(dataDir) ? dataDir : `${process.cwd()}${sep}${dataDir}`;
   const root = parse(absolute).root;
+  const resolutionError = error => fail(absent(error) || error?.code === "ENODEV" ? missingCode : "INVALID_DATA_DIR");
   let current;
   try { current = realpathSync.native(root); }
-  catch { throw fail("INVALID_DATA_DIR"); }
+  catch (error) { throw resolutionError(error); }
   const suffix = [];
   for (const component of absolute.slice(root.length).split(process.platform === "win32" ? /[\\/]+/ : /\/+/)) {
     if (!component || component === ".") continue;
@@ -442,7 +450,7 @@ function canonicalDataDir(dataDir) {
       if (!lstatSync(existing).isDirectory()) throw fail("INVALID_DATA_DIR");
       if (!stat.isDirectory() && !stat.isSymbolicLink()) throw fail("INVALID_DATA_DIR");
       current = existing;
-    } catch { throw fail("INVALID_DATA_DIR"); }
+    } catch (error) { throw resolutionError(error); }
   }
   const canonical = normalizedCanonicalPath(resolve(current, ...suffix));
   if (canonical === normalizedCanonicalPath(parse(canonical).root)) throw fail("INVALID_DATA_DIR");
@@ -457,8 +465,8 @@ export function dataDirIdentity(canonical, platform = process.platform) {
   return createHash("sha256").update(identity).digest("hex");
 }
 
-export function dataDirLeasePaths(dataDir) {
-  const canonical = canonicalDataDir(dataDir);
+export function dataDirLeasePaths(dataDir, missingCode = "INVALID_DATA_DIR") {
+  const canonical = canonicalDataDir(dataDir, missingCode);
   // Darwin commonly uses a case-insensitive volume. Before a missing leaf
   // exists, realpath cannot normalize that leaf's case. Fold its identity
   // conservatively, while preserving the physical parent path for I/O.
@@ -584,7 +592,7 @@ function processIsAlive(pid) {
   return true;
 }
 
-function publishRecord(path, owner) {
+function publishRecord(path, owner, predecessor) {
   const candidate = `${path}.candidate-${process.pid}-${randomUUID()}`;
   let fd;
   let created = false;
@@ -595,6 +603,11 @@ function publishRecord(path, owner) {
     fsyncSync(fd);
     closeSync(fd);
     fd = undefined;
+    if (predecessor) {
+      replaceOwnedRecord(candidate, path, predecessor);
+      created = false;
+      return true;
+    }
     try { linkSync(candidate, path); return true; }
     catch (error) { if (error?.code === "EEXIST") return false; throw fail("LEASE_IO", error); }
   } catch (error) {
@@ -609,17 +622,91 @@ function publishRecord(path, owner) {
   }
 }
 
-function removeOwnedRecord(path, expected) {
+function assertOwnedRecord(path, expected) {
   const record = readRecord(path);
   if (!record || !sameOwner(record.owner, expected)) throw fail("LEASE_NOT_OWNED");
+  const current = lstatSync(path);
+  if (!current.isFile() || !sameFile(record.stat, current)) throw fail("LEASE_NOT_OWNED");
+}
+
+// Windows can refuse to replace a record while another contender has it open to read. Each read is short, so the elected process
+// tries again for a moment, and checks before every try that the record is still the one it was elected to replace.
+function replaceOwnedRecord(candidate, path, expected) {
+  for (let attempt = 1; ; attempt++) {
+    assertOwnedRecord(path, expected);
+    try { renameSync(candidate, path); return; }
+    catch (error) {
+      if (attempt === MAX_REPLACE_ATTEMPTS || !["EPERM", "EACCES", "EBUSY"].includes(error?.code)) throw error;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+    }
+  }
+}
+
+function removeOwnedRecord(path, expected) {
   try {
-    const current = lstatSync(path);
-    if (!current.isFile() || !sameFile(record.stat, current)) throw fail("LEASE_NOT_OWNED");
+    assertOwnedRecord(path, expected);
     unlinkSync(path);
   } catch (error) {
     if (error instanceof DataDirLeaseError) throw error;
     throw fail("LEASE_IO", error);
   }
+}
+
+// Windows: does anyone still hold a folder whose lock record cannot be read? The record would name its owner; the owner's share-none
+// file (recordOwnIdentity above) answers without it. Microsoft documents both halves:
+//  - opened with dwShareMode 0, a file "cannot be opened again until the handle to the file or device is closed":
+//    https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-createfilew
+//  - when a process ends, however it ends, "open handles to kernel objects are closed automatically":
+//    https://learn.microsoft.com/en-us/windows/win32/procthread/terminating-a-process
+// So the owner is gone when its file opens, and its file is the one that names this very record (heldRecord). An owner that could
+// not make its file, or a version that wrote nothing in it, leaves none that does, and then nothing is proved. Local drives only: on a
+// network drive a dropped connection closes the handle while the owner lives. Every other system answers null, as before.
+const HELD_FILE = new RegExp(`^\\.alive-(${UUID_TEXT})$`);
+function goneOwnerOfUnreadable(path) {
+  if (process.platform !== "win32") return null;
+  let record, names;
+  try {
+    record = lstatSync(path, { bigint: true });
+    names = readdirSync(dirname(path));
+  } catch { return null; }
+  if (!record.isFile() || record.ino <= 0n) return null;
+  const base = basename(path);
+  const tokens = names.map((name) => name.startsWith(base) && HELD_FILE.exec(name.slice(base.length))?.[1]).filter(Boolean);
+  const free = tokens.filter((token) => {
+    const held = ownerStillHolds(path, { token });
+    if (held) throw fail("LEASE_BUSY");
+    return held === false;
+  });
+  try { if (windowsNative()?.driveInfo?.(dirname(path))?.type !== "Fixed") return null; } catch { return null; }
+  const said = heldRecord(record);
+  const token = free.find((one) => {
+    const file = heldPath(path, { token: one });
+    try { return lstatSync(file).size === said.length && readFileSync(file, "utf8") === said; } catch { return false; }
+  });
+  return token ? { token, said } : null;
+}
+
+/** Set a record aside that cannot be read and whose owner is proved gone: renamed to <name>.unreadable-<time>, never deleted. The
+ * election is the one retireDeadOwner uses for the same owner, so no other start can replace the record meanwhile. False when
+ * nothing is proved or Windows refuses the rename; true when the caller should look at the path again. */
+function setAsideUnreadable(path) {
+  const gone = goneOwnerOfUnreadable(path);
+  if (!gone) return false;
+  if (!claimReaper(path, gone)) throw fail("LEASE_RECOVERY_BUSY");
+  try { readRecord(path); return true; } catch { /* still unreadable */ }
+  if (goneOwnerOfUnreadable(path)?.said !== gone.said) return true;
+  const copy = `${path}.unreadable-${new Date().toISOString().replace(/[-:.]/g, "")}`;
+  if (existsSync(copy)) throw fail("LEASE_RECOVERY_BUSY");
+  try { renameSync(path, copy); } catch {
+    // Without any right on the file Windows refuses even the rename. Its owner may give it the folder's own rights back (icacls /reset).
+    try {
+      execFileSync(join(process.env.SystemRoot ?? "C:\\Windows", "System32", "icacls.exe"), [path, "/reset", "/q"], withHideInherit({ timeout: 5_000, stdio: "ignore" }));
+      renameSync(path, copy);
+    } catch { return false; }
+  }
+  try { unlinkSync(identityPath(path, gone)); } catch { /* inert, token-scoped leftover */ }
+  removeIdentity(path, gone);
+  return true;
 }
 
 const newOwner = () => ({ version: 1, pid: process.pid, host: localHost(), token: randomUUID(), createdAt: Date.now(), boot: bootSession(), uptime: uptimeMs() });
@@ -643,14 +730,17 @@ function claimReaper(leasePath, target) {
   throw fail("LEASE_RECOVERY_LIMIT");
 }
 
-function retireDeadOwner(path, expected) {
+function retireDeadOwner(path, expected, successor) {
   if (!claimReaper(path, expected)) throw fail("LEASE_RECOVERY_BUSY");
   const current = readRecord(path)?.owner;
-  if (!current || !sameOwner(current, expected)) return;
+  if (!current || !sameOwner(current, expected)) return false;
   if (!sameMachineAt(current, path)) throw fail("LEASE_FOREIGN_HOST");
   if (ownerIsAlive(current, path)) throw fail("LEASE_BUSY");
-  removeOwnedRecord(path, expected);
+  // Keep the elected browser recovery's predecessor named until its replacement is published.
+  if (successor) publishRecord(path, successor, expected);
+  else removeOwnedRecord(path, expected);
   removeIdentity(path, expected);
+  return true;
 }
 
 // Runs once claim() has published its own record at path: every target a claim
@@ -689,7 +779,10 @@ function pruneDeadReapers(path) {
 }
 
 function assertNoLiveChild(paths, exitedChildren = []) {
-  const child = readRecord(paths.childLeasePath)?.owner;
+  let child;
+  try { child = readRecord(paths.childLeasePath)?.owner; }
+  // Its owner is proved gone: as for a dead child, the next child's own claim sets the record aside.
+  catch (error) { if (goneOwnerOfUnreadable(paths.childLeasePath)) return; throw error; }
   if (!child) return;
   if (!sameMachineAt(child, paths.childLeasePath)) throw fail("LEASE_FOREIGN_HOST");
   if (!ownerIsAlive(child, paths.childLeasePath)) return;
@@ -756,28 +849,47 @@ export function inspectDataDirLease(dataDir) {
   }
 }
 
+/** The lock record the recovery page names when it cannot be read: the server's when that is the one, else the app's. */
+export function unreadableLockFile(dataDir) {
+  const paths = dataDirLeasePaths(dataDir);
+  if (inspectDataDirLease(dataDir).claimKind !== "child") return paths.leasePath;
+  try { return goneOwnerOfUnreadable(paths.childLeasePath) ? paths.leasePath : paths.childLeasePath; } catch { return paths.childLeasePath; }
+}
+
 /** `retired` collects every dead owner this claim set aside (H98 SMALL: their boot decides, earlierBoot below). */
-function claim(path, guard = () => {}, retired = []) {
+function claim(path, guard = () => {}, retired = [], requireReadablePrior = false) {
   const owner = newOwner();
+  const finish = () => {
+    heldTokens.add(owner.token);
+    recordOwnMachine(path, owner);
+    try { guard(); }
+    catch (error) { heldTokens.delete(owner.token); removeOwnedRecord(path, owner); removeMachineNote(path, owner); throw error; }
+    pruneDeadReapers(path);
+    return owner;
+  };
   for (let attempt = 0; attempt < MAX_CLAIM_ATTEMPTS; attempt++) {
     guard();
-    if (publishRecord(path, owner)) {
-      heldTokens.add(owner.token);
-      recordOwnMachine(path, owner);
-      try { guard(); }
-      catch (error) { heldTokens.delete(owner.token); removeOwnedRecord(path, owner); removeMachineNote(path, owner); throw error; }
-      pruneDeadReapers(path);
-      return owner;
-    }
+    if (publishRecord(path, owner)) return finish();
     let current;
     try { current = readRecord(path)?.owner; }
-    catch (error) { if (error?.raced) continue; throw error; }
+    catch (error) {
+      if (error?.raced || (!requireReadablePrior && setAsideUnreadable(path))) continue;
+      if (requireReadablePrior) throw error;
+      // The former record may have been retired before recovery checked the path.
+      try { current = readRecord(path)?.owner; }
+      catch (next) { if (next?.raced) continue; throw next; }
+    }
     if (!current) continue;
     if (!sameMachineAt(current, path)) throw fail("LEASE_FOREIGN_HOST");
     if (ownerIsAlive(current, path)) throw fail("LEASE_BUSY");
-    retired.push(current);
-    try { retireDeadOwner(path, current); }
+    if (!requireReadablePrior) retired.push(current);
+    let replaced;
+    try { replaced = retireDeadOwner(path, current, requireReadablePrior ? owner : undefined); }
     catch (error) { if (!error?.raced) throw error; }
+    if (requireReadablePrior && replaced) {
+      retired.push(current);
+      return finish();
+    }
   }
   throw fail("LEASE_RECOVERY_LIMIT");
 }
@@ -793,9 +905,18 @@ function assertNotClosing(paths, owner) {
  * legacy migration first; passing upstream's migration options is refused. */
 export function acquireDataDirLease(dataDir, options) {
   if (options !== undefined) throw fail("MIGRATION_REQUIRED");
+  return acquirePrimaryLease(dataDir);
+}
+
+/** Replacing a browser alias requires a readable prior lease as provenance. */
+export function acquireBrowserStateLease(dataDir) {
+  return acquirePrimaryLease(dataDir, true);
+}
+
+function acquirePrimaryLease(dataDir, requireReadablePrior = false) {
   const paths = prepareAnchor(dataDir);
   const retired = [];
-  const owner = claim(paths.leasePath, () => assertNoLiveChild(paths), retired);
+  const owner = claim(paths.leasePath, () => assertNoLiveChild(paths), retired, requireReadablePrior);
   let released = false;
   recordOwnIdentity(paths.leasePath, owner, () => released);
   return Object.freeze({

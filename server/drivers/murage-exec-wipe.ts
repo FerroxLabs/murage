@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Owners: wg-wiring owns driver env; wg-callback owns callback API; wg-int owns integration and S1 credit.
 import { accessSync, constants, existsSync, readdirSync, realpathSync } from 'node:fs';
-import { dirname, isAbsolute, join, posix, win32 } from 'node:path';
-import { systemPathPort, canonicalPath } from '../wipe/roots.ts';
+import { dirname, isAbsolute, join, posix, resolve as resolvePath, win32 } from 'node:path';
+import { systemPathPort, canonicalPath, windowsSystemFolders } from '../wipe/roots.ts';
 import { registeredWipeProjects } from '../wipe/registry.ts';
 import { mountedRoots, refreshMountsForWipe } from '../wipe/mounts.ts';
 import { parse } from '../wipe/invocation.ts';
@@ -78,6 +78,7 @@ export function ownerNoLimitsWipeTurn(turn: SendTurnInput): boolean {
 export function wipeGuardRootPaths(ctx: WipeContext, extra: readonly string[] = [], platform: NodeJS.Platform = process.platform): string[] {
   const system = platform === 'win32'
     ? [...'ABCDEFGHIJKLMNOPQRSTUVWXYZ'].map(drive => `${drive}:/`).concat([
+      ...windowsSystemFolders(ctx),
       ctx.env?.SystemRoot ?? ctx.env?.SYSTEMROOT ?? 'C:/Windows',
       ctx.env?.ProgramFiles ?? 'C:/Program Files', ctx.env?.['ProgramFiles(x86)'] ?? 'C:/Program Files (x86)',
       ctx.env?.ProgramData ?? 'C:/ProgramData',
@@ -171,7 +172,8 @@ export function keepWipeGuard(threadId: string, turnId: string): KeptGuard | und
  * turn has none. Throws when that cannot be done; the turn then starts a process of its own. */
 export function armKeptWipeGuard(kept: KeptGuard | null, threadId: string, turnId: string, file: string | undefined): void {
   const current = file === undefined ? undefined : liveGuards.get(guardKey(threadId, turnId))?.written;
-  if (!kept || current?.file !== file) throw Error('wipe-guard-ended');
+  // The environment names the file with forward slashes on Windows; resolvePath gives both the one spelling.
+  if (!kept || (current && resolvePath(current.file)) !== (file && resolvePath(file))) throw Error('wipe-guard-ended');
   kept.arm(current);
 }
 

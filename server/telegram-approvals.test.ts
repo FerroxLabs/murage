@@ -269,3 +269,14 @@ it("keeps a question in-app when it cannot be shown whole or when the harness of
   await manager.publish({ senderId: "7", chatId: "7" }, () => true, new AbortController().signal);
   expect(f.sendMessage).not.toHaveBeenCalled();
 });
+
+it("a held server accepts neither a bare number nor a stale offer on Telegram", async () => {
+  const t = questionFixture([{ ...closed, options: [{ label: "Approve" }] }]);
+  await t.publish();
+  const old = t.button("Approve");
+  expect(await t.say("1")).toBe(false);
+  expect(await t.say("yes")).toBe(false);
+  t.remove();
+  await t.tap(old.data);
+  expect(t.answer).not.toHaveBeenCalled();
+});

@@ -38,22 +38,22 @@ const card = (bot: Record<string, unknown>, onPatch = vi.fn()) => ({
 describe("W1 the avatar editor's Prop row", () => {
   it("offers None first and the six props; a press patches the bot, and None takes the prop off", () => {
     const { app, onPatch } = card({ mascotBody: "circle" });
-    const group = app.container.querySelector('[role="group"][aria-label="Mascot prop"]')!;
+    const group = app.container.querySelector('.bot-studio-props[role="group"]')!;
     expect(group).not.toBeNull();
     const buttons = [...group.querySelectorAll("button")];
-    expect(buttons.map((b) => b.getAttribute("aria-label"))).toEqual(["No prop", ...MASCOT_PROP_IDS.map((id) => `Wear the ${MASCOT_PROP_NAMES[id]}`)]);
+    expect(buttons.map((b) => b.getAttribute("aria-label"))).toEqual(["None", ...MASCOT_PROP_IDS.map((id) => MASCOT_PROP_NAMES[id])]);
     expect(buttons[0]!.getAttribute("aria-pressed")).toBe("true");
     act(() => buttons[1]!.click());
-    expect(onPatch).toHaveBeenLastCalledWith({ mascotProp: "glasses" });
+    expect(onPatch).toHaveBeenLastCalledWith({ avatarCrop: "mascot", mascotProp: "glasses" });
     act(() => buttons[0]!.click());
-    expect(onPatch).toHaveBeenLastCalledWith({ mascotProp: null });
+    expect(onPatch).toHaveBeenLastCalledWith({ avatarCrop: "mascot", mascotProp: null });
   });
 
   it("marks the bot's prop as chosen and each tile shows that prop on the bot's own body", () => {
     const { app } = card({ mascotBody: "star", mascotProp: "crown" });
-    const group = app.container.querySelector('[role="group"][aria-label="Mascot prop"]'); expect(group).not.toBeNull();
+    const group = app.container.querySelector('.bot-studio-props[role="group"]'); expect(group).not.toBeNull();
     const pressed = group!.querySelector('button[aria-pressed="true"]')!;
-    expect(pressed.getAttribute("aria-label")).toBe("Wear the Crown");
+    expect(pressed.getAttribute("aria-label")).toBe("Crown");
     expect(layer(pressed)?.getAttribute("data-mascot-prop")).toBe("crown");
   });
 
@@ -163,14 +163,14 @@ describe("W3/W4 controls", () => {
 });
 
 it.each([
-  ["de", "ACCESSOIRE", "Keins", "Kein Accessoire", "Brille aufsetzen", "Headset aufsetzen", "Kappe aufsetzen", "Fliege anlegen", "Bleistift tragen", "Krone aufsetzen"],
-  ["es", "ACCESORIO", "Ninguno", "Sin accesorio", "Poner las gafas", "Poner los auriculares", "Poner la gorra", "Poner la pajarita", "Poner el lápiz", "Poner la corona"],
-  ["fr", "ACCESSOIRE", "Aucun", "Sans accessoire", "Mettre les lunettes", "Mettre le casque", "Mettre la casquette", "Mettre le nœud papillon", "Mettre le crayon", "Mettre la couronne"],
-  ["hi", "एक्सेसरी", "कोई नहीं", "कोई एक्सेसरी नहीं", "चश्मा पहनाएँ", "हेडसेट पहनाएँ", "टोपी पहनाएँ", "बो टाई पहनाएँ", "पेंसिल लगाएँ", "मुकुट पहनाएँ"],
-  ["ja", "アクセサリー", "なし", "アクセサリーなし", "メガネをかける", "ヘッドセットを着ける", "キャップをかぶる", "蝶ネクタイを着ける", "鉛筆を付ける", "王冠をかぶる"],
-  ["pt-br", "ACESSÓRIO", "Nenhum", "Sem acessório", "Colocar os óculos", "Colocar o fone com microfone", "Colocar o boné", "Colocar a gravata-borboleta", "Colocar o lápis", "Colocar a coroa"],
-  ["zh", "配饰", "无", "不佩戴配饰", "戴上眼镜", "戴上耳麦", "戴上帽子", "戴上领结", "别上铅笔", "戴上王冠"],
-])("H63s shows the prop picker and names each choice in %s", async (locale, heading, none, noProp, ...wear) => {
+  ["de", "Accessoire", "Keins", "Brille", "Headset", "Kappe", "Fliege", "Bleistift", "Krone"],
+  ["es", "Accesorio", "Ninguno", "Gafas", "Auriculares con micrófono", "Gorra", "Pajarita", "Lápiz", "Corona"],
+  ["fr", "Accessoire", "Aucun", "Lunettes", "Casque-micro", "Casquette", "Nœud papillon", "Crayon", "Couronne"],
+  ["hi", "एक्सेसरी", "कोई नहीं", "चश्मा", "हेडसेट", "टोपी", "बो टाई", "पेंसिल", "मुकुट"],
+  ["ja", "小物", "なし", "メガネ", "ヘッドセット", "キャップ", "蝶ネクタイ", "鉛筆", "王冠"],
+  ["pt-br", "Acessório", "Nenhum", "Óculos", "Fone com microfone", "Boné", "Gravata borboleta", "Lápis", "Coroa"],
+  ["zh", "配饰", "无", "眼镜", "耳麦", "帽子", "领结", "铅笔", "皇冠"],
+])("H63s shows the prop picker and names each choice in %s", async (locale, heading, none, ...wear) => {
   const { setLocale } = await import("@/lib/i18n");
   try {
     await setLocale(locale);
@@ -179,11 +179,11 @@ it.each([
     const buttons = [...(group?.querySelectorAll("button") ?? [])];
     expect([
       group?.previousElementSibling?.textContent,
-      group?.getAttribute("aria-label"),
-      buttons[0]?.textContent,
+      document.getElementById(group?.getAttribute("aria-labelledby") ?? "")?.textContent,
+      ...buttons.map((button) => button.lastElementChild?.textContent),
       ...buttons.map((button) => button.getAttribute("aria-label")),
       ...buttons.map((button) => button.title),
-    ]).toEqual([heading, heading, none, noProp, ...wear, none, ...wear]);
+    ]).toEqual([heading, heading, none, ...wear, none, ...wear, none, ...wear]);
   } finally {
     await setLocale("en");
   }

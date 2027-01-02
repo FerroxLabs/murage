@@ -144,19 +144,82 @@ it("D1 default wait clock ignores a wall clock jump",async()=>{
 it("D2 proc uptime stamps include suspend time",async()=>{const paths:string[]=[];let req:any;const f=setup({bootId:undefined,bootTime:undefined,readProc:(p:string)=>{paths.push(p);return p.endsWith("uptime")?"90061.50 1234.00\n":"boot-A\n";},publish:(r:any)=>{req=r;return saved();}});f.s.recover();await f.s.publishSettled();expect(req.upMs).toBe(90061500);expect(req.bootId).toBe("boot-A");expect(paths).toContain("/proc/uptime");expect(paths).toContain("/proc/sys/kernel/random/boot_id");});
 it("D3 atomic writer syncs file before rename and directory after",async()=>{const root=dir(),file=join(root,"record.json"),probe=await openFile(join(root,"probe"),"w"),prototype=Object.getPrototypeOf(probe);await probe.close();const original=prototype.sync,seen:Array<{exists:boolean;directory:boolean}>=[];const spy=vi.spyOn(prototype,"sync").mockImplementation(async function(this:any){seen.push({exists:existsSync(file),directory:(await this.stat()).isDirectory()});return original.call(this);});try{await writeRecordAtomic(file,"record");expect(seen).toEqual([{exists:false,directory:false},...(process.platform==="win32"?[]/* no directory sync exists there (restore-job.ts) */:[{exists:true,directory:true}])]);}finally{spy.mockRestore();}});
 it("D4 waited recovery preserves job ID in both publications",async()=>{let req:any;const f=setup({publish:(r:any)=>{req=r;return saved();}});f.s.recover();await f.s.publishSettled();expect(req.jobId).toBe("A");expect(JSON.parse(readFileSync(join(f.root,"restore-boot-wait.json"),"utf8")).jobId).toBe("A");});
-it("H1 real publisher leaves recovery, first health answer and status responsive",async()=>{
- ensureIoMeter(); // as the app's own start does before anything else (io-copy-bootstrap.ts); else its one-time load lands in the times measured below
- const f=dbFixture();let held:DatabaseSync|undefined,m=0,n=0;const trace:string[]=[];
+async function checkPublisher(checkTiming: boolean) {
+ ensureIoMeter(); // As at app startup, load the meter before measuring recovery.
+ const f = dbFixture(), log: string[] = [], publication: string[] = [];
+ let held: DatabaseSync | undefined, m = 0, n = 0, prepared = false;
+ let releaseStatus!: () => void;
+ const statusChecked = new Promise<void>(resolve => { releaseStatus = resolve; });
  writeFileSync(join(f.root,"restore-job.json"),JSON.stringify({version:1,id:"A",archiveId:"arc",source:"owner",phase:"swapped",at:W}));
- let prepared=false;const fx={...effects.sqliteRestoreEffects({liveDb:f.path,archivesDir:f.root}),marks:()=>({swapped:"A",prepared:prepared?"A":null,blind:null}),prepare:()=>{prepared=true;}};
- const s:any=new RestoreJobStore({dir:f.root,effects:fx,isLocalArchive:()=>true,captureCarry:()=>({}),dataOpsLock:{acquire:()=>++n>1,release:()=>{}},mono:()=>m,sleepSync:ms=>{m+=ms;},remove:p=>{try{unlinkSync(p);}catch{}if(p.endsWith("restore-job.json")){held=open(f.path);held.exec("BEGIN IMMEDIATE");}},log:l=>trace.push(l)});
- const control=setup({dataOpsLock:{acquire:()=>true,release:()=>{}}});const ct=performance.now();expect(control.s.recover()).toEqual({action:"prepared"});const controlRecovery=performance.now()-ct;
- const controlServer=createServer((_req,res)=>res.end("ok"));controlServer.listen(0,"127.0.0.1");await once(controlServer,"listening");const ch=performance.now();expect(await(await fetch(`http://127.0.0.1:${(controlServer.address() as any).port}/api/health`)).text()).toBe("ok");const controlHealth=performance.now()-ch;controlServer.close();
- const server=createServer((_req,res)=>{res.end("ok");});let last=performance.now(),gap=0;const timer=setInterval(()=>{const now=performance.now();gap=Math.max(gap,now-last);last=now;},5);
- try{let recovered:any;const t=performance.now();expect(runRestoreBootRecovery({recover:()=>recovered=s.recover()} as any,()=>{throw Error("spooled");})).toEqual({stuck:false});expect(recovered).toEqual({action:"prepared"});expect(performance.now()-t).toBeLessThan(100);expect(performance.now()-t).toBeLessThan(controlRecovery+50);
- server.listen(0,"127.0.0.1");await once(server,"listening");const port=(server.address() as any).port;const health=performance.now();expect(await(await fetch(`http://127.0.0.1:${port}/api/health`)).text()).toBe("ok");expect(performance.now()-health).toBeLessThan(250);expect(performance.now()-health).toBeLessThan(controlHealth+50);expect(await start(s)).toMatchObject({status:409,body:{code:"backup_running",error:RESTORE_BACKUP_LINE}});expect(s.state()).toBe("none");await s.publishSettled();expect(gap).toBeLessThan(50);expect(trace.filter(l=>l.includes("failed:SQLITE_BUSY"))).toHaveLength(1);expect(s.arm({archiveId:"arc",source:"owner"}).ok).toBe(true);s.abort();
- }finally{clearInterval(timer);server.close();held?.exec("ROLLBACK");held?.close();}
-});
+ const fx = {...effects.sqliteRestoreEffects({liveDb:f.path,archivesDir:f.root}), marks:()=>({swapped:"A",prepared:prepared?"A":null,blind:null}), prepare:()=>{prepared=true;}};
+ const s = new RestoreJobStore({
+  dir:f.root, effects:fx, isLocalArchive:()=>true, captureCarry:()=>({}), dataOpsLock:{acquire:()=>++n>1,release:()=>{}},
+  mono:()=>m, sleepSync:ms=>{m+=ms;}, log:line=>log.push(line), publishTrace:event=>publication.push(event),
+  remove:p=>{try{unlinkSync(p);}catch{}if(p.endsWith("restore-job.json")){held=open(f.path);held.exec("BEGIN IMMEDIATE");}},
+  // Hold the worker's exit acknowledgement until health and admission have answered.
+  publish:checkTiming ? undefined : req=>{
+   const handle=effects.workerPublish(req);
+   return {...handle, exited:handle.exited.then(()=>statusChecked)};
+  },
+ });
+ const healthy = async (server: ReturnType<typeof createServer>) => {
+  server.listen(0,"127.0.0.1");
+  await once(server,"listening");
+  const port = (server.address() as { port: number }).port;
+  const t = checkTiming ? performance.now() : 0;
+  expect(await(await fetch(`http://127.0.0.1:${port}/api/health`)).text()).toBe("ok");
+  return checkTiming ? performance.now()-t : 0;
+ };
+ let controlRecovery = 0, controlHealth = 0;
+ if (checkTiming) {
+  const control = setup({dataOpsLock:{acquire:()=>true,release:()=>{}}});
+  const t = performance.now();
+  expect(control.s.recover()).toEqual({action:"prepared"});
+  controlRecovery = performance.now()-t;
+  const controlServer = createServer((_req,res)=>res.end("ok"));
+  try { controlHealth = await healthy(controlServer); } finally { controlServer.close(); }
+ }
+ const server = createServer((_req,res)=>res.end("ok"));
+ let last = checkTiming ? performance.now() : 0, gap = 0;
+ const timer = checkTiming ? setInterval(()=>{const now=performance.now();gap=Math.max(gap,now-last);last=now;},5) : undefined;
+ try {
+  const cpu = checkTiming ? process.threadCpuUsage() : undefined;
+  const t = checkTiming ? performance.now() : 0;
+  let recovered: ReturnType<RestoreJobStore["recover"]> | undefined;
+  expect(runRestoreBootRecovery({recover:()=>recovered=s.recover()},()=>{throw Error("spooled");})).toEqual({stuck:false});
+  expect(recovered).toEqual({action:"prepared"});
+  const recovery = checkTiming ? performance.now()-t : 0;
+  expect(publication).toEqual(["reserve"]);
+  expect(held?.isTransaction).toBe(true);
+  const health = await healthy(server);
+  expect(await start(s)).toMatchObject({status:409,body:{code:"backup_running",error:RESTORE_BACKUP_LINE}});
+  expect(s.state()).toBe("none");
+  releaseStatus();
+  await s.publishSettled();
+  if (checkTiming && cpu) {
+   const { user, system } = process.threadCpuUsage(cpu);
+   console.info(`GATE-MEASURE restore publisher recoveryMs=${recovery} healthMs=${health} controlRecoveryMs=${controlRecovery} controlHealthMs=${controlHealth} gapMs=${gap} threadCpuMs=${(user+system)/1000}`);
+   expect(recovery).toBeLessThan(100);
+   expect(recovery).toBeLessThan(controlRecovery+50);
+   expect(health).toBeLessThan(250);
+   expect(health).toBeLessThan(controlHealth+50);
+   expect(gap).toBeLessThan(50);
+  }
+  expect(publication).toEqual(["reserve","enter","call","idle"]);
+  expect(log.filter(line=>line.includes("failed:SQLITE_BUSY"))).toHaveLength(1);
+  expect(s.arm({archiveId:"arc",source:"owner"}).ok).toBe(true);
+  s.abort();
+ } finally {
+  releaseStatus();
+  clearInterval(timer);
+  server.close();
+  await s.publishSettled();
+  held?.exec("ROLLBACK");
+  held?.close();
+ }
+}
+it("H1 recovery and health answer before publication settles",()=>checkPublisher(false));
+it("H1 real publisher leaves recovery, first health answer and status responsive",{tags:["perf-budget"]},()=>checkPublisher(true));
 it("G1 gave_up record stays operations-only after a later unwaited recovery",async()=>{
  const f=setup({recoverLockWaitMs:1000,dataOpsLock:{acquire:()=>false,release:()=>{}}});expect(f.s.recover()).toEqual({action:"stuck"});await(f.s.opsSettled?.()??f.s.recordsSettled());const path=join(f.root,"restore-boot-wait.json");expect(JSON.parse(readFileSync(path,"utf8")).outcome).toBe("gave_up");
  const next:any=new RestoreJobStore({dir:f.root,effects:f.fx,isLocalArchive:()=>true,captureCarry:()=>({}),dataOpsLock:{acquire:()=>true,release:()=>{}},now:()=>W,bootId:()=>"boot-A",bootTime:()=>U} as any);expect(next.recover()).toEqual({action:"prepared"});expect(next.bootWaitLine()).toBeNull();expect(JSON.parse(readFileSync(path,"utf8")).outcome).toBe("gave_up");

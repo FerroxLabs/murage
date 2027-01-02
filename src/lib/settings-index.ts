@@ -13,6 +13,7 @@
 import { PHONE_CARD_COPY } from "../../shared/phone-copy";
 import { BOT_SETTINGS_SECTIONS, DESKTOP_ONLY_BOT_SETTINGS, type BotSettingsSection } from "@/components/bot-settings-sections";
 import { SETTINGS_STUB_COPY } from "@/components/SettingsStub";
+import { botSettingsWord } from "@/components/settings/bot-settings-words";
 import { t } from "./i18n";
 import { PEER_CONTACT_LABEL } from "./permission-mode";
 import { MERGED_ROW_WORDS, SETTINGS_CARD_ALIASES, SETTINGS_CARDS, cardLabel, resolveSettingsCard } from "./settings-card-registry";
@@ -94,9 +95,9 @@ export const BOT_SETTINGS_CARDS: readonly BotIndexEntry[] = [
   bot("shapes", "shapes", () => "What shapes this bot", { keywords: ["what it reads", "house rules", "team brief", "instructions order", "read order", "locked", "prompt", "system prompt", "guide"] }),
   bot("skills", "skills", () => sectionLabel("skills"), { keywords: ["skills", "skill", "add a skill", "enable", "disable", "learned skills", "library", "tools", "knowledge"] }),
   bot("learning", "learning", () => sectionLabel("learning"), { keywords: ["learning", "lessons", "feedback", "teach", "undo", "learn", "nudge", "suggestions"] }),
-  bot("memory", "memory", () => t("settings.bot.memory.title"), { keywords: ["memory", "managed memory", "open memory", "remember", "recall", "facts", "forget", "sources", "delete", "erase", "wipe", "remove"] }),
-  bot("memory", "notebook", () => t("settings.bot.notebook.title"), { keywords: ["notebook", "notes", "legacy notebook", "memory.md"] }),
-  bot("memory", "clear-revoked-marks", () => t("freshStart.label"), { advanced: true, surface: "desktop", keywords: ["start fresh", "clear revoked marks", "old memory blocks", "memory blocked", "bot refuses", "reply stuck", "recover memory"] }),
+  bot("memory", "memory", () => t("chatHeader.openMemory"), { keywords: ["memory", "managed memory", "open memory", "remember", "recall", "facts", "forget", "sources", "delete", "erase", "wipe", "remove"] }),
+  bot("memory", "notebook", () => botSettingsWord("memoryNotebookTitle"), { keywords: ["notebook", "notes", "legacy notebook", "memory.md"] }),
+  bot("memory", "clear-revoked-marks", () => t("freshStart.label"), { surface: "desktop", keywords: ["start fresh", "clear revoked marks", "old memory blocks", "memory blocked", "bot refuses", "reply stuck", "recover memory"] }),
   bot("routines", "routines", () => sectionLabel("routines"), { keywords: ["routines", "routine", "morning brief", "brief", "daily brief", "schedule", "recurring", "automation", "paused", "calendar", "cron"] }),
   bot("teams", "teams", () => sectionLabel("teams"), { keywords: ["teams", "shared", "sharing", "team notes", "client", "general notes", "copy"] }),
   bot("access", "apps", () => t("settings.bot.apps.title"), { keywords: ["connected apps", "apps", "integrations", "gmail", "notion", "mcp", "connections", "accounts", "api"] }),

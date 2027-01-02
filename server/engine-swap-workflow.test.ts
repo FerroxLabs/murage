@@ -141,7 +141,9 @@ it("shows a short reply and its engine after an old stored marker", async () => 
     expect(page.find(row => row.id === previous.id)).toMatchObject({ text: heldBack, engine: { instanceId: "second" } });
     expect(reply).toMatchObject({ text: answer, engine: { instanceId: "verification" } });
     const labels = engineDividers(page, engine => instances.find((instance: any) => instance.instanceId === engine.instanceId)?.displayName ?? engine.instanceId);
-    expect(labels.get(reply.id)).toContain("Engine changed: Engine A.");
+    const seam = page.find(row => labels.has(row.id));
+    expect(seam).toMatchObject({ turnId: reply.turnId, engine: { instanceId: "verification" } });
+    expect(labels.get(seam!.id)).toContain("Engine changed: Engine A.");
     const sidebar = (await chat("GET", "/api/bots?view=sidebar")).bots.find((item: any) => item.id === bot.id);
     expect(sidebar.sidebarLine).toMatchObject({ messageId: reply.id, text: answer });
 

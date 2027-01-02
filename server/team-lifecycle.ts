@@ -1,6 +1,6 @@
 import { beginWrite, endWrite, undoWrite } from "./write-tx.ts";
 import { interruptSharedThread } from "./shared-work.ts";
-import { validateSharingStructure } from "./sharing-restore.ts";
+import { pairRoomShowsSharing, validateSharingStructure } from "./sharing-restore.ts";
 import { bootStep } from "./read-only-start.ts";
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
@@ -138,7 +138,7 @@ export function reconcileTeamIdentities(store:Store):string[] {
  // A stalled rename keeps its journal and never stops the boot; the owner renames it again.
  for(const row of db.prepare("SELECT team_id FROM team_identities WHERE op IS NOT NULL").all())try{retryJournal(liveFiles(store),db,String(row.team_id));}catch(error){if((error as {status?:number}).status!==409)throw error;notes.push(TEAM_RENAME_STALLED);}
  for(const bot of store.bots){let changed=false;
-  if(bot.partitionedAt===undefined&&(bot.tasks?.some(t=>t.sharedWork)||store.groups.some(g=>g.partitionedFor?.[bot.id]||g.dmAudience&&g.memberIds.includes(bot.id)))){bot.partitionedAt=Date.now();changed=true;notes.push(`Inferred partitioning for ${bot.id} from preserved work markers.`);}
+  if(bot.partitionedAt===undefined&&(bot.tasks?.some(t=>t.sharedWork)||store.groups.some(g=>g.partitionedFor?.[bot.id]||g.memberIds.includes(bot.id)&&pairRoomShowsSharing(g,store.bots,store.groups)))){bot.partitionedAt=Date.now();changed=true;notes.push(`Inferred partitioning for ${bot.id} from preserved work markers.`);}
   if(bot.sharedWith?.mode==="list"){const teams=bot.sharedWith.teams.filter(t=>db.prepare("SELECT 1 FROM team_identities WHERE team_id=? AND retired_at IS NULL").get(t.id)).map(t=>({id:t.id,name:String(db.prepare("SELECT label FROM team_identities WHERE team_id=?").get(t.id)!.label)}));if(JSON.stringify(teams)!==JSON.stringify(bot.sharedWith.teams)){bot.sharedWith={...bot.sharedWith,teams};changed=true;}}
   for(const task of bot.tasks??[]){const work=task.sharedWork;if(!work)continue;
    if(!sharedWithTeam(bot,work.teamId)&&work.closedAt===undefined){work.closedAt=Date.now();work.closedReason=db.prepare("SELECT 1 FROM team_identities WHERE team_id=? AND retired_at IS NULL").get(work.teamId)?"revoked":"team-deleted";changed=true;}

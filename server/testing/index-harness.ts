@@ -9,7 +9,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { browserEngineRefusesHost } from "./browser-host.ts";
 import { once } from "node:events";
 import { createServer, request, type Server } from "node:http";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, watch, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -18,6 +18,7 @@ import { afterAll, beforeAll, expect } from "vitest";
 import { z } from "zod";
 
 import { removeTempDir, waitForExit } from "./cleanup.ts";
+import { renameWithRetry } from "../atomic.ts";
 import { browserSessionId } from "../browser-engine.ts";
 import { FAKE_FLUX_BROKER_PREFIX, FAKE_FLUX_BROKER_TOKEN, handleFakeFluxBroker, type FakeBrokerFixture } from "./fake-flux-broker.ts";
 import { withTurnSecrets } from "./fixture-dump.ts";
@@ -138,17 +139,17 @@ let lineageRevision = 0;
 const publishLineageWaiters = () => {
   const revision = ++lineageRevision;
   writeFileSync(join(lineageStateDir, "threads.tmp"), JSON.stringify({ revision, threads: [...lineageWaiters.keys()] }));
-  renameSync(join(lineageStateDir, "threads.tmp"), join(lineageStateDir, "threads.json"));
+  renameWithRetry(join(lineageStateDir, "threads.tmp"), join(lineageStateDir, "threads.json"));
   return revision;
 };
 /** Wait for a fresh reading of this turn's lineage. Only active waits are sampled, independent of earlier turns. */
 export const waitForLineageSettled = async (threadId: string, timeout = 15_000) => {
   if (lineageWaitControl.skip) return;
   lineageWaiters.set(threadId, (lineageWaiters.get(threadId) ?? 0) + 1);
-  const revision = publishLineageWaiters();
   let lastState = "no reading yet";
   const giveUpAt = Date.now() + timeout;
   try {
+    const revision = publishLineageWaiters();
     for (;;) {
       try {
         const snapshot = JSON.parse(readFileSync(join(lineageStateDir, "lineage-state.json"), "utf8"));
@@ -371,6 +372,34 @@ export const readJsonFileWhenReady = async <T = unknown>(file: string, timeout =
   return parsed as T;
 };
 
+export function waitForFixtureEvidence<T>(directory: string, signal: AbortSignal, read: () => T | undefined, recursive = false): Promise<T> {
+  return new Promise((resolve, reject) => {
+    signal.throwIfAborted();
+    const watcher = watch(directory, { signal, persistent: false, recursive }, () => check());
+    function check() {
+      try {
+        const evidence = read();
+        if (evidence !== undefined) { resolve(evidence); watcher.close(); }
+      } catch (error) { reject(error); watcher.close(); }
+    }
+    watcher.once("error", reject);
+    watcher.once("close", () => reject(signal.reason ?? new Error("Fixture evidence watcher closed")));
+    check();
+  });
+}
+
+export function waitForFixturePrompt(marker: string, signal: AbortSignal): Promise<unknown> {
+  return waitForFixtureEvidence(dirname(fakeClaudeDump), signal, () => {
+    try {
+      const { prompt } = JSON.parse(readFileSync(fakeClaudeDump, "utf8"));
+      return JSON.stringify(prompt ?? "").includes(marker) ? prompt : undefined;
+    } catch (error) {
+      if (error instanceof SyntaxError || (error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+      throw error;
+    }
+  });
+}
+
 /** Obtain authority from an actual active fake-provider mount, never a test
  * mint endpoint or a bearer retained after stopping/changing its source. */
 export const startInternalFixtureTurn = async (botId: string, groupId?: string, text = "hold this fixture turn", send: typeof api = desktopApi) => {
@@ -566,6 +595,7 @@ beforeAll(async () => {
     "#!/usr/bin/env -S node --experimental-strip-types",
     "Object.assign(process.env," + JSON.stringify({ FAKE_CLAUDE_MODE: "hang", FAKE_CLAUDE_DUMP: fakeClaudeDump,
       FAKE_CLAUDE_DUMP_HISTORY: fakeClaudeDump + ".jsonl",
+      FAKE_CLAUDE_MCP_CATALOG_ONLY: process.env.FAKE_CLAUDE_MCP_CATALOG_ONLY,
       FAKE_CLAUDE_DUMP_EACH_TURN: "1", FAKE_CLAUDE_FINISH_GATE_DIR: join(home, "finish-fake") }) + ");",
     "await import(" + JSON.stringify(pathToFileURL(FAKE_CLAUDE_CLI).href) + ");",
   ].join("\n"), { mode: 0o755 });
@@ -858,6 +888,7 @@ beforeAll(async () => {
       },
       stdio: ["ignore", "pipe", "pipe"],
     });
+    own.stdout!.resume(); // read, or on Windows the server waits at its next log line once the pipe is full
     own.stderr!.on("data", (c) => { if (child === own) stderr += c; });
     return (child = own);
   };

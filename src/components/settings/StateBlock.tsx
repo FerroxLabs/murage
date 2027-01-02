@@ -10,6 +10,7 @@ import { Loader2, type LucideIcon } from "lucide-react";
 import { sw } from "@/lib/settings-words";
 import { Switch } from "../SettingsPrimitives";
 import { Answer } from "../ui/Answer";
+import { landing } from "./SettingRows";
 
 export interface StateBlockProps {
   tone?: "ok" | "warn" | "bad";
@@ -20,7 +21,7 @@ export interface StateBlockProps {
   /** A problem: what to do about it. */
   remedy?: string;
   /** `checked` is what is true, not what was last pressed. `word` is the visible "On" or "Off". */
-  toggle?: { label: string; word: string; checked: boolean; disabled?: boolean; onChange: (next: boolean) => void };
+  toggle?: { label: string; word: string; checked: boolean; disabled?: boolean; onChange: (next: boolean) => void; /** The card whose landing focuses the switch. */ control?: string };
   /** The one main action: a `<Button kind="primary">`. */
   primary?: ReactNode;
   second?: ReactNode;
@@ -38,7 +39,7 @@ export function StateBlock({ tone, icon, title, text, remedy, toggle, primary, s
     <div
       data-state-block={checking ? "checking" : tone ?? "plain"}
       aria-busy={checking || undefined}
-      className={`min-w-0 [&>.lk-answer]:flex-wrap [&>.lk-answer]:items-start [&>.lk-answer]:p-5 [&_.lk-answer-title]:text-[18px] [&_.lk-answer-title]:leading-6 [&_.lk-answer-title]:font-bold [&_.lk-answer-main]:min-w-[min(260px,100%)] [&_.lk-answer-main]:basis-0 ${checking ? "[&_.lk-mark>svg]:animate-spin" : ""} ${tone === "warn" ? "[&>.lk-answer]:border-accent/50 [&>.lk-answer]:bg-[color-mix(in_srgb,var(--color-accent)_12%,var(--color-app))] [&_.lk-answer-text]:text-ink [&_.lk-mark]:text-ink" : tone === "bad" ? "[&>.lk-answer]:border-danger/60" : ""}`}
+      className={`min-w-0 [&>.lk-answer]:flex-wrap [&>.lk-answer]:items-start [&>.lk-answer]:p-5 [&_.lk-answer-title]:text-[18px] [&_.lk-answer-title]:leading-6 [&_.lk-answer-title]:font-bold [&_.lk-answer-main]:min-w-[min(260px,100%)] [&_.lk-answer-main]:basis-0 ${checking ? "[&_.lk-mark>svg]:animate-spin" : ""} ${tone === "warn" ? "[&>.lk-answer]:border-warning/45 [&>.lk-answer]:bg-warning-soft [&_.lk-answer-text]:text-ink" : tone === "ok" ? "[&>.lk-answer]:border-success/45 [&>.lk-answer]:bg-success-soft [&_.lk-answer-text]:text-ink" : tone === "bad" ? "[&>.lk-answer]:border-danger/45 [&>.lk-answer]:bg-danger-soft [&_.lk-answer-text]:text-ink" : ""}`}
     >
       <Answer
         tone={checking ? undefined : tone}
@@ -56,7 +57,7 @@ export function StateBlock({ tone, icon, title, text, remedy, toggle, primary, s
         actions={!checking && toggle && (
           <span className="flex items-center gap-2 text-ink-secondary [font:var(--lk-t-strong)]">
             <span aria-hidden="true">{toggle.word}</span>
-            <Switch className="settings-switch" aria-label={toggle.label} checked={toggle.checked} disabled={toggle.disabled} onClick={() => toggle.onChange(!toggle.checked)} />
+            <Switch className="settings-switch" aria-label={toggle.label} checked={toggle.checked} disabled={toggle.disabled} {...(toggle.control ? landing(toggle.control) : {})} onClick={() => toggle.onChange(!toggle.checked)} />
           </span>
         )}
       >

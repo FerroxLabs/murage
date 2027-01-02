@@ -4,10 +4,12 @@ import { useCallback, useMemo, useState } from "react";
 
 import { BotsRosterBody } from "@/components/BotsRoster";
 import { useDesktopCapabilities } from "./DesktopCapabilities";
+import { SettingsProblemsScope, useSettingsProblems } from "./settings/settings-problems";
+import { BotProblemMark } from "./settings/SettingsProblemRows";
 import { archiveReviewedList, readArchiveReviewBot } from "@/lib/archive-review";
 import { applyBulkLevel, commitMoveAll, fetchMoveAllPlan, reviewBulkLevel, splitLocalChoice, type BulkLevelResult, type BulkLevelReview, type MoveAllOutcome } from "@/lib/bots-bulk";
 import { autoMountsThisComputer, localAutoHostPlatform } from "@/lib/local-computer";
-import type { PermissionMode } from "@/lib/permission-mode";
+import { ownerBotPermissions, permissionModeOf, type PermissionMode } from "@/lib/permission-mode";
 import { api, fromAnswer, useStore, useStoreActions, type BotAnnouncement } from "@/state/store";
 import type { ArchiveReviewBot } from "../../shared/settings-v10/archive-review";
 import type { NoLimitsPlan } from "../../shared/settings-v10/no-limits-plan";
@@ -20,7 +22,13 @@ const STATE_TEXT: Record<BulkLevelResult["state"], string> = {
 };
 
 export default function BotsRosterLive() {
+  return <SettingsProblemsScope><Roster /></SettingsProblemsScope>;
+}
+
+function Roster() {
   const { state } = useStore();
+  const levels = new Map(state.bots.map(bot => [bot.id, permissionModeOf(ownerBotPermissions(bot, state.bots, state.config?.newBots?.permissionLevel))]));
+  const problems = useSettingsProblems()?.botProblems;
   const { dispatch, flushBotPatches } = useStoreActions();
   const { capabilities } = useDesktopCapabilities();
   const hostPlatform = localAutoHostPlatform(capabilities, { harness: state.config?.harness });
@@ -46,6 +54,12 @@ export default function BotsRosterLive() {
   return (
     <BotsRosterBody
       bots={state.bots}
+      onOpen={botId => dispatch({ type: "toggleSettings", open: true, botId, intent: { section: "overview" } })}
+      levelFor={botId => levels.get(botId)!}
+      answerProblem={id => {
+        const problem = problems?.get(id);
+        return problem ? <BotProblemMark problem={problem} /> : undefined;
+      }}
       selected={selected}
       onToggle={(id) => setSelected((current) => { const next = new Set(current); if (!next.delete(id)) next.add(id); return next; })}
       onClear={() => setSelected(new Set())}

@@ -3113,7 +3113,7 @@
     "head": "PASS",
     "w0-base": "PASS"
   },
-  "V3-F1 25 relative cd lines remain RUN within 50 ms": {
+  "V3-F1 25 relative cd lines remain RUN": {
     "df48": "n/a",
     "b8e1": "n/a",
     "c1": "n/a",

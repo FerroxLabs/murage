@@ -13,7 +13,7 @@ for P in ci ci-276; do
   LOG=gate-d6-$TAG-$P-$NONCE
   if [ -e "$L/$LOG.log" ]; then echo "[$P] FAIL log already exists"; rc=1; continue; fi
   if [ ! -x "$L/runbig-r3.sh" ]; then echo "[$P] FAIL runner missing"; rc=1; continue; fi
-  "$L/runbig-r3.sh" "$LOG" 10000 14 "GATE_NONCE=$NONCE DEPTH=6 STATE_CAP=0 PROFILES=$P npx vitest run $K/iter.test.ts"
+  "$L/runbig-r3.sh" "$LOG" 10000 14 "GATE_NONCE=$NONCE KEYSTORE_RC=1 DEPTH=6 STATE_CAP=0 PROFILES=$P npx vitest run $K/keystore-ci.test.ts"
   rr=$?
   F="$L/$LOG.log"
   if [ "$rr" != 0 ] || [ ! -f "$F" ]; then echo "[$P] FAIL runner exit $rr or no log"; rc=1; continue; fi

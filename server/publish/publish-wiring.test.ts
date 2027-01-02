@@ -15,7 +15,7 @@ it("the publish operations never consult an access level and offer no remembered
 it("the publish routes in the server read no access level either", () => {
   const index = read("../index.ts");
   const start = index.indexOf('if ((path === "/api/internal/publish-site"');
-  const end = index.indexOf('if (path === "/api/internal/generate-image"');
+  const end = index.indexOf('if (path === "/api/internal/generate-image"', start);
   expect(start).toBeGreaterThan(0); expect(end).toBeGreaterThan(start);
   expect(index.slice(start, end)).not.toMatch(SKIPS);
   const make = index.indexOf("const publishOperations = new PublishOperations");

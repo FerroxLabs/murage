@@ -6,6 +6,7 @@
 import { createElement as h, act } from "react";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { cleanup, installDOMHarness, mount, settle } from "../testing/dom-harness";
+import { en } from "../locales";
 import { initialState } from "../state/store";
 
 const stub = vi.hoisted(() => ({ api: vi.fn() }));
@@ -35,7 +36,8 @@ beforeEach(() => {
 const saved = (scope?: string) => localStorage.setItem("murage-connected-apps", JSON.stringify({ at: 1, ...(scope ? { scope } : {}), services: { gmail: { connected: true, accounts: [{ id: "acct-a1", status: "ACTIVE" }] } } }));
 /** The owner's own Refresh: the panel asks the server for the checked list. */
 async function ask() {
-  const button = [...document.querySelectorAll("button")].find(node => /Refresh connections/.test(node.textContent ?? ""));
+  const button = [...document.querySelectorAll("button")].find(node =>
+    node.textContent === en["imageSettings.refresh"] || node.textContent === en["plugins.catalog.check"]);
   expect(button).toBeTruthy();
   act(() => button!.click());
   await settle();

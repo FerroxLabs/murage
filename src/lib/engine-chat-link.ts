@@ -22,7 +22,7 @@ export const PLAN_SIGNIN_ANCHOR = "signin-heading";
 
 export type EngineChatLinkTarget =
   | { kind: "sign-in" | "set-up"; driverKind: string }
-  | { kind: "plan"; provider: "chatgpt" | "supergrok" };
+  | { kind: "plan"; provider: "chatgpt" };
 
 const ENGINE_LINK = /^murage:\/\/engine\/(sign-in|set-up)\?engine=([a-z]+)$/;
 const PLAN_LINK = /^murage:\/\/plan\/(chatgpt|supergrok)$/;
@@ -31,7 +31,8 @@ const PLAN_LINK = /^murage:\/\/plan\/(chatgpt|supergrok)$/;
 export function parseEngineChatLink(href: unknown): EngineChatLinkTarget | null {
   if (typeof href !== "string") return null;
   const plan = PLAN_LINK.exec(href);
-  if (plan) return { kind: "plan", provider: plan[1] as "chatgpt" | "supergrok" };
+  // A Grok plan signs in through Grok's own program; links in older answers keep working.
+  if (plan) return plan[1] === "chatgpt" ? { kind: "plan", provider: "chatgpt" } : { kind: "sign-in", driverKind: "grokAgent" };
   const engine = ENGINE_LINK.exec(href);
   const driverKind = engine ? ENGINE_CHAT_LINK_DRIVERS.get(engine[2]!) : undefined;
   return engine && driverKind ? { kind: engine[1] as "sign-in" | "set-up", driverKind } : null;

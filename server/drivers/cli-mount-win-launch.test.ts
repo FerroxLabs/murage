@@ -1,4 +1,4 @@
-import { expect, it, vi } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -11,17 +11,19 @@ import { createMcpMountAdmission } from "./mcp-mounts.ts";
 import { InternalCapabilities } from "../internal-capabilities.ts";
 import { createProxyReleaseAuthority } from "../consuming-turn-ingress.ts";
 import { consumingFixture } from "../testing/consuming-fixture.ts";
+import { builtAddonPath, useRealExclusion } from "../testing/engine-exclusion-fake.ts";
+import { fixtureBoundTurn } from "../testing/mcp-admission-fixture.ts";
 import { recordEvents } from "../testing/events.ts";
 import { removeTempDir } from "../testing/cleanup.ts";
 import * as procs from "../procs.ts";
 import type { ProviderInstance } from "../contracts.ts";
 
-const enabled = process.platform === "win32" && process.env.MURAGE_WIN_REAL === "1";
-if (!enabled) console.info("T-WIN-LAUNCH skipped: requires win32 and MURAGE_WIN_REAL=1 (real Windows job addon and IPC).");
-
 // No process, job, relay, proxy or broker is mocked. Only the model-facing CLI
 // is a deterministic fixture; it starts the real shim and calls approve over MCP.
-it.skipIf(!enabled)("T-WIN-LAUNCH: mounted approval card round trip through the real job launcher and IPC bridge", async () => {
+it.skipIf(process.platform !== "win32")("T-WIN-LAUNCH: mounted approval card round trip through the real job launcher and IPC bridge", async () => {
+  const addon = builtAddonPath() ?? process.env.MURAGE_TEST_NATIVE_ADDON;
+  if (!addon) throw new Error("The Windows job launcher test requires the native engine-exclusion addon");
+  onTestFinished(useRealExclusion(addon));
   const scratch = mkdtempSync(join(tmpdir(), "murage-win-relay-"));
   const fixture = consumingFixture(undefined, { threadId: "win-relay", botId: "win-relay" });
   const caps = new InternalCapabilities();
@@ -77,8 +79,8 @@ it.skipIf(!enabled)("T-WIN-LAUNCH: mounted approval card round trip through the 
     });
     children.length = 0; // exclude catalog probes
     recorder = recordEvents(instance.adapter);
-    const sent = await instance.adapter.sendTurn({ threadId: "win-relay", text: "__fixture_permission_tool__", cwd: scratch,
-      warmIdentity: { botId: "win-relay", audience: "owner" }, releaseBinding: fixture.binding, mountAdmission: admission });
+    const sent = await instance.adapter.sendTurn(fixtureBoundTurn({ threadId: "win-relay", text: "__fixture_permission_tool__", cwd: scratch,
+      warmIdentity: { botId: "win-relay", audience: "owner" }, releaseBinding: fixture.binding, mountAdmission: admission }));
     const card = await recorder.until(event => event.type === "request.opened" && event.turnId === sent.turnId);
     expect(relays).toHaveLength(1);
     expect(relays[0]!.mounts.size).toBeGreaterThan(0);

@@ -1,3 +1,5 @@
+import { OUTLOOK_APPROVAL } from "../../shared/connected-app-errors";
+import { OutlookApproval } from "./OutlookApproval";
 import { t } from "@/lib/i18n";
 import { chatCard, cardIcon, cardActions } from "./ChatCard";
 import { useCallback, useEffect, useState } from "react";
@@ -178,7 +180,7 @@ export function ConnectorCard({ botId, threadId, message }: { botId: string; thr
                 Sign in or enter the app key on the secure connection page, never in chat.
               </p>
             )}
-            {error && <p className="mt-2 text-[12px] text-danger">{error}</p>}
+            {connector.slug === "outlook" && error === OUTLOOK_APPROVAL ? <OutlookApproval /> : error && <p className="mt-2 text-[12px] text-danger">{error}</p>}
             <ActionStatus action={dismissAction} className="mt-2" />
           </div>
         </div>

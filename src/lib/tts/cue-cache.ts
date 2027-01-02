@@ -1,10 +1,11 @@
 // Pre-synthesized acknowledgement clips ("One sec."), fetched once at call
 // start so a slow turn can cue at once instead of waiting on a provider
 // round trip. Best effort: a failed fetch just means no cue for that phrase.
+import { type FluxCheckReason } from "../../../shared/flux-refusal";
 import { t } from "@/lib/i18n";
 import type { AckKey } from "@/lib/call-ack";
 
-type CueLifecycle = { signal?: AbortSignal; onBudget?: () => void };
+type CueLifecycle = { signal?: AbortSignal; onBudget?: (reason?: FluxCheckReason) => void };
 type CueVoice = { botId: string; voiceId?: string; locale: string };
 
 export class CueCache {
@@ -23,7 +24,7 @@ export class CueCache {
    *  burst the speech provider). Never rejects. */
   async prewarm(o: CueVoice & CueLifecycle & { keys: AckKey[] }): Promise<void> {
     let stopped = false;
-    const onBudget = () => { stopped = true; if (!o.signal?.aborted) o.onBudget?.(); };
+    const onBudget = (reason?: FluxCheckReason) => { stopped = true; if (!o.signal?.aborted) o.onBudget?.(reason); };
     for (const key of o.keys) {
       if (stopped || o.signal?.aborted) return;
       const id = this.keyOf({ ...o, key });

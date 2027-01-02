@@ -24,7 +24,6 @@ import { makeLateTerminalDriver } from "../testing/fake-late-terminal-driver.ts"
 import { liveTurnGenerationOn } from "../internal-capabilities.ts";
 import { database } from "../database.ts";
 
-const posixOnly = process.platform === "win32" ? it.skip : it;
 const gate = join(DATA_DIR, "rr7-gate");
 let url = "";
 let headers: Record<string, string> = {};
@@ -82,7 +81,7 @@ const createRoom = async (name: string, ...ids: string[]) => {
   return made.body.group as { id: string; threadId: string };
 };
 
-posixOnly("RR7-R deleting a room member while the room's own dispatch holds the responder's turn in the room thread (before turn.started) is an audience change", async () => {
+it("RR7-R deleting a room member while the room's own dispatch holds the responder's turn in the room thread (before turn.started) is an audience change", async () => {
   // the room dispatch (index.ts beginInternalTurn from the room turn path, ASTRA :5102's production site). PATCH /api/groups refuses a
   // member change while the room works (409), so the member leaves the way the server still allows then: its bot is deleted (the
   // deletion's roster save narrows the room through the same roomNarrowed). It runs FIRST: the room turn's completion runs the project
@@ -112,7 +111,7 @@ posixOnly("RR7-R deleting a room member while the room's own dispatch holds the 
   expect(liveTurnGenerationOn([room.threadId])).toBe(false);
 }, 120_000);
 
-posixOnly("RR7-G removing a bot from a room while the server's own dispatch holds a turn on its thread (before turn.started) is an audience change", async () => {
+it("RR7-G removing a bot from a room while the server's own dispatch holds a turn on its thread (before turn.started) is an audience change", async () => {
   const lead = await createBot("DispatchLead"), leaver = await createBot("DispatchLeaver");
   const room = await createRoom("Dispatch pitch room", lead.id, leaver.id);
   rmSync(gate, { force: true }); rmSync(`${gate}.waiting`, { force: true }); // the gate is armed again
@@ -141,7 +140,7 @@ posixOnly("RR7-G removing a bot from a room while the server's own dispatch hold
   expect(liveTurnGenerationOn([leaver.threadId])).toBe(false);
 }, 120_000);
 
-posixOnly("RR7-G control: the same removal with no turn on the leaver's threads stays scoped to those threads", async () => {
+it("RR7-G control: the same removal with no turn on the leaver's threads stays scoped to those threads", async () => {
   writeFileSync(gate, "release");
   expect((await api("POST", "/api/memory/action", { action: "configure", mode: "active" })).status).toBe(200);
   const lead = await createBot("QuietLead"), leaver = await createBot("QuietLeaver");

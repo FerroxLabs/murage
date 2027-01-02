@@ -33,7 +33,7 @@ import { readBotRecords } from "./bot-turn-state.ts";
 import { removeTempDir, waitForExit } from "./testing/cleanup.ts";
 import { freePortBlock } from "./testing/ports.ts";
 import { openSse } from "./testing/sse.ts";
-import { BASE, FAKE_CLAUDE_CLI, FIXTURE_ENGINE_OVERRIDES, ROOT, SERVER_DIR, WEBHOOK_BASE, indexDisplayApis, boxStubPort, browserFixtureArgs, browserMount, browserNativeEvents, browserRegisterDelayMs, browserRpc, browserSession, expectStoppedTestServerCleanly, fakeClaudeDump, home, privateDesktopHeaders, readJsonFileWhenReady, holdBoxSlowValidation, setBrowserRegisterDelayMs, startInternalFixtureTurn, storedMessageCount, waitForIsolatedServer } from "./testing/index-harness.ts";
+import { BASE, FAKE_CLAUDE_CLI, FIXTURE_ENGINE_OVERRIDES, ROOT, SERVER_DIR, WEBHOOK_BASE, indexDisplayApis, boxStubPort, browserFixtureArgs, browserMount, browserNativeEvents, browserRegisterDelayMs, browserRpc, browserSession, expectStoppedTestServerCleanly, fakeClaudeDump, home, privateDesktopHeaders, readJsonFileWhenReady, holdBoxSlowValidation, setBrowserRegisterDelayMs, startInternalFixtureTurn, storedMessageCount, waitForFixturePrompt, waitForIsolatedServer } from "./testing/index-harness.ts";
 import { ISOLATED_START_MS, browserEngineRefusesHost } from "./testing/index-harness.ts";
 
 const { api, desktopApi: rawDesktopApi } = indexDisplayApis();
@@ -608,6 +608,7 @@ describe("harness HTTP API", () => {
       stdio: ["ignore", "pipe", "pipe", "ipc"],
     });
     const isolatedDesktopHeaders = privateDesktopHeaders(isolatedChild);
+    isolatedChild.stdout!.resume(); // unread, a full pipe stops the server on Windows
     isolatedChild.stderr!.on("data", (chunk) => (isolatedStderr += chunk));
     type IsolatedApiBody =
       | { modelSelection: { instanceId: string; model: string }; requireAvailableModel: boolean }
@@ -728,6 +729,7 @@ describe("harness HTTP API", () => {
       },
     );
     const isolatedDesktopHeaders = privateDesktopHeaders(isolatedChild);
+    isolatedChild.stdout!.resume(); // unread, a full pipe stops the server on Windows
     isolatedChild.stderr!.on("data", (chunk) => (isolatedStderr += chunk));
     const isolatedApi = async (method: string, path: string, body?: unknown, headers: Record<string, string> = {}): Promise<{ status: number; body: any }> => {
       const response = await fetch(`http://127.0.0.1:${isolatedPort}${path}`, {
@@ -809,6 +811,7 @@ describe("harness HTTP API", () => {
       stdio: ["ignore", "pipe", "pipe", "ipc"],
     });
     const isolatedDesktopHeaders = privateDesktopHeaders(isolatedChild);
+    isolatedChild.stdout!.resume(); // unread, a full pipe stops the server on Windows
     isolatedChild.stderr!.on("data", (chunk) => (isolatedStderr += chunk));
     const isolatedApi = async (method: string, path: string, body?: unknown, headers: Record<string, string> = {}): Promise<{ status: number; body: any }> => {
       const response = await fetch(`http://127.0.0.1:${isolatedPort}${path}`, {
@@ -942,6 +945,7 @@ describe("harness HTTP API", () => {
     });
     let createdBotId = "";
     const isolatedDesktopHeaders = privateDesktopHeaders(isolatedChild);
+    isolatedChild.stdout!.resume(); // unread, a full pipe stops the server on Windows
     isolatedChild.stderr!.on("data", (chunk) => (isolatedStderr += chunk));
     const isolatedApi = async (method: string, path: string, body?: unknown, headers: Record<string, string> = {}): Promise<{ status: number; body: any }> => {
       const response = await fetch(`http://127.0.0.1:${isolatedPort}${path}`, {
@@ -1138,7 +1142,7 @@ describe("harness HTTP API", () => {
     await desktopApi("PATCH", "/api/config", { localVm: { mode: "shared", maxInstances: 2 } });
   });
 
-  it("keeps an active turn alive when only the room silence limit changes", async () => {
+  it("keeps an active turn alive when only the room silence limit changes", async ({ signal }) => {
     const created = await desktopApi("POST", "/api/bots", {});
     const botId = created.body.bot.id;
     const room = (await api("POST", "/api/groups", {
@@ -1156,7 +1160,7 @@ describe("harness HTTP API", () => {
       rmSync(fakeClaudeDump, { force: true });
       const sent = await desktopApi("POST", `/api/groups/${room.id}/messages`, { text: "stay active" });
       expect(sent.status).toBe(202);
-      await expect.poll(() => existsSync(fakeClaudeDump), { timeout: 5_000 }).toBe(true);
+      await waitForFixturePrompt("stay active", signal);
 
       const before = (await api("GET", "/api/bots")).body;
       expect(before.bots.find((bot: { id: string }) => bot.id === botId)?.busy).toBe(true);
@@ -1456,6 +1460,7 @@ describe("harness HTTP API", () => {
     try {
       const chief = (await desktopApi("POST", "/api/bots", { name: "Twofold Chief", section: "Twofold Leadership" })).body.bot;
       ids.push(chief.id);
+      expect((await desktopApi("PATCH", `/api/bots/${chief.id}`, { computer: "off", browser: false, composio: false })).status).toBe(200);
       // An earlier test's workspace Chief still sits (DELETE refuses it: chief-transfer.ts:24), so take the role the owner's way.
       const sitting = (await desktopApi("GET", "/api/bots?messages=0")).body.bots
         .find((bot: { id: string; chiefOfStaff?: boolean; chiefScope?: string }) => bot.id !== chief.id && bot.chiefOfStaff && (bot.chiefScope ?? "workspace") === "workspace");
@@ -1506,22 +1511,8 @@ describe("harness HTTP API", () => {
     let orphanRoutineId = "";
     let legacyRoutineId = "";
     try {
-      const selected = await desktopApi("PATCH", `/api/bots/${bot.id}`, {
-        modelSelection: { instanceId: "claude", model: "claude-sonnet-5" },
-      });
-      expect(selected.status).toBe(200);
-
-      rmSync(fakeClaudeDump, { force: true });
-      expect((await desktopApi("POST", `/api/bots/${bot.id}/messages`, { text: "prepare a routine" })).status).toBe(202);
-      const dump = await readJsonFileWhenReady<{
-        mcpConfig: { mcpServers: { agents: { env: { MURAGE_COMMS_TOKEN: string } } } };
-      }>(fakeClaudeDump);
-      const token = dump.mcpConfig.mcpServers.agents.env.MURAGE_COMMS_TOKEN;
-      expect(token).toMatch(/^[a-f0-9]{48}$/);
-      let internalHeaders = {
-        authorization: `Bearer ${token}`,
-        "content-type": "application/json",
-      };
+      expect((await desktopApi("PATCH", `/api/bots/${bot.id}`, { computer: "off", browser: false, composio: false })).status).toBe(200);
+      let internalHeaders = (await startInternalFixtureTurn(bot.id, undefined, "prepare a routine")).headers;
 
       const before = await fetch(
         `${BASE}/api/internal/routines?fromBotId=${encodeURIComponent(bot.id)}&fromThreadId=${encodeURIComponent(bot.threadId)}`,
@@ -1899,13 +1890,10 @@ describe("harness HTTP API", () => {
     let room: any;
     try {
       expect((await desktopApi("PATCH", "/api/config", { features: { skillRecorder: true } })).status).toBe(200);
-      expect((await desktopApi("PATCH", `/api/bots/${bot.id}`, { modelSelection: { instanceId: "claude", model: "claude-sonnet-5" } })).status).toBe(200);
+      expect((await desktopApi("PATCH", `/api/bots/${bot.id}`, { computer: "off", browser: false, composio: false })).status).toBe(200);
       room = (await api("POST", "/api/groups", { name: "Room proposals", memberIds: [bot.id] })).body.group;
       expect((await desktopApi("PATCH", `/api/groups/${room.id}/setup`, { action: "skip" })).status).toBe(200);
-      rmSync(fakeClaudeDump, { force: true });
-      expect((await desktopApi("POST", `/api/groups/${room.id}/messages`, { text: "prepare a skill and a routine" })).status).toBe(202);
-      const dump = await readJsonFileWhenReady<{ mcpConfig: { mcpServers: { agents: { env: { MURAGE_COMMS_TOKEN: string } } } } }>(fakeClaudeDump);
-      const headers = { authorization: `Bearer ${dump.mcpConfig.mcpServers.agents.env.MURAGE_COMMS_TOKEN}`, "content-type": "application/json" };
+      const { headers } = await startInternalFixtureTurn(bot.id, room.id, "prepare a skill and a routine");
       const skill = await fetch(`${BASE}/api/internal/skills/stage`, { method: "POST", headers, body: JSON.stringify({
         fromBotId: bot.id, fromThreadId: room.threadId, action: "create", source: "conversation", gist: "Room skill",
         skill_md: "---\nname: room-skill\ndescription: Room skill\n---\n\n# room-skill\n\nDo the reviewed thing.\n" }) });

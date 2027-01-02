@@ -1,5 +1,6 @@
 // control: real subprocess transport with isolated lineage, authority and ingress.
 import { spawn, type ChildProcess } from "node:child_process";
+import { addAbortListener } from "node:events";
 import { createServer } from "node:http";
 import type { AddressInfo, Socket } from "node:net";
 import { existsSync, mkdtempSync } from "node:fs";
@@ -59,7 +60,7 @@ export async function runBoundBridge(script: string, requests: string[], count: 
     owner?: boolean;
     /** ms to wait (after the previous request) before request i is offered; request indexes in `raw` go straight to the child's stdin
      * (the child's own line cap is the hop under test, not the relay's ingress in front of it). */
-    delays?: number[]; raw?: number[]; timeoutMs?: number } = {}): Promise<string[]> {
+    delays?: number[]; raw?: number[]; timeoutMs?: number; signal?: AbortSignal } = {}): Promise<string[]> {
   // This fixture-only supervisor notice follows the real entry's import and
   // launch call. A syntax/import failure must not pass a zero-output case.
   script += '\nprocess.send?.({ type: "fixture-entry-ready" });';
@@ -72,17 +73,20 @@ export async function runBoundBridge(script: string, requests: string[], count: 
       stdio: ["pipe", "pipe", "pipe", "ipc"], env: { PATH: process.env.PATH, ...options.env, HOME: home, USERPROFILE: home, MURAGE_DATA_DIR: home, NODE_ENV: "test" },
     });
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let abort: ReturnType<typeof addAbortListener> | undefined;
     try {
       let terminal: unknown;
-      child.on("message", message => {
-        if ((message as { type?: string })?.type === "fixture-entry-ready") {
-          for (const request of requests) child.stdin!.write(request + "\n");
-          if (eof) child.stdin!.end();
-        } else terminal = message;
-      });
       const output = await new Promise<string[]>((resolve, reject) => {
         const output: string[] = []; let pending = "";
-        timer = setTimeout(() => reject(new Error("baseline fixture timeout")), 8000);
+        if (options.signal) abort = addAbortListener(options.signal, () => reject(new Error("baseline fixture case aborted")));
+        else timer = setTimeout(() => reject(new Error("baseline fixture timeout")), 8000);
+        child.on("message", message => {
+          if ((message as { type?: string })?.type === "fixture-entry-ready") {
+            if (options.signal) timer = setTimeout(() => reject(new Error("baseline fixture response timeout")), 8000);
+            for (const request of requests) child.stdin!.write(request + "\n");
+            if (eof) child.stdin!.end();
+          } else terminal = message;
+        });
         child.stderr!.resume(); child.on("error", reject);
         child.stdin!.on("error", reject); child.stdout!.on("error", reject);
         child.stdout!.setEncoding("utf8").on("data", chunk => {
@@ -103,6 +107,7 @@ export async function runBoundBridge(script: string, requests: string[], count: 
       }
       return output;
     } finally {
+      abort?.[Symbol.dispose]();
       if (timer) clearTimeout(timer);
       await stopBoundChild(child);
       removeTempDirSync(home);
@@ -153,12 +158,15 @@ export async function runBoundBridge(script: string, requests: string[], count: 
   const output: string[] = []; let pending = "", entryReady = false, raceReached = false;
   let replacement: ReturnType<typeof consumingFixture> | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let abort: ReturnType<typeof addAbortListener> | undefined;
+  const responseMs = (options.timeoutMs ?? 8000) + (options.slowVerdictMs ?? 0) + (options.slowUpstreamMs ?? 0);
   const counts = () => `role=${options.role ?? "containerMcp"} phase=${phase} ready=${Number(entryReady)} requests=${requests.length} httpStarted=${httpStarted} httpBodies=${httpBodies} httpDenied=${httpDenied} verdicts=${verdicts} stdoutBytes=${stdoutBytes} pendingBytes=${Buffer.byteLength(pending)} envelopes=${envelopes} accepted=${output.length} acknowledgements=${acknowledgements} terminals=${terminals} stderrBytes=${stderrBytes} sealed=${Number(instance.ingress.sealed)} refusals=${fixture.refusals} exited=${Number(child.exitCode !== null || child.signalCode !== null)} sockets=${sockets.size}`;
   const diagnostic = (reason: string) => new Error(`${reason}: ${counts()}`);
   try {
     phase = 1;
     return await new Promise<string[]>((resolve, reject) => {
-      timer = setTimeout(() => reject(diagnostic("bound fixture timeout")), (options.timeoutMs ?? 8000) + (options.slowVerdictMs ?? 0) + (options.slowUpstreamMs ?? 0));
+      if (options.signal) abort = addAbortListener(options.signal, () => reject(diagnostic("bound fixture case aborted")));
+      else timer = setTimeout(() => reject(diagnostic("bound fixture timeout")), responseMs);
       instance.ingress.supervise(child);
       child.stderr!.on("data", chunk => { stderrBytes += chunk.length; });
       child.on("error", reject);
@@ -179,6 +187,7 @@ export async function runBoundBridge(script: string, requests: string[], count: 
           }
           if ((message as { type?: string })?.type === "fixture-entry-ready") {
             expect(entryReady).toBe(false); entryReady = true;
+            if (options.signal) timer = setTimeout(() => reject(diagnostic("bound fixture response timeout")), responseMs);
             if (!options.delays && !options.raw) {
               for (const request of requests) instance.ingress.request(request, () => { child.stdin!.write(request + "\n"); });
               if (eof) child.stdin!.end();
@@ -265,6 +274,7 @@ export async function runBoundBridge(script: string, requests: string[], count: 
     throw error;
   } finally {
     phase = 2;
+    abort?.[Symbol.dispose]();
     if (timer) clearTimeout(timer);
     instance.dispose();
     if (child.connected) child.disconnect();

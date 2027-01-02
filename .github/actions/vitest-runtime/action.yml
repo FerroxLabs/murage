@@ -34,6 +34,12 @@ runs:
       # hash-pinned fixture before tests, not skip it or fetch during inference.
       shell: bash
       run: node --experimental-strip-types scripts/qualify-memory-runtime.ts --prepare-model --allow-download --destination "${{ github.workspace }}/.planning/memory-evidence/model"
+    - name: Cache the Electron test archive (Linux)
+      if: runner.os == 'Linux'
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/.cache/electron
+        key: electron-test-runtime-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml') }}
     - name: Prepare Electron test runtime
       shell: bash
       run: node --input-type=commonjs -e "require('electron')"

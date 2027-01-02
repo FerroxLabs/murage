@@ -7,6 +7,7 @@
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { act, createElement as h, useSyncExternalStore } from "react";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, installDOMHarness, mount } from "../testing/dom-harness";
@@ -109,10 +110,14 @@ describe("projects in the sidebar, two windows and real files", () => {
           return read(path, ...args);
         };
       }
-      if (fs.existsSync(join(data, "low-start"))) fs.statfsSync = (path, options) => {
-        const disk = statfs(path, options);
-        return path === data ? { ...disk, bavail: options?.bigint ? 0n : 0 } : disk;
-      };
+      if (fs.existsSync(join(data, "low-start"))) {
+        const { dataDirLeasePaths } = await import(${JSON.stringify(pathToFileURL(join(process.cwd(), "electron", "data-dir-lease.mjs")).href)});
+        const { canonicalDataDir } = dataDirLeasePaths(data);
+        fs.statfsSync = (path, options) => {
+          const disk = statfs(path, options);
+          return path === canonicalDataDir ? { ...disk, bavail: options?.bigint ? 0n : 0 } : disk;
+        };
+      }
       if (fs.existsSync(join(data, "later"))) {
         const now = Date.now;
         Date.now = () => now() + 26 * 3600000;

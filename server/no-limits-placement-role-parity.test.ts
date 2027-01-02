@@ -1,20 +1,21 @@
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { expect, it } from 'vitest';
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { fixturePath as join, physicalDir, scratch, systemDir, systemFile } from './testing/no-limits-paths.ts';
 import { lex, literalText, type Word } from './shell/lex.ts';
 import { newContext, simpleCommand } from './shell/walk.ts';
 import { effectiveDestinations } from './no-limits-placement.ts';
 
 it('ROLE-PARITY-C2b preserves frozen rows plus the three binding R-CARD receiver additions', () => {
-  const cwd = mkdtempSync(join(tmpdir(), 'nl-role-parity-'));
+  // Windows has no /etc: there its own folder with the hosts file is used, and the frozen rows' /etc stands for it.
+  const win = process.platform === 'win32', hosts = win ? systemFile : '/etc/hosts';
+  const cwd = scratch('nl-role-parity-');
   try {
     for (const dir of ['src', 'd/src', 'safe', 'home']) mkdirSync(join(cwd, dir), { recursive: true });
     for (const file of ['blob', 'plain', 'src/blob']) writeFileSync(join(cwd, file), 'fixture');
-    symlinkSync('/etc/hosts', join(cwd, 'd/blob'));
-    symlinkSync('/etc/hosts', join(cwd, 'd/src/blob'));
+    symlinkSync(hosts, join(cwd, 'd/blob'));
+    symlinkSync(hosts, join(cwd, 'd/src/blob'));
     symlinkSync('d', join(cwd, 'linkdir'));
     symlinkSync('plain', join(cwd, 'h'));
     const commands = ['cp', 'mv', 'ln', 'install'].flatMap(program => [
@@ -33,7 +34,7 @@ it('ROLE-PARITY-C2b preserves frozen rows plus the three binding R-CARD receiver
       'rsync --link-dest=safe blob d/', 'rsync --copy-dest safe blob d/',
     ]);
     const rows = commands.map(text => {
-      const words = lex(text).filter(token => token.kind === 'word').map(token => (token as { word: Word }).word);
+      const words = lex(win ? text.replace(/(?<= )\/etc$/, systemDir) : text).filter(token => token.kind === 'word').map(token => (token as { word: Word }).word);
       const walk = newContext(cwd);
       const result = effectiveDestinations(simpleCommand(literalText(words[0]!)!, words.slice(1), walk), { cwd, home: join(cwd, 'home') }, walk)!;
       return { text, sources: result.sources, sourceWords: result.sourceWords, destinationWord: result.destinationWord,
@@ -43,8 +44,8 @@ it('ROLE-PARITY-C2b preserves frozen rows plus the three binding R-CARD receiver
         })), decisions: result.decisions.map(decision => ({ reason: decision.reason, lexical: decision.lexical, physical: decision.physical, placement: decision.destinationPlacement })) };
     });
     // macOS keeps /etc as a link to /private/etc; the resolver reports the real folder and the frozen rows say /etc.
-    const etc = process.platform === 'win32' ? '/etc' : realpathSync.native('/etc');
-    const normalized = JSON.stringify(rows, null, 2).replaceAll(cwd, '<root>').replaceAll(`"${etc}`, '"/etc') + '\n';
+    const etc = win ? [physicalDir, systemDir] : [realpathSync.native('/etc')];
+    const normalized = etc.reduce((text, dir) => text.replaceAll(`"${dir}`, '"/etc'), JSON.stringify(rows, null, 2).replaceAll(cwd, '<root>')) + '\n';
     const target = new URL('./testing/fixtures/no-limits-placement-c2b-base.json', import.meta.url);
     if (process.env.NLSYM_C3_CAPTURE_PLACEMENT === '1') writeFileSync(target, normalized);
     const expected = JSON.parse(readFileSync(target, 'utf8'));

@@ -8,6 +8,7 @@ import { useEffect, useRef, useState } from "react";
 import { t } from "@/lib/i18n";
 import { activityTime } from "@/lib/project-activity";
 import { backupDoubt, backupHeadline, backupOverdue, backupSummary, type BackupScheduleBridge } from "@/components/backups-section-ui";
+import { incompleteBackup } from "../../../shared/backup-skipped.mjs";
 import { scheduleNeedsReview } from "@/components/backup-schedule-ui";
 
 /** `look`: the owner should open Backups. `paused`: a restore holds the schedule, it starts again by itself. */
@@ -40,6 +41,8 @@ export function readBackup(status: BackupScheduleStatus, now: number): BackupRea
   if (status.error || status.relaunchBlocked || status.heldBy || (status.phase === "waiting" && !startsByItself(status)) || status.phase === "skipped") return look();
   if (status.lastAttempt === "closed" && !status.pending) return { state: "look", line: closedReason(status) };
   if (status.restoreDeferred) return { state: "paused", line: reason(status), say: reason(status) };
+  const warning = incompleteBackup(status.lastSkipped);
+  if (status.lastVerified && warning) return { state: "look", line: warning };
   const last = status.lastVerified?.verifiedAt, overdue = last !== undefined && backupOverdue(status, now);
   // Murage was busy or was closed in the middle: it starts by itself, so that is no headline while the last backup is recent.
   if (status.phase === "waiting" && startsByItself(status) && !overdue) return { state: "paused", line: reason(status), say: reason(status) };

@@ -4,13 +4,14 @@
 // 1.0.25) is replaced by recover() alone: the old record is superseded once, ONE new card is presented, and the
 // stale Allow delivers nothing. Owners: recovery check + witness = q1026-carried-a.
 // Entry: the real boot path d.recover() over an installed queue source (as no-limits-queue-release-1019.test.ts).
-import {mkdtempSync,mkdirSync,symlinkSync} from 'node:fs';
+import {mkdtempSync,mkdirSync} from 'node:fs';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {expect,it,vi} from 'vitest';
 import {fixture,d,card,baseCard,baseRun} from './fixture.ts';
 import * as records from './records.ts';
 import {removeTempDir} from '../testing/cleanup.ts';
+import {registeredWipeProjects} from '../wipe/registry.ts';
 import {RELEASE_SUPERSEDED} from './release-guard.ts';
 
 it('A-W8 service recovery of an approved wipe saved under another fingerprint version: one supersede write, one presentation, no epoch rotation, no stale delivery',async()=>{
@@ -59,8 +60,10 @@ it('A-W8 service recovery of an approved wipe saved under another fingerprint ve
 // The rollback direction (a v5 card read by 1.0.25) runs 1.0.25 code; its comparator is the same exact equality (A-W5).
 type Fx=ReturnType<typeof fixture>;
 function liveWipeCard(f:Fx,root:string,key:string){
- mkdirSync(join(root,'out'));symlinkSync('/etc',join(root,'out','system'));
- const input={command:'rm -rf out/system/',cwd:root},outcome=d.decide(f.open(key,input,{tool:'Bash',toolCall:{name:'Bash',input}}),baseCard);
+ const project=join(root,'project');
+ mkdirSync(project);
+ registeredWipeProjects.replace(root,[project]);
+ const input={command:'rm -rf ./project',cwd:root},outcome=d.decide(f.open(key,input,{tool:'Bash',toolCall:{name:'Bash',input}}),baseCard);
  if(outcome.kind!=='card')throw Error('wipe card required');return outcome.ref;
 }
 function heldFromOtherVersion(f:Fx,id:string){
@@ -87,7 +90,7 @@ it('A-W6 (guard) live No limits Allow on a card held under v4: 0 stale deliverie
   expect(f.respond).not.toHaveBeenCalled();
   await d.answerApproval(open[0]!.ref,{behavior:'allow'});
   expect(f.respond).toHaveBeenCalledOnce();
- }finally{f.dispose();await removeTempDir(root);}
+ }finally{registeredWipeProjects.drop(root);f.dispose();await removeTempDir(root);}
 });
 it('A-W7 (guard) engine restart: a wipe card held under v4 expires on recover(), no delivery and no new card',async()=>{
  const f=fixture('unlimited'),root=mkdtempSync(join(tmpdir(),'s10-release-'));
@@ -100,5 +103,5 @@ it('A-W7 (guard) engine restart: a wipe card held under v4 expires on recover(),
   expect(d.openApprovals('t')).toHaveLength(0);
   expect(f.store.messagesFor('t').filter(message=>message.card)).toHaveLength(cardsBefore);
   expect(f.respond).not.toHaveBeenCalled();
- }finally{f.dispose();await removeTempDir(root);}
+ }finally{registeredWipeProjects.drop(root);f.dispose();await removeTempDir(root);}
 });

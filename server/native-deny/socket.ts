@@ -4,7 +4,7 @@ import net, { type Socket } from "node:net";
 import { writeFileSync } from "../counted-fs.ts";
 import { chmodSync, lstatSync, readFileSync, rmSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
-import { canonicalJson, sha256 } from "./compile.ts";
+import { canonicalJson, pathAliases, sha256 } from "./compile.ts";
 import { decideNoLimitsNative, operationSha256, NATIVE_DENY_DEADLINE_MS, retireNativeDenySession, verifyNativeDenyIntegrity, type NativeDenyReply, type NativeDenyRequest, type NativeDenySession } from "./backstop.ts";
 import { GATE_MESSAGE_BYTES, hookSocketPath } from "./upstream.ts";
 
@@ -20,7 +20,9 @@ export async function startNativeDenySocket(session: NativeDenySession, options:
   const { path, envFile } = options;
   // Reserve transport paths in the compiled policy before emission and launch.
   for (const file of [envFile, ...(process.platform === "win32" ? [] : [path])]) {
-    if (!session.spec.selfPaths.some(root => file === root || file.startsWith(root.endsWith("/") ? root : root + "/"))) throw Error("native-deny transport path absent from deny spec");
+    for (const alias of pathAliases(file)) {
+      if (!session.spec.selfPaths.some(root => alias === root || alias.startsWith(root.endsWith("/") ? root : root + "/"))) throw Error("native-deny transport path absent from deny spec");
+    }
   }
   for (const dir of [dirname(envFile), ...(process.platform === "win32" ? [] : [dirname(path)])]) {
     const stat = lstatSync(dir);

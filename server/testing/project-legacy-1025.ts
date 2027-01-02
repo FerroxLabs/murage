@@ -24,11 +24,10 @@ export const CARD_1025_INSTRUMENTATION = historicalRoutes({
     ['const retired = name === "assign" || name === "review-assign" || (name === "card-manage" && body.action !== "cancel");', "const retired = false;"],
     // No card-executor retire entry: P04d (q1026-fpfixD1, 706d944829d) put the 1.0.25 hook `ready: request => !holdStagedAssignment(request)`
     // back in index.ts, so the old anchor is gone and a stale anchor stops the server before it is ready.
-    [`  retire: request => {
-    if (request.verb !== "routine" || !request.workItemId) return false;
+    // Keep the pending Stop check when the train also retires owner sends here.
+    [`    if (request.verb !== "routine" || !request.workItemId) return false;
     retireQueuedProjectRequest(request, Date.now());
-    return true;
-  },`, ""],
+    return true;`, "    return false;"],
     [", dispatchReviews: false", ""],
     [`const outcome: EnvelopeOutcome = status === "assign" || status === "review"
       ? { ok: false, status, reason: BOARDS_REPLACED }

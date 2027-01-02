@@ -15,7 +15,7 @@ export function recallNoticeText(text: string): string | undefined {
   if(text==="Murage couldn't start this reply. Send it again.")return t('memoryRecall.murageNotStarted');
   if(text===MURAGE_RESTART_TO_SEND_LINE)return t('memoryRecall.murageRestartToSend');
   if(text===SIGN_IN_RESUMED_LINE)return t('memoryRecall.signInResumed');
-  if(text===NOT_SENT_AGAIN)return `${t('modelSignIn.signedIn')}. ${t('engineChoice.unsent')} ${t('sendNotice.sendAgain')}`;
+  if(text===NOT_SENT_AGAIN)return `${t('modelSignIn.signedIn')}. ${t('engineChoice.unsent')}`;
   if(text===SIGN_IN_CHANGED_LINE)return t('memoryRecall.signInResumeChanged');
   if(isMeteredSignInLine(text))return t('memoryRecall.signInResumePlan');
   if(text==="Bots were not given a pinned note because its supporting replies could not be used or fully checked. Unpin it in Memory, then pin a newer one if you still want it.")return t('memoryRecall.withheldPin');

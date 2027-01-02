@@ -278,7 +278,7 @@ export function releaseGateVerdict(routeVerdict, installedExclusions) {
 export async function main(args = process.argv.slice(2)) {
   const mode = args[0];
   check(['--fake', '--live'].includes(mode) && args[1] === '--out' && args[2], 'Usage: node --experimental-strip-types scripts/web-read-replay/run.mjs --fake|--live --out NEW_DIRECTORY');
-  check(process.platform === 'linux', 'Linux fixture only; never run on the Mac');
+  check(process.platform === 'linux' || mode === '--fake' && process.platform === 'win32', 'Linux fixture only; never run on the Mac');
   const out = resolve(args[2]); check(!out.startsWith('/dev/') && out !== '/dev' && !existsSync(out), 'Use a new evidence directory outside /dev'); evidenceDir(out);
   const report = { gate: 'G-WEB', mode, verdict: 'UNVERIFIED', node: process.version, fakeHostPower: mode === '--fake' ? 'test-only unwrapped fake executables' : undefined, tree: process.env.WEBREAD_REVISION || git(['rev-parse', 'HEAD'], ROOT, process.env), sourceLength: source.length, sourceHash: hash(source), engines: [], rows: [], errors: [] };
   report.sourceHashes = Object.fromEntries([
@@ -345,9 +345,17 @@ export async function main(args = process.argv.slice(2)) {
     report.routeVerdict = report.rows.length === specs.length && report.engines.every(e => e.status === 'PASS') && !report.errors.length ? 'PASS' : report.engines.some(e => e.status === 'UNVERIFIED') ? 'UNVERIFIED' : 'FAIL';
   } catch (error) { report.errors.push(error.message); const log = /see (\/[^\n]+\.log)/.exec(error.message)?.[1]; if (log && existsSync(log)) writeEvidence(join(out, 'startup.log'), readFileSync(log)); }
   finally {
-    await f?.client.disconnect();
-    if (owned) { if (f) await removeTempDir(f.work, { strict: true }); await owned.close(); writeEvidence(join(out, 'server.log'), readFileSync(owned.info.logPath)); }
-    else await f?.close();
+    try {
+      await f?.client.disconnect();
+      if (owned) {
+        await owned.close();
+        if (f) await removeTempDir(f.work, { strict: true });
+        writeEvidence(join(out, 'server.log'), readFileSync(owned.info.logPath));
+      } else await f?.close();
+    } catch (error) {
+      report.routeVerdict = 'FAIL';
+      report.errors.push(`Replay cleanup: ${error.message}`);
+    }
     if (site) { site.server.closeAllConnections(); await new Promise(r => site.server.close(r)); }
     report.verdict = releaseGateVerdict(report.routeVerdict, report.installedExclusions);
     save();

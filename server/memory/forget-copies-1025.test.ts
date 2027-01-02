@@ -57,7 +57,8 @@ it("FC2 a Forget reports and keeps the memory upgrade copies of messages.db and 
   const answer = await forget({ kind: "record", id: record });
   expect(recordText(record)).toBe("");
   expect(COPY_FILES.filter(name => existsSync(join(DATA_DIR, name)))).toEqual(COPY_FILES);
-  expect(answer).toMatchObject({ stored: false, pending: ["rescue-copy"], rescueCopies: expect.arrayContaining(COPY_FILES.map(name => ({ place: join(DATA_DIR, name) }))) });
+  expect(answer).toMatchObject({ stored: false, finished: false, rescueCopies: expect.arrayContaining(COPY_FILES.map(name => ({ place: join(DATA_DIR, name) }))) });
+  expect((answer.pending as string[]).filter(kind => kind !== "derived")).toEqual(["rescue-copy"]);
 });
 
 it("FC2b an upgrade copy that is not a regular file refuses the Forget with a named cause, and nothing is forgotten", async () => {

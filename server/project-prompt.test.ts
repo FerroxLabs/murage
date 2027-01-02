@@ -159,7 +159,7 @@ it("the goal is data: its words cannot close the block, and it is bounded", () =
 it("the lead's goal Start wake carries the goal's description", () => {
   const text = goalWakePrompt(true, { action: "start", title: "Tallyroo launch plan", description: "Ship a launch plan for Tallyroo (an app that lets small teams split shared expenses).", hasCriteria: true });
   expect(text).toContain("an app that lets small teams split shared expenses");
-  expect(text).toContain("Each card's run sees this goal");
+  expect(text).toContain("Include the context each teammate needs in the hand-off.");
   expect(goalWakePrompt(true, { action: "start", title: "Launch", hasCriteria: true })).not.toContain("<goal-description>");
 });
 
@@ -207,11 +207,11 @@ it("a criterion the lead proposed says it is not yet the owner's", () => {
 // AFTER-GOALDONE run2 (F2 too): on the Start wake the lead wrote "I need to
 // understand Tallyroo better", assigned nothing and asked the owner for the
 // pricing Cole already had; the goal sat in planning until the owner nudged.
-it("the Start wake says to assign in this reply and to look for facts with the team before the owner", () => {
+it("the Start wake says to hand work over now and to look for facts with the team before the owner", () => {
   for (const action of ["start", "change_plan"] as const) {
     const text = goalWakePrompt(true, { action, title: "Launch", hasCriteria: true });
-    expect(text).toContain("Assign the work now, in this reply");
-    expect(text).toContain("A fact the goal needs may already be with a teammate: the owner may have told them. Give that part to them as a card, or ask them with");
+    expect(text).toMatch(/Hand work to teammates now with .*delegate_bot/);
+    expect(text).toContain("A fact the goal needs may already be with a teammate: the owner may have told them. Hand that part to them, or ask them with");
     expect(text).toContain("Ask the owner only for what no teammate can find.");
     expect(text).not.toMatch(/—/);
   }

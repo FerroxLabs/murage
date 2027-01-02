@@ -3,8 +3,7 @@
 // ACD: a fenced refusal that escapes every request handler is claimed at "acp.dispatch"; it never floats as an unhandled rejection.
 // LLD-acp: a refusal the driver raises itself (no engine request behind it) is recorded at "acp.direct.<line>" with the lease as closer.
 // LLI-acp: a Stop after a driver claim joins the driver's one close; after a lease-won refusal the Stop body still runs and resolves.
-import { chmodSync, mkdtempSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { chmodSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -12,6 +11,7 @@ import { ensureDirs } from '../../config.ts';
 import { createAcpDriver, type AcpSupport } from './core.ts';
 import { hermesAcpSupport } from './hermes.ts';
 import { fencedRefusals, fencedTurnInput, type FencedRefusal } from '../engine-input.ts';
+import * as native from '../engine-input.ts';
 import { buildPrompt, promptPart, noneRef } from '../../memory/prompt-parts.ts';
 import { checkedOpenTurns } from '../../memory/lineage-write.ts';
 import { consumingFixture } from '../../testing/consuming-fixture.ts';
@@ -64,16 +64,18 @@ it('ACD a refusal escaping the request dispatch claims acp.dispatch', async () =
 // LLI-acp (driver won): the prompt write is refused and the driver closes; a Stop for that turn joins the close and reports it confirmed.
 it('LLI-acp Stop after a driver claim joins the one close', async () => {
   const watch = watchEscapes(); cleanups.push(() => watch.stop());
-  const gate = join(mkdtempSync(join(tmpdir(), 'nc-lli-gate-')), 'go');
-  await create(baseSupport('ncLli'), 'nc-lli', { FAKE_ACP_SESSION_NEW_GATE: gate });
+  await create(baseSupport('ncLli'), 'nc-lli', {});
   const f = consumingFixture(undefined, { threadId: 'nc-lli' }); cleanups.push(() => f.close());
+  const submit = native.fencedSubmit;
+  const submission = vi.spyOn(native, 'fencedSubmit').mockImplementation((turn, write, wire, validate) => {
+    if (wire && JSON.parse(wire).method === 'session/prompt') f.replace();
+    return submit(turn, write, wire, validate);
+  });
+  cleanups.push(() => submission.mockRestore());
   const recorder = recordEvents(instance!.adapter); cleanups.push(() => recorder.stop());
   const sent = await instance!.adapter.sendTurn(fencedTurnInput({ cwd: fixtureBotFolder(), threadId: 'nc-lli', text: 'go', releaseBinding: f.binding,
     prompt: buildPrompt(f.turn, [promptPart('go', [noneRef('owner-turn')])]) } as never,
     { db: f.f.db, retained: f.turn, reader: checkedOpenTurns(f.turn)[0]!.reader! }));
-  await new Promise(r => setTimeout(r, 800));
-  f.replace();
-  writeFileSync(gate, '');
   // No lease R: the prompt write's claim is kind submission and keeps submission_refused (fence-kind rule, model r4 rows 70/114/120/127).
   await expectDefinedRefusal(recorder, watch, sent.turnId);
   const ends = recorder.events.filter(e => e.type === 'turn.completed' && e.turnId === sent.turnId);

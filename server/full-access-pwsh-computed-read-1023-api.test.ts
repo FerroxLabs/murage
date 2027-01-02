@@ -6,7 +6,7 @@
 // is not read, so a file read whose name the code computes (chr(46)+chr(101)+chr(110)+chr(118) is .env) keeps its card;
 // unreadable PowerShell that reads no computed name still runs (MAIN-RULING NOLIMITS-1022 H1). At No limits the key guard
 // does not ask (correction 18:57:03Z). Booted server, the owner's proven send, a PowerShell tool question.
-import { afterAll, beforeAll, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { permToolRig, type PermToolRig } from './testing/perm-tool-rig-1023.ts';
 
 const COMPUTED_READS = [`python -c 'print(open(chr(46)+chr(101)+chr(110)+chr(118)).read())'`,
@@ -16,6 +16,16 @@ const RUNS = ['& $cmd', `python -c 'print(1)'`];
 let rig: PermToolRig;
 beforeAll(async () => { rig = await permToolRig('PowerShell'); }, 120000);
 afterAll(async () => { await rig?.close(); });
+
+it.each([
+  ['Get-Content ~/.zshrc', 'auto-approved:full-access'],
+  ['Get-Content ~/.zshrc,~/Documents/notes.txt', 'card-shown'],
+  ['Get-Content ~/.zshrc,~/.ssh/id_rsa', 'card-shown'],
+  ['Get-Content ~/.zshrc; Set-Content result ok', 'card-shown'],
+] as const)('Full access profile read %s produces %s', async (command, decision) => {
+  const [outcome] = await rig.outcomes('Profile read', 'full', [command]);
+  expect(decision === 'card-shown' ? outcome?.replace(/:[^:]*$/, '') : outcome).toBe(`${command} => ${decision}`);
+});
 
 it('Full access, PowerShell: unread code that opens a file whose name it computes keeps its card', async () => {
   const rows = await rig.outcomes('Q23 pwsh computed', 'full', COMPUTED_READS);
@@ -29,3 +39,15 @@ it('Full access, PowerShell: unreadable code that reads no computed name still r
 it('No limits, PowerShell: the computed read runs (no key guard at No limits)', async () => {
   expect(await rig.outcomes('Q23 pwsh nolimits', 'no-limits', COMPUTED_READS.slice(0, 1))).toEqual(COMPUTED_READS.slice(0, 1).map(command => `${command} => auto-approved:no-limits`));
 }, 200000);
+
+describe('PowerShell profile reads on a fresh fixture', () => {
+  let clean: PermToolRig;
+  beforeAll(async () => { clean = await permToolRig('PowerShell'); }, 120000);
+  afterAll(async () => { await clean?.close(); });
+
+  it('Full access keeps the guard for a profile read with a second normalized fixture path', async () => {
+    const command = 'Get-Content ./fixture/.zshrc,./fixture/.kube/./config';
+    const [outcome] = await clean.outcomes('Mixed profile read', 'full', [command]);
+    expect(outcome!.replace(/:[^:]*$/, '')).toBe(`${command} => card-shown`);
+  });
+});

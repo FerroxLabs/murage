@@ -172,6 +172,7 @@ async function poll<T>(read: () => Promise<T | null> | T | null, ms: number): Pr
   for (;;) { const value = await read(); if (value) return value; if (Date.now() > deadline) return null; await new Promise(r => setTimeout(r, 300)); }
 }
 const engineReplies = (rows: any[]) => rows.filter(m => m.role === "bot" && m.kind === "text" && m.actorKind !== "murage");
+const engineSteps = (rows: any[]) => rows.filter(m => m.kind === "activity" && !m.murageLine);
 async function turn(script: string, text: string) {
   const created = await api("POST", "/api/bots", { name: `Fixture ${script}`, modelSelection: { instanceId: script, model: "claude-sonnet-5" } });
   expect(created.status, JSON.stringify(created.body)).toBe(201);
@@ -253,9 +254,9 @@ describe("q1026-redactbuild, the owner's own chat masks a value for what it is, 
     const t = await turn(`fp3n${n}`, "Run the checks.");
     expect(t.ended).toBe(true);
     // the transcript page caps at 200 rows, so the turn's end is read from the saved rows: n tool rows and both replies
-    const rows = await poll(() => { const saved = storedRows(t.threadId), asked = saved.findIndex(m => m.role === "user" && m.text === "Run the checks."); const bot = saved.slice(asked + 1).filter(m => m.role === "bot"); return bot.filter(m => m.kind === "activity").length >= n && engineReplies(bot).length >= 2 ? bot : null; }, 480_000);
+    const rows = await poll(() => { const saved = storedRows(t.threadId), asked = saved.findIndex(m => m.role === "user" && m.text === "Run the checks."); const bot = saved.slice(asked + 1).filter(m => m.role === "bot"); return engineSteps(bot).length >= n && engineReplies(bot).length >= 2 ? bot : null; }, 480_000);
     expect(rows).not.toBeNull();
-    const tools = rows!.filter(m => m.kind === "activity").map(m => String(m.tool?.name ?? ""));
+    const tools = engineSteps(rows!).map(m => String(m.tool?.name ?? ""));
     expect(tools.length).toBe(n);
     // base latches the turn on FP1's label: every title «redacted» (or "Tool details withheld"); the owner's titles are the tool's name
     expect(tools.filter(name => /redacted|withheld/i.test(name) || !name)).toEqual([]);

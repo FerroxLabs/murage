@@ -16,14 +16,17 @@ it('installs before external dependencies evaluate in an esbuild bundle', async 
   try {
     const entry = join(dir, 'entry.mjs'), output = join(dir, 'bundle.mjs');
     const launcher = join(dir, 'external.mjs');
-    writeFileSync(entry, `import ${JSON.stringify(fileURLToPath(new URL('../shared/win-hide-child-process.mjs', import.meta.url)))}; import './external.mjs';`);
+    writeFileSync(entry, `import './external.mjs'; import ${JSON.stringify(fileURLToPath(new URL('../shared/win-hide-child-process.mjs', import.meta.url)))};`);
     writeFileSync(launcher, `import {spawn} from 'node:child_process'; const run = spawn; run('fixture');`);
     await build({ entryPoints: [entry], outfile: output, bundle: true, platform: 'node', format: 'esm', external: ['./external.mjs'], plugins: [windowsHideBundlePlugin()], banner: { js: installer.windowsHideImport ?? '' } });
     const bootstrap = `import cp from 'node:child_process';
       Object.defineProperty(process,'platform',{value:'win32'});
+      // The parent can inject its own preload even with an explicit child environment.
+      delete process[Symbol.for('murage.windowsHide.installed')];
       cp.ChildProcess.prototype.spawn=function(o){process.stdout.write(JSON.stringify({hidden:o.windowsHide}));throw Error('captured')};
       try {await import(${JSON.stringify(pathToFileURL(output).href)})}catch(e){if(e.message!=='captured')throw e}`;
-    expect(JSON.parse(execFileSync(process.execPath, ['--input-type=module', '-e', bootstrap], { windowsHide: true, encoding: 'utf8' }))).toEqual({ hidden: true });
+    const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => name.toUpperCase() !== 'NODE_OPTIONS'));
+    expect(JSON.parse(execFileSync(process.execPath, ['--input-type=module', '-e', bootstrap], { env, windowsHide: true, encoding: 'utf8' }))).toEqual({ hidden: true });
   } finally { await removeTempDir(dir); }
 });
 it('all production Node bundlers put the installer import in their banner', () => {

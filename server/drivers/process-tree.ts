@@ -75,8 +75,8 @@ export const WINDOWS_CLOCK_LOOK_MS = 15_000, WINDOWS_CLOCK_GAP_MAX_MS = 60_000;
  * sure): the clock gains at most DRIFT x (A to the child's creation), falls unseen by at most the slack, one clock tick (a
  * reading is up to a tick stale) and DRIFT x (A to B) against A's reading, and gains at most DRIFT x (the later creation to B)
  * before B reads it; a creation time is itself up to a tick stale. With each partial gap at most WINDOWS_CLOCK_GAP_MAX_MS that
- * is slack + 2 ticks + 4 x DRIFT x gap, 322 ms. A link whose two creation times are closer than this proves nothing (cold):
- * a wrapper that starts its child within that time of its own start is never reused on Windows.
+ * is slack + 2 ticks + 4 x DRIFT x gap, 322 ms. Closer starts alone cannot prove a link. A contained shell can
+ * instead prove the edge by live job membership and kernel order across the reads (provenParents).
  * Still not covered (declared, r10 D29): a forward STEP and a backward step between the same two looks. */
 export const WINDOWS_CLOCK_TICK_MS = 16;
 export const WINDOWS_PARENT_MARGIN_MS = WINDOWS_CLOCK_SLACK_MS + 2 * WINDOWS_CLOCK_TICK_MS + 4 * WINDOWS_CLOCK_DRIFT * WINDOWS_CLOCK_GAP_MAX_MS;
@@ -103,12 +103,23 @@ function windowsClockLook(): { steadyAt: number; wallAt: number } | null {
   return { steadyAt, wallAt };
 }
 
+/** Establish the clock floor before Claude starts. A first listing taken at shim hello would exclude its own parent. */
+export function prepareWindowsParentProof(): void {
+  if (windowsClockLook() && windowsClockWatch.unsure) void processParents().catch(() => null);
+}
+
+const listedRows = new WeakMap<ReadonlyMap<number, number>, ReadonlyMap<number, WindowsProcessRow>>();
+/** Which process holds a pid: Windows gives a pid out again soon, but never a creation order (`seq`) twice. "" = not known (the order or
+ * the time could not be read, or not Windows), which says nothing about who holds the pid. */
+export const processLife = (row: WindowsProcessRow | undefined): string => row && row.start && row.seq !== null ? `${row.start}/${row.seq}` : "";
+/** The same for a pid in a listing processParents answered. */
+export const listedLife = (parents: ReadonlyMap<number, number>, pid: number): string => processLife(listedRows.get(parents)?.get(pid));
 /** Every live process and its parent (one listing; a plain zombie runs nothing and is left out). Null where the listing failed.
  * Windows: the native table read twice in a row, with a parent only where the link is proven by creation times and both ends are
  * the same processes in both reads, created before the reads began and after the watch's floor (win-process-table.ts
  * provenParents); either read failing (no addon, an incomplete list), no reading of the system clock, or an unsure look at it
  * (windowsClockWatch) is null, so callers fail closed. */
-export async function processParents(): Promise<Map<number, number> | null> {
+export async function processParents(job?: { cli: number; members: () => number[] | null }): Promise<Map<number, number> | null> {
   if (process.platform === "win32") {
     const watch = windowsClockWatch;
     const look = windowsClockLook();
@@ -128,6 +139,10 @@ export async function processParents(): Promise<Map<number, number> | null> {
       }
       return null;
     }
+    // Bracket job membership with both lifetime readings. A PID change across the job query invalidates the link.
+    const extra = job?.members();
+    if (job && !extra) return null;
+    const members = job && extra ? new Set([job.cli, ...extra]) : undefined;
     const rows = await windowsProcessTable().catch(() => null);
     // The system clock against the monotonic one across both reads: how far the system clock was set BACK meanwhile (0 when it
     // was not). A process created during the reads can carry a creation time that much before the first read, and no earlier.
@@ -140,7 +155,10 @@ export async function processParents(): Promise<Map<number, number> | null> {
     // created after the look reads older than the look by the whole step). A process created at any moment of the reads reads
     // at least the opening clock less the measured fall, less that drift, less one tick; the slack covers the tick.
     const setBackMs = Math.max(0, steadySpan - wallSpan) + steadySpan * WINDOWS_CLOCK_DRIFT;
-    return rows?.length ? provenParents(rows, earlier, wallAt - setBackMs - WINDOWS_CLOCK_SLACK_MS, watch.floor, WINDOWS_PARENT_MARGIN_MS) : null;
+    if (!rows?.length) return null;
+    const parents = provenParents(rows, earlier, wallAt - setBackMs - WINDOWS_CLOCK_SLACK_MS, watch.floor, WINDOWS_PARENT_MARGIN_MS, members, nativeProcessList);
+    listedRows.set(parents, new Map(rows.map((row) => [row.pid, row])));
+    return parents;
   }
   return new Promise((resolve) => {
     execFile("ps", ["-A", "-o", "pid=,ppid=,stat="], withHideInherit({ timeout: 5_000, killSignal: "SIGKILL", maxBuffer: 4 * 1024 * 1024, env: PS_LOOKUP_ENV }), (error, stdout) => {

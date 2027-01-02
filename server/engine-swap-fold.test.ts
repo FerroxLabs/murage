@@ -62,7 +62,7 @@ import { resolveDisplaySubmission } from "./harness/audience-collector.ts";
 import { questionsForCard } from "../shared/questions.ts";
 import { createTurnTextPolicy } from "./redact-turn.ts";
 import { EngineSignInOwed } from "./engine-signin-owed.ts";
-import { scanTurnText } from "./redact.ts";
+import { redactSecretsInText, scanTurnText } from "./redact.ts";
 import type { Scanner } from "./redact-stream-release.ts";
 import { ownerDisplayFailedCheck, ownerOnlyDisplay, REPLY_WITHHELD } from "./owner-display.ts";
 import { readThreadSummary } from "./thread-summary.ts";
@@ -91,7 +91,7 @@ const INDEX_SOURCE = readFileSync(new URL("./index.ts", import.meta.url), "utf8"
 // declaration, so an absent trailing substring cannot pull server startup in.
 const INDEX_AST = ts.createSourceFile("index.ts", INDEX_SOURCE, ts.ScriptTarget.Latest, true);
 const FOLD_SOURCE = [...INDEX_AST.statements.filter(statement => ts.isFunctionDeclaration(statement)
-  && ["stepWithWords", "runtimeMessageWriter", "prepareTerminalEvent", "terminalDirectContext", "terminalDispatchFor", "ownerStreamEmission", "ownerZoneAfter", "ownerHeadSettled", "boundHeldHandoffs", "releasePendingReplies"].includes(statement.name?.text ?? "")),
+  && ["stepWithWords", "runtimeMessageId", "runtimeMessageWriter", "prepareTerminalEvent", "terminalDirectContext", "terminalDispatchFor", "ownerStreamEmission", "ownerZoneAfter", "ownerHeadSettled", "boundHeldHandoffs", "releasePendingReplies"].includes(statement.name?.text ?? "")),
   // The actual owner stream and terminal release share these declarations with the fold.
   ...INDEX_AST.statements.filter(statement => ts.isVariableStatement(statement)
     && statement.declarationList.declarations.some(declaration => ts.isIdentifier(declaration.name)
@@ -162,7 +162,8 @@ function foldFixture(policy?: ConstructorParameters<typeof EventBus>[1]) {
     wait: noop,
   });
   const scope: Record<string, unknown> = {
-    ...productionImports, ...decision,
+    phoneJobs: { alarms: { tool: vi.fn() } },
+    ...productionImports, ...decision, redactSecretsInText,
     approvalAttention,
     // The fold's shell-judgement maps (index.ts module declarations): empty, as before any shell permission was prepared.
     shellPrepared: new WeakMap(), shellPreparedRecord: new WeakMap(), shellPreparing: new WeakSet(),
@@ -196,7 +197,7 @@ function foldFixture(policy?: ConstructorParameters<typeof EventBus>[1]) {
     fluxSpend: { markStale: noop }, spendGate: { endTurn: noop, onSettled: noop },
     // index.ts module declarations the terminal fold reads (1.0.23 queuedsend): the background-cap stop reason, and the line-requeue
     // step (its own witnesses are in the queuedsend lane's tests; this fixture owns no send queue).
-    BACKGROUND_CAP_STOP_REASON: "background_wait_cap", requeueUnansweredSteers: noop,
+    BACKGROUND_CAP_STOP_REASON: "background_wait_cap", endFollowUps: noop, confirmFollowUpStop: noop,
     // index.ts releaseDirect now also retries connector and credential cards answered while the bot was busy; this fixture holds none
     drainConnectorResumes: noop, drainSecretResumes: noop,
     drainQueuedSends: noop, finishDirectAttemptEffects: noop, retryDelegationsWaitingOn: noop, finalizeDelegationWatch: noop,
@@ -207,6 +208,7 @@ function foldFixture(policy?: ConstructorParameters<typeof EventBus>[1]) {
     turnAttribution: { attempt: noop }, serviceThreadNoLimits: () => false,
     // q1024-s-display (2): the fold asks once whether the owner alone reads the thread; a shared audience unless a row says otherwise
     ownerOnlyDisplayThread: () => false,
+    ownerOnlyThread: (threadId: string) => (scope.ownerOnlyDisplayThread as (thread: string) => boolean)(threadId),
     // q1025-owner-display: the assistant reply row asks ownerReplyThread (the owner-only room counts for that row only)
     ownerReplyThread: () => false,
     // The isolated fold owns no admitted engine lease or dispatched run. Keep

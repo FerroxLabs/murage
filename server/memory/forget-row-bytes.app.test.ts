@@ -49,3 +49,71 @@ it("the Settings forget of a phrase records the stored row for the engine and ke
   expect(stored.json).toBe(JSON.stringify(ROW));
   expect(withDb(db => forgottenForEngine(db, THREAD).message(ROW.id)), "the forgotten row is left out of engine input").toBe(true);
 }, 120_000);
+
+it("Try again returns while a reader holds the log after a restart", async () => {
+  const file = join(fixture.info.dataDir, "messages.db");
+  await fixture.stop();
+  withDb(db => db.exec("CREATE TABLE fixture_pages(data BLOB); INSERT INTO fixture_pages VALUES(zeroblob(268435456)); PRAGMA wal_checkpoint(TRUNCATE)"));
+  const start = async () => {
+    await fixture.restart();
+    desktop = { "x-murage-surface": "desktop", "x-murage-surface-secret": (await api("GET", "/api/desktop-secret", undefined, {})).body.secret };
+  };
+  await start();
+  const reader = new DatabaseSync(file, { readOnly: true });
+  const pending = async () => (await api("GET", "/api/memory/status")).body.forget.pending;
+  try {
+    reader.exec("BEGIN");
+    reader.prepare("SELECT count(*) FROM messages").get();
+    const press = await api("POST", "/api/memory/action", { action: "notes-forget", phrase: "silver pebbles", idempotencyKey: `${Date.now()}-fixture-recovery` });
+    expect(press.status).toBe(200);
+    expect(await pending()).toContain("disk-log");
+    const child = fixture.child, gone = new Promise(resolve => child.once("exit", resolve));
+    child.kill("SIGKILL");
+    await gone;
+    const restart = performance.now();
+    await start();
+    const retry = performance.now();
+    const result = await api("POST", "/api/memory/action", { action: "forget-retry" });
+    const elapsed = performance.now() - retry;
+    console.log("Recovery timings", { readyMs: retry - restart, retryMs: elapsed });
+    expect(result.status).toBe(200);
+    expect(result.body.forget.pending).toContain("disk-log");
+    expect(elapsed, "a held reader must not stall Try again").toBeLessThan(500);
+  } finally { reader.close(); }
+  await expect.poll(pending, { timeout: 30000 }).not.toContain("disk-log");
+}, 120_000);
+
+it("a Forget whose log a reader held is finished by itself once the reader lets go", async () => {
+  const reader = new DatabaseSync(join(fixture.info.dataDir, "messages.db"), { readOnly: true });
+  const pending = async () => (await api("GET", "/api/memory/status")).body.forget.pending ?? [];
+  const pid = fixture.child.pid;
+  try {
+    // nothing is owed from before, and this folder made on 1.0.26 or later owes no rewrite: only the log is left to this Forget
+    await expect.poll(pending, { timeout: 30_000 }).not.toContain("disk-log");
+    reader.exec("BEGIN");
+    reader.prepare("SELECT count(*) FROM messages").get();
+    const press = await api("POST", "/api/memory/action", { action: "notes-forget", phrase: "amber thimbles", idempotencyKey: `${Date.now()}-fixture-log-held` });
+    expect({ status: press.status, stored: press.body.stored, owed: press.body.pending.includes("disk-log") }).toEqual({ status: 200, stored: false, owed: true });
+    // (the timer asks every second: while the reader holds the log it must not let the row go)
+    for (const until = Date.now() + 3_000; Date.now() < until; await new Promise(resolve => setTimeout(resolve, 250))) expect(await pending()).toContain("disk-log");
+  } finally { reader.close(); }
+  await expect.poll(pending, { timeout: 30_000, message: "finished with no start, no other Forget and no Try again" }).not.toContain("disk-log");
+  expect(fixture.child.pid).toBe(pid);
+}, 120_000);
+
+it("an owed log that meets a passing write lock is asked for again once the lock is gone", async () => {
+  const file = join(fixture.info.dataDir, "messages.db"), reader = new DatabaseSync(file, { readOnly: true }), writer = new DatabaseSync(file);
+  const pending = async () => (await api("GET", "/api/memory/status")).body.forget.pending ?? [];
+  try {
+    await expect.poll(pending, { timeout: 30_000 }).not.toContain("disk-log");
+    reader.exec("BEGIN");
+    reader.prepare("SELECT count(*) FROM messages").get();
+    const press = await api("POST", "/api/memory/action", { action: "notes-forget", phrase: "copper thimbles", idempotencyKey: `${Date.now()}-fixture-log-locked` });
+    expect(press.body.pending).toContain("disk-log");
+    // free pages to hand back, and a writer in the way for longer than the server waits for one
+    writer.exec("PRAGMA busy_timeout=10000; CREATE TABLE fixture_free(b BLOB); INSERT INTO fixture_free VALUES(zeroblob(1048576)); DROP TABLE fixture_free; BEGIN IMMEDIATE");
+    await new Promise(resolve => setTimeout(resolve, 14_000));
+    writer.exec("ROLLBACK");
+  } finally { reader.close(); writer.close(); }
+  await expect.poll(pending, { timeout: 30_000 }).not.toContain("disk-log");
+}, 120_000);
